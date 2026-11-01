@@ -24,6 +24,7 @@ mod actor;
 mod input;
 mod privacy;
 mod search;
+mod settings;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,6 +46,7 @@ pub use engine_api::{
 };
 pub use input::{resolve_input, resolve_input_for};
 pub use search::{SearchChoice, SearchEngine, builtin_engines, default_engine, find, search_url};
+pub use settings::{SettingDef, SettingInfo, known_settings};
 
 use actor::Request;
 
@@ -76,6 +78,17 @@ pub enum AppError {
     /// A download operation is not possible.
     #[error("download: {0}")]
     Download(String),
+    /// The settings key is not a known setting.
+    #[error("unknown setting: {0}")]
+    UnknownSetting(String),
+    /// The value is not valid for the settings key.
+    #[error("invalid value for {key}: {reason}")]
+    InvalidSetting {
+        /// The settings key.
+        key: String,
+        /// Why the value was rejected.
+        reason: String,
+    },
     /// The browser was shut down.
     #[error("browser is closed")]
     Closed,
@@ -493,6 +506,46 @@ impl BrowserHandle {
     /// [`AppError::Closed`] after shutdown.
     pub async fn privacy_overrides(&self) -> Result<Vec<(String, PrivacyMode)>, AppError> {
         self.call(|reply| Request::PrivacyOverrides { reply }).await
+    }
+
+    /// Every known setting with its current value and default.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn list_settings(&self) -> Result<Vec<SettingInfo>, AppError> {
+        self.call(|reply| Request::ListSettings { reply }).await
+    }
+
+    /// One known setting with its current value.
+    ///
+    /// # Errors
+    /// [`AppError::UnknownSetting`], [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn get_setting(&self, key: &str) -> Result<SettingInfo, AppError> {
+        let key = key.to_owned();
+        self.call(|reply| Request::GetSetting { key, reply }).await
+    }
+
+    /// Validate and store a setting, and apply it to the running browser. The value is
+    /// stored in canonical form (for example site overrides sorted by host).
+    ///
+    /// # Errors
+    /// [`AppError::UnknownSetting`] for an unknown key, [`AppError::InvalidSetting`] for a
+    /// value the key does not accept (nothing changes), [`AppError::Storage`] or
+    /// [`AppError::Closed`].
+    pub async fn set_setting(&self, key: &str, value: &str) -> Result<SettingInfo, AppError> {
+        let (key, value) = (key.to_owned(), value.to_owned());
+        self.call(|reply| Request::SetSetting { key, value, reply })
+            .await
+    }
+
+    /// Reset a setting to its default and apply it to the running browser.
+    ///
+    /// # Errors
+    /// [`AppError::UnknownSetting`], [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn reset_setting(&self, key: &str) -> Result<SettingInfo, AppError> {
+        let key = key.to_owned();
+        self.call(|reply| Request::ResetSetting { key, reply })
+            .await
     }
 
     /// Blocked requests: the total since start and the count of each tab in strip order.

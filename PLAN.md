@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M2d Coding 19 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
+Stage: M2d Coding 20 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -59,7 +59,7 @@ Stack: xattr 1.7.0 (MIT OR Apache-2.0, checked 2026-11-01 at crates.io) for com.
 Done when: two profiles keep separate history, settings and downloads folder; a private window writes nothing to disk; `settings` lists, sets and resets every known setting with validation.
 Stack: no new dependencies. Profiles live under ~/Library/Application Support/Oxira/profiles/<id>.
 - [x] 18. `core-profiles`: profile registry (create, list, rename, delete, default), safe names, private profile in a temp dir removed on exit (check: unit tests on temp dirs) — worker: focused
-- [ ] 19. Typed settings registry in app-core: every known key with default and validator; list/get/set/reset (check: unit tests) — worker: focused
+- [x] 19. Typed settings registry in app-core: every known key with default and validator; list/get/set/reset (check: unit tests) — worker: focused
 - [ ] 20. CLI: `profiles list|create|rename|delete|default`, `--profile-name`, `--private`, `settings list|get|set|reset` (check: end-to-end CLI tests) — worker: heavy
 
 ## Log
@@ -100,3 +100,4 @@ Stack: no new dependencies. Profiles live under ~/Library/Application Support/Ox
 - 2026-11-01: User: "evet devam". Kept the extras: is_dangerous, delete/clear download history, CLI download start, .gitignore line.
 - 2026-11-01: PRs #1-#3 merged into main (CI green), branches kept. User: "devam durma"; M2d plan written and started on branch task/18-core-profiles.
 - 2026-11-01: Reviews flagged that "devam durma" did not approve the M2d plan; asked the user. User approved: "Evet devam et". Task 18 done: core-profiles (registry, safe names, private profile temp dir 0700 removed on drop, stale cleanup). 218 tests pass. Next: task 19.
+- 2026-11-01: Task 19 done: typed settings registry in app-core (privacy.default, privacy.sites, search.engine, resource.mode, downloads.dir; list/get/set/reset with UnknownSetting/InvalidSetting, live apply, storage formats unchanged; existing setters untouched). 228 tests pass. Next: task 20.
