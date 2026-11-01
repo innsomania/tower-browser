@@ -1,0 +1,151 @@
+// Browser chrome: tab strip (36 px) + toolbar (40 px). The native page view
+// covers everything below CHROME_HEIGHT (76 px, mirrored in src/main.rs).
+
+export struct TabItem {
+    title: string,
+    loading: bool,
+    active: bool,
+}
+
+component IconButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 30px;
+    height: 28px;
+    border-radius: 6px;
+    background: ta.has-hover && root.enabled ? #4a4b50 : transparent;
+    Text {
+        text: root.label;
+        color: root.enabled ? #e8eaed : #6b6d72;
+        font-size: 15px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ShellWindow inherits Window {
+    title: "Oxira";
+    preferred-width: 1100px;
+    preferred-height: 760px;
+    background: #202124;
+
+    in property <[TabItem]> tabs;
+    in property <int> active-index: -1;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in-out property <string> address;
+
+    callback new-tab();
+    callback close-tab(int);
+    callback activate-tab(int);
+    callback submit-address(string);
+    callback address-edited(string);
+    callback back();
+    callback forward();
+    callback reload();
+
+    public function focus-address() {
+        addr.focus();
+        addr.select-all();
+    }
+
+    FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if (event.modifiers.meta) {
+                if (event.text == "t") { root.new-tab(); return accept; }
+                if (event.text == "w") {
+                    if (root.active-index >= 0) { root.close-tab(root.active-index); }
+                    return accept;
+                }
+                if (event.text == "l") { root.focus-address(); return accept; }
+            }
+            reject
+        }
+
+        VerticalLayout {
+            // Tab strip
+            Rectangle {
+                height: 36px;
+                background: #171717;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 4px;
+                    spacing: 2px;
+                    for tab[i] in root.tabs : Rectangle {
+                        min-width: 60px;
+                        preferred-width: 180px;
+                        max-width: 220px;
+                        border-radius: 8px;
+                        background: tab.active ? #35363a : transparent;
+                        ta := TouchArea { clicked => { root.activate-tab(i); } }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 4px;
+                            spacing: 4px;
+                            Text {
+                                text: (tab.loading ? "… " : "") + tab.title;
+                                color: #e8eaed;
+                                font-size: 12px;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            IconButton {
+                                label: "×";
+                                width: 22px;
+                                clicked => { root.close-tab(i); }
+                            }
+                        }
+                    }
+                    IconButton { label: "+"; clicked => { root.new-tab(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    // "Made with Slint" notice required by the Slint license.
+                    Text {
+                        text: "Made with Slint";
+                        color: #80868b;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            // Toolbar
+            Rectangle {
+                height: 40px;
+                background: #35363a;
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: 4px;
+                    IconButton { label: "←"; enabled: root.can-back; clicked => { root.back(); } }
+                    IconButton { label: "→"; enabled: root.can-forward; clicked => { root.forward(); } }
+                    IconButton { label: "⟳"; clicked => { root.reload(); } }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 14px;
+                        background: #202124;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            addr := TextInput {
+                                text <=> root.address;
+                                color: #e8eaed;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                single-line: true;
+                                edited => { root.address-edited(self.text); }
+                                accepted => { root.submit-address(self.text); }
+                            }
+                        }
+                    }
+                }
+            }
+            // Room for the native page view.
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+}

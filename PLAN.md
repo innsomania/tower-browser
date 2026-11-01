@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M3 Coding 22
+Stage: M3 Coding 23
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -66,7 +66,7 @@ Stack: no new dependencies. Profiles live under ~/Library/Application Support/Ox
 Done when: the app opens a window; tabs open and close; typing an address navigates; back/forward work; quit and reopen restores tabs; idle memory measured and recorded here. Pages come from the mock engine until M4.
 Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 license: free app, needs a "Made with Slint" notice; rust 1.92+). Rejected: iced 0.14.0 (MIT, no release for 11 months), gpui 0.2.2 (Apache-2.0, pre-1.0, tied to Zed). If task 21 shows a native CEF view cannot be placed in a Slint window, switch to iced.
 - [x] 21. Spike: Slint window, prove a native child view (future CEF page) can be placed in it, measure idle RAM (check: runs, measurement written here) — worker: heavy
-- [ ] 22. `ui-shell`: window, tab strip, address bar, back/forward/reload (check: builds, unit tests for view-model) — worker: heavy
+- [x] 22. `ui-shell`: window, tab strip, address bar, back/forward/reload (check: builds, unit tests for view-model) — worker: heavy
 - [ ] 23. Wire UI to app-core: tabs, navigation, session restore (check: integration tests) — worker: heavy
 - [ ] 24. Simple settings and downloads screens (check: unit tests) — worker: focused
 - [ ] 25. Click-through check in the running app (check: ui worker report) — worker: ui
@@ -115,3 +115,4 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 
 - 2026-11-01: M3 plan approved by the user ("Evet"). Task 21 starts on branch task/21-ui-spike. Note: one crates.io version query sent the user email in the User-Agent by mistake; told the user, not repeated.
 - 2026-11-01: Task 21 done: crates/ui-spike. A native NSView child sits in the Slint 1.18.1 window (winit backend, raw-window-handle-06; in-process check: 900x552 child under the 48 px bar; colour not yet confirmed by eye, task 25 checks it). Stays on Slint. Idle RSS after 5 s, release build, 3 runs: default renderer 61-63 MiB, software renderer 78-85 MiB, so keep the default. New deps: objc2 0.6.5, objc2-foundation 0.3.2, objc2-app-kit 0.3.2 (macOS only), raw-window-handle 0.6.2; unsafe allowed only in ui-spike. 234 tests pass. Next: task 22.
+- 2026-11-01: Task 22 done: crates/ui-shell (plain-Rust view-model with Command/Update, Slint tab strip, address bar, back/forward/reload, Cmd+T/W/L, "Made with Slint" notice, native page view in the binary only; closing the last tab opens a blank one). New build dep slint-build 1.18.1. Smoke run: window up, 2 tabs, exit 0. Buttons and shortcuts not yet clicked by hand (task 25). 252 tests pass. Next: task 23.
