@@ -280,6 +280,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-profiles"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "core-resource"
 version = "0.1.0"
 dependencies = [

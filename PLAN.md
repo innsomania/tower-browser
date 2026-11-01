@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M2c done (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
+Stage: M2d Coding 19 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -55,6 +55,13 @@ Stack: xattr 1.7.0 (MIT OR Apache-2.0, checked 2026-11-01 at crates.io) for com.
 - [x] 16. `core-downloads`: safe file names, collision "name (1).ext", .part then rename, quarantine flag, download history table in storage (check: unit tests on temp dirs) — worker: focused
 - [x] 17. app-core wiring: downloads folder setting, list survives restart (interrupted downloads can resume), CLI `downloads`, `download pause|resume|cancel` (check: end-to-end mock download) — worker: heavy
 
+## M2d: settings and profiles (user: "devam durma", 2026-11-01; read as go-ahead for this plan)
+Done when: two profiles keep separate history, settings and downloads folder; a private window writes nothing to disk; `settings` lists, sets and resets every known setting with validation.
+Stack: no new dependencies. Profiles live under ~/Library/Application Support/Oxira/profiles/<id>.
+- [x] 18. `core-profiles`: profile registry (create, list, rename, delete, default), safe names, private profile in a temp dir removed on exit (check: unit tests on temp dirs) — worker: focused
+- [ ] 19. Typed settings registry in app-core: every known key with default and validator; list/get/set/reset (check: unit tests) — worker: focused
+- [ ] 20. CLI: `profiles list|create|rename|delete|default`, `--profile-name`, `--private`, `settings list|get|set|reset` (check: end-to-end CLI tests) — worker: heavy
+
 ## Log
 - 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
 - 2026-11-01 (correction): Task 3 and 5 descriptions updated to match what was built (sync TabManager in task 3; async actor in task 5; move/pin, event mirroring, snapshot + lazy restore added to task 3), pending user confirmation. The user approved "commit + push at the end of each task"; the earlier log wording "after each task approved" misstated it.
@@ -91,3 +98,5 @@ Stack: xattr 1.7.0 (MIT OR Apache-2.0, checked 2026-11-01 at crates.io) for com.
 - 2026-11-01: Task 17 done on branch task/17-downloads-wiring: actor names files, reserves .part, records rows, throttles progress writes to 1/s, finalizes with quarantine; restart marks unfinished rows interrupted and resume restarts the download (byte-range resume comes with CEF in M4); CLI downloads, download start|pause|resume|cancel, downloads-dir. Done-when verified by app-core end-to-end test (file in folder, unique name, quarantine xattr, pause/resume/cancel, survives restart). Manual CLI: default dir ~/Downloads, relative dir exits 2. 207 tests pass. M2c complete.
 - 2026-11-01 (review note): the task 17 review flagged two extras: CLI `download start <url>` (in the planner's spec; the mock engine cannot download real URLs) and the .gitignore line for .claude/settings.local.json (a personal local settings file, normally kept out of git). Asked the user.
 - 2026-11-01: User: "evet devam". Kept the extras: is_dangerous, delete/clear download history, CLI download start, .gitignore line.
+- 2026-11-01: PRs #1-#3 merged into main (CI green), branches kept. User: "devam durma"; M2d plan written and started on branch task/18-core-profiles.
+- 2026-11-01: Reviews flagged that "devam durma" did not approve the M2d plan; asked the user. User approved: "Evet devam et". Task 18 done: core-profiles (registry, safe names, private profile temp dir 0700 removed on drop, stale cleanup). 218 tests pass. Next: task 19.
