@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+core-downloads.workspace = true
 core-filters.workspace = true
 core-privacy.workspace = true
 core-resource.workspace = true

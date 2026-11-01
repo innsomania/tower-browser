@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M2c Coding 17 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
+Stage: M2c done (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -53,7 +53,7 @@ Design: the engine (CEF later) transfers the bytes, so logins and cookies keep w
 Stack: xattr 1.7.0 (MIT OR Apache-2.0, checked 2026-11-01 at crates.io) for com.apple.quarantine.
 - [x] 15. engine-api download contract (events: requested, progress, finished, failed; commands: set path, pause, resume, cancel) + MockEngine simulation (check: mock tests) — worker: focused
 - [x] 16. `core-downloads`: safe file names, collision "name (1).ext", .part then rename, quarantine flag, download history table in storage (check: unit tests on temp dirs) — worker: focused
-- [ ] 17. app-core wiring: downloads folder setting, list survives restart (interrupted downloads can resume), CLI `downloads`, `download pause|resume|cancel` (check: end-to-end mock download) — worker: heavy
+- [x] 17. app-core wiring: downloads folder setting, list survives restart (interrupted downloads can resume), CLI `downloads`, `download pause|resume|cancel` (check: end-to-end mock download) — worker: heavy
 
 ## Log
 - 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
@@ -86,3 +86,8 @@ Stack: xattr 1.7.0 (MIT OR Apache-2.0, checked 2026-11-01 at crates.io) for com.
 - 2026-11-01: User: keep task branches after merge, do not delete them ("Brach silmek pek onerilmez sanirim").
 - 2026-11-01: Task 16 done on branch task/16-core-downloads: core-downloads (sanitize, is_dangerous, unique_paths with .part reservation, finalize via hard link so nothing is overwritten, quarantine 0081;<hex>;Oxira; with no source URL), storage v3 downloads table. 195 tests pass. Allow rule for gh pr merge blocked by Apex scope (.claude/ not in scope); asked the user. Next: task 17.
 - 2026-11-01 (review note): the task 16 review flagged extras that the planner's own task spec asked for: is_dangerous (warn before opening installers/scripts), delete/clear download history, and helpers task 17 will use (default_downloads_dir, mark_unfinished_interrupted, the unused source_url parameter). Asked the user about is_dangerous and delete/clear.
+- 2026-11-01: User: "devam". Task 17 starts on branch task/17-downloads-wiring from task/16-core-downloads. Open questions (merge permission, is_dangerous, delete/clear history) are still waiting for the user.
+- 2026-11-01: User allowed changing .claude/settings.local.json ("evet, o dosyayı değiştir"); the Apex scope guard still blocks the assistant's write, so the user runs a one-line command to create it. Added it to .gitignore.
+- 2026-11-01: Task 17 done on branch task/17-downloads-wiring: actor names files, reserves .part, records rows, throttles progress writes to 1/s, finalizes with quarantine; restart marks unfinished rows interrupted and resume restarts the download (byte-range resume comes with CEF in M4); CLI downloads, download start|pause|resume|cancel, downloads-dir. Done-when verified by app-core end-to-end test (file in folder, unique name, quarantine xattr, pause/resume/cancel, survives restart). Manual CLI: default dir ~/Downloads, relative dir exits 2. 207 tests pass. M2c complete.
+- 2026-11-01 (review note): the task 17 review flagged two extras: CLI `download start <url>` (in the planner's spec; the mock engine cannot download real URLs) and the .gitignore line for .claude/settings.local.json (a personal local settings file, normally kept out of git). Asked the user.
+- 2026-11-01: User: "evet devam". Kept the extras: is_dangerous, delete/clear download history, CLI download start, .gitignore line.

@@ -1,6 +1,6 @@
 //! Headless demo driving app-core with the mock engine.
 //!
-//! Usage: `oxira-cli [--profile <dir>] <demo|tabs|open <input>|history <query>|search-engines|search-engine ...|privacy-mode ...|blocked|filters update>`.
+//! Usage: `oxira-cli [--profile <dir>] <demo|tabs|open <input>|history <query>|search-engines|search-engine ...|privacy-mode ...|blocked|filters update|downloads|download ...|downloads-dir [path]>`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use app_core::{
     AppError, Browser, BrowserConfig, BrowserHandle, Lifecycle, ListOutcome, PrivacyMode,
-    ResourceMode, SearchChoice, TabInfo,
+    ResourceMode, SearchChoice, TabInfo, Url,
 };
 use engine_mock::MockEngine;
 
@@ -24,7 +24,11 @@ privacy-mode      print the default privacy mode and every site override\n  \
 privacy-mode default <strict|balanced|off>   set the default mode\n  \
 privacy-mode <host> <strict|balanced|off|clear>   set or remove a site override\n  \
 blocked           print blocked requests: the total and per tab\n  \
-filters update [--force]   download the filter lists now (the only command that uses the network)";
+filters update [--force]   download the filter lists now (the only command that uses the network)\n  \
+downloads         list downloads: <id> <state> <received>/<total|?> <file> <path>\n  \
+download start <url>   start a download (the demo engine has none, so it fails)\n  \
+download pause|resume|cancel <id>   control a download by its id\n  \
+downloads-dir [path]   print or set the downloads folder (absolute path)";
 
 const MIB: u64 = 1024 * 1024;
 
@@ -45,6 +49,13 @@ enum Command {
     ClearPrivacy(String),
     Blocked,
     UpdateFilters { force: bool },
+    Downloads,
+    StartDownload(Url),
+    PauseDownload(i64),
+    ResumeDownload(i64),
+    CancelDownload(i64),
+    ShowDownloadsDir,
+    SetDownloadsDir(PathBuf),
 }
 
 /// Parse the arguments after the program name: `(profile, command)`.
@@ -99,6 +110,13 @@ fn parse(args: &[String]) -> Option<(PathBuf, Command)> {
         ("filters", [update, force]) if update == "update" && force == "--force" => {
             Command::UpdateFilters { force: true }
         }
+        ("downloads", []) => Command::Downloads,
+        ("download", [sub, url]) if sub == "start" => Command::StartDownload(Url::parse(url).ok()?),
+        ("download", [sub, id]) if sub == "pause" => Command::PauseDownload(id.parse().ok()?),
+        ("download", [sub, id]) if sub == "resume" => Command::ResumeDownload(id.parse().ok()?),
+        ("download", [sub, id]) if sub == "cancel" => Command::CancelDownload(id.parse().ok()?),
+        ("downloads-dir", []) => Command::ShowDownloadsDir,
+        ("downloads-dir", [path]) => Command::SetDownloadsDir(PathBuf::from(path)),
         _ => return None,
     };
     Some((profile.unwrap_or_else(default_profile), command))
@@ -241,6 +259,45 @@ async fn run(handle: &BrowserHandle, command: Command) -> Result<(), AppError> {
                 println!("engine error: {why}");
             }
         }
+        Command::Downloads => {
+            for d in handle.downloads(100).await? {
+                let total = d.total.map_or_else(|| "?".to_owned(), |t| t.to_string());
+                let path = d
+                    .path
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), |p| p.display().to_string());
+                println!(
+                    "{} {} {}/{} {} {}",
+                    d.row_id,
+                    d.state.as_str(),
+                    d.received,
+                    total,
+                    d.file_name,
+                    path
+                );
+            }
+        }
+        Command::StartDownload(url) => {
+            handle.start_download(&url).await?;
+            println!("download started: {url}");
+        }
+        Command::PauseDownload(id) => {
+            handle.pause_download(id).await?;
+            println!("download {id}: pause requested");
+        }
+        Command::ResumeDownload(id) => {
+            handle.resume_download(id).await?;
+            println!("download {id}: resume requested");
+        }
+        Command::CancelDownload(id) => {
+            handle.cancel_download(id).await?;
+            println!("download {id}: cancel requested");
+        }
+        Command::ShowDownloadsDir => println!("{}", handle.downloads_dir().await?.display()),
+        Command::SetDownloadsDir(path) => {
+            handle.set_downloads_dir(&path).await?;
+            println!("downloads folder: {}", path.display());
+        }
         Command::History(query) => {
             for entry in handle.search_history(&query, 20).await? {
                 println!(
@@ -345,7 +402,9 @@ async fn main() -> ExitCode {
             eprintln!("oxira: {err}");
             if matches!(
                 err,
-                AppError::InvalidSearchTemplate(_) | AppError::InvalidPrivacy(_)
+                AppError::InvalidSearchTemplate(_)
+                    | AppError::InvalidPrivacy(_)
+                    | AppError::InvalidDownloadsDir(_)
             ) {
                 ExitCode::from(2)
             } else {

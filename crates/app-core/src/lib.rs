@@ -25,7 +25,7 @@ mod input;
 mod privacy;
 mod search;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -37,10 +37,11 @@ pub use core_resource::{
     Action, FixedSource, ModeParams, ParseModeError, ResourceMode, SysinfoSource, SystemMemory,
     SystemMemorySource,
 };
-pub use core_storage::{BookmarkId, HistoryEntry, StorageError};
+pub use core_storage::{BookmarkId, DownloadState, HistoryEntry, StorageError};
 pub use core_tabs::{Lifecycle, TabError, TabId};
 pub use engine_api::{
-    BrowserEngine, EngineError, EventSink, MemoryReport, ProcessKind, ProcessMemory, Url, ViewId,
+    BrowserEngine, DownloadId, EngineError, EventSink, MemoryReport, ProcessKind, ProcessMemory,
+    Url, ViewId,
 };
 pub use input::{resolve_input, resolve_input_for};
 pub use search::{SearchChoice, SearchEngine, builtin_engines, default_engine, find, search_url};
@@ -69,6 +70,12 @@ pub enum AppError {
     /// Updating the filter lists could not even start.
     #[error("filters: {0}")]
     Filters(String),
+    /// The downloads folder setting is unusable (for example a relative path).
+    #[error("invalid downloads folder: {0}")]
+    InvalidDownloadsDir(String),
+    /// A download operation is not possible.
+    #[error("download: {0}")]
+    Download(String),
     /// The browser was shut down.
     #[error("browser is closed")]
     Closed,
@@ -103,6 +110,9 @@ pub struct BrowserConfig {
     /// 24 h skip in the filter cache keeps it cheap). Startup itself never waits for the
     /// network.
     pub filter_auto_update: bool,
+    /// Downloads folder override (for tests). When set it wins over the stored
+    /// `downloads.dir` setting. Default `None`.
+    pub downloads_dir: Option<PathBuf>,
 }
 
 impl BrowserConfig {
@@ -119,6 +129,7 @@ impl BrowserConfig {
             memory_source: Arc::new(|| Box::new(SysinfoSource::new())),
             filter_lists: default_lists(),
             filter_auto_update: true,
+            downloads_dir: None,
         }
     }
 
@@ -166,6 +177,29 @@ pub struct TabInfo {
     pub loading: bool,
     /// Requests blocked since the tab's last top-level navigation (in memory only).
     pub blocked: u64,
+}
+
+/// Public view of one download.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadInfo {
+    /// Storage row id; the handle's download operations take it.
+    pub row_id: i64,
+    /// Download URL.
+    pub url: String,
+    /// File name chosen for the download.
+    pub file_name: String,
+    /// The final path once saved, else the `.part` path.
+    pub path: Option<PathBuf>,
+    /// Current state.
+    pub state: DownloadState,
+    /// Bytes received so far (live value while the download runs).
+    pub received: u64,
+    /// Total size in bytes, if known.
+    pub total: Option<u64>,
+    /// Error text, if any.
+    pub error: Option<String>,
+    /// Whether the download is active in this session (not only stored).
+    pub live: bool,
 }
 
 /// [`EventSink`] that forwards engine events into the actor's channel.
@@ -479,6 +513,76 @@ impl BrowserHandle {
     /// [`AppError::Filters`] if the HTTP client cannot be built, or [`AppError::Closed`].
     pub async fn update_filters(&self, force: bool) -> Result<UpdateReport, AppError> {
         self.call(|reply| Request::UpdateFilters { force, reply })
+            .await
+    }
+
+    /// Stored downloads, newest first (at most `limit`). Active downloads show
+    /// their live progress.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn downloads(&self, limit: usize) -> Result<Vec<DownloadInfo>, AppError> {
+        self.call(|reply| Request::Downloads { limit, reply }).await
+    }
+
+    /// Start downloading `url` (like "save link as").
+    ///
+    /// # Errors
+    /// [`AppError::Download`] if the engine refuses at once, [`AppError::Engine`]
+    /// or [`AppError::Closed`].
+    pub async fn start_download(&self, url: &Url) -> Result<(), AppError> {
+        let url = url.clone();
+        self.call(|reply| Request::StartDownload { url, reply })
+            .await
+    }
+
+    /// Pause the live download with storage row `row`.
+    ///
+    /// # Errors
+    /// [`AppError::Download`] if it is not active in this session.
+    pub async fn pause_download(&self, row: i64) -> Result<(), AppError> {
+        self.call(|reply| Request::PauseDownload { row, reply })
+            .await
+    }
+
+    /// Resume a download. A live one continues; an interrupted one from an
+    /// earlier session restarts from the beginning as a new download (the old
+    /// row becomes cancelled and its part file is deleted).
+    ///
+    /// # Errors
+    /// [`AppError::Download`] if the row is unknown or cannot be resumed.
+    pub async fn resume_download(&self, row: i64) -> Result<(), AppError> {
+        self.call(|reply| Request::ResumeDownload { row, reply })
+            .await
+    }
+
+    /// Cancel a download and delete its part file.
+    ///
+    /// # Errors
+    /// [`AppError::Download`] if the row is unknown or already ended.
+    pub async fn cancel_download(&self, row: i64) -> Result<(), AppError> {
+        self.call(|reply| Request::CancelDownload { row, reply })
+            .await
+    }
+
+    /// The folder downloads are saved to (settings key `downloads.dir`; default
+    /// `~/Downloads`, else `<profile>/downloads`). It is created when the first
+    /// download starts.
+    ///
+    /// # Errors
+    /// [`AppError::Closed`] after shutdown.
+    pub async fn downloads_dir(&self) -> Result<PathBuf, AppError> {
+        self.call(|reply| Request::DownloadsDir { reply }).await
+    }
+
+    /// Store the downloads folder.
+    ///
+    /// # Errors
+    /// [`AppError::InvalidDownloadsDir`] for a relative path, [`AppError::Storage`]
+    /// if saving fails, or [`AppError::Closed`].
+    pub async fn set_downloads_dir(&self, path: &Path) -> Result<(), AppError> {
+        let path = path.to_path_buf();
+        self.call(|reply| Request::SetDownloadsDir { path, reply })
             .await
     }
 
