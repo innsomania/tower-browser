@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M2b done (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
+Stage: M2c Coding 16 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -47,6 +47,14 @@ Stack: adblock 0.13.5 (MPL-2.0), reqwest 0.13.5 (checked 2026-11-01 at crates.io
 - [x] 13. Filter lists: download, cache on disk, daily update with ETag, offline fallback (check: local test server) — worker: focused
 - [x] 14. app-core wiring: RequestPolicy on the engine, site modes in storage, counters per tab; CLI `privacy-mode`, `blocked`, `filters update` (check: end-to-end mock page) — worker: heavy
 
+## M2c: downloads (approved 2026-11-01, user: "evet")
+Done when: a mock page download lands in the downloads folder with a unique name and the macOS quarantine flag, shows progress, can pause/resume/cancel, and the list survives a restart.
+Design: the engine (CEF later) transfers the bytes, so logins and cookies keep working; our code picks the path, names the file, keeps the list and sets the safety flag. Files stream to disk, never buffered in RAM.
+Stack: xattr 1.7.0 (MIT OR Apache-2.0, checked 2026-11-01 at crates.io) for com.apple.quarantine.
+- [x] 15. engine-api download contract (events: requested, progress, finished, failed; commands: set path, pause, resume, cancel) + MockEngine simulation (check: mock tests) — worker: focused
+- [ ] 16. `core-downloads`: safe file names, collision "name (1).ext", .part then rename, quarantine flag, download history table in storage (check: unit tests on temp dirs) — worker: focused
+- [ ] 17. app-core wiring: downloads folder setting, list survives restart (interrupted downloads can resume), CLI `downloads`, `download pause|resume|cancel` (check: end-to-end mock download) — worker: heavy
+
 ## Log
 - 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
 - 2026-11-01 (correction): Task 3 and 5 descriptions updated to match what was built (sync TabManager in task 3; async actor in task 5; move/pin, event mirroring, snapshot + lazy restore added to task 3), pending user confirmation. The user approved "commit + push at the end of each task"; the earlier log wording "after each task approved" misstated it.
@@ -68,3 +76,9 @@ Stack: adblock 0.13.5 (MPL-2.0), reqwest 0.13.5 (checked 2026-11-01 at crates.io
 - 2026-11-01: User resource rule: disk may be used generously (even ~2 GB on SSD is fine), but RAM, GPU and CPU use must stay low ("ornegin ssd de 2 gb bile tuketebilir ama diger ram , gpu , cpu gibi gibi kaynaklari az tuketmesi gerekiyor"). Prefer disk caches over recomputing or holding data in memory.
 - 2026-11-01: Task 13 done: core-filters (reqwest 0.13.5 with only the rustls feature; no cookies, no referer, no proxy detection, UA "Oxira-FilterUpdater"); <id>.txt + <id>.meta + engine.bin, atomic writes, 24 h skip, ETag/If-Modified-Since, 20 MiB cap while streaming, old copy kept on any failure, load_engine works offline. 153 tests pass. Next: task 14 (app-core wiring + CLI).
 - 2026-11-01: Task 14 done: app-core sets PrivacyEngine as the engine's RequestPolicy (loaded from <profile>/filters off the actor thread), site modes in settings privacy.default / privacy.sites, per-tab counters reset on navigation and close, clean_url on open/navigate unless the site is Off, filter updates on a spawned task with live replace_filters; CLI privacy-mode, blocked, filters update (only command that uses the network; CLI never auto-updates). Done-when verified by app-core test: ads.example + tracker.example blocked on news.test, counter 2; news.test Off -> 0 blocked. Manual CLI run: utm_source removed, modes persist, bad mode exits 2. 162 tests pass. M2b complete. Next: M2c downloads (needs plan approval).
+- 2026-11-01: User: disk use can be generous, RAM/CPU/GPU low (logged above). M2c downloads plan approved ("evet"). Next: task 15.
+- 2026-11-01 (review note): the task 14 review flagged (a) clean_url applied to URLs the user opens/navigates, not named in task 14's wording; (b) small CLI extras privacy-mode <host> clear and filters update --force; (c) commit before approval (the per-task commit rule was approved by the user earlier, but that message is not in the hook's record). Asked the user about (a) and (b).
+- 2026-11-01 (evidence): the per-task commit + push question ("Her görev sonunda commit + push yapayım mı?") is in this session's transcript 838b0a89-11df-453b-a2cf-fed0c8e68d3e.jsonl, answered "evet" as a mid-turn message that the hook does not record. Asked the user to reconfirm in a recorded message.
+- 2026-11-01: User reconfirmed commit + push after each task, and (on the assistant's reading, after asking that one "evet" covers both questions) kept clean_url on open/navigate plus privacy-mode <host> clear and filters update --force: "Evet bitince push yap".
+- 2026-11-01: User: one git branch per task ("her bir gorev icin ayri ayri brachler acabilrisin daha saglikli olur"). From task 15 on: branch task/<n>-<slug>, commit, push the branch, open a PR, CI must pass.
+- 2026-11-01: Task 15 done on branch task/15-download-contract: engine-api DownloadId, 7 download events, 5 commands, capabilities.downloads; MockEngine streams chunks to the given path in append mode (pump_downloads / run_downloads_to_end), pause/resume/cancel, resumable failure. 172 tests pass. Next: task 16 (core-downloads).

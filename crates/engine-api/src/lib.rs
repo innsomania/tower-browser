@@ -1,5 +1,6 @@
 //! Engine-independent contract between the Oxira core and any web engine package.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -8,6 +9,10 @@ pub use url::Url;
 /// Identifies one web view (one tab's page); allocated by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ViewId(pub u64);
+
+/// Identifies one download; assigned by the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DownloadId(pub u64);
 
 /// A command from the core to the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +83,42 @@ pub enum EngineCommand {
     },
     /// Ask the engine for a per-process memory report.
     RequestMemoryReport,
+    /// Download `url` without navigating, like "save link as". The engine
+    /// answers with `DownloadRequested` (or `DownloadFailed`).
+    StartDownload {
+        /// View the request comes from, if any.
+        view: Option<ViewId>,
+        /// What to download.
+        url: Url,
+    },
+    /// Tell the engine where to write the download. The engine writes
+    /// exactly to this path and only starts after this command; it never
+    /// renames or moves the file (the app does that after `DownloadFinished`).
+    /// Ignored if the id is unknown, already has a path or has ended.
+    SetDownloadPath {
+        /// Target download.
+        id: DownloadId,
+        /// File to stream the bytes into.
+        path: PathBuf,
+    },
+    /// Pause a download. Ignored if the id is unknown or not running.
+    PauseDownload {
+        /// Target download.
+        id: DownloadId,
+    },
+    /// Resume a paused download, or a download that failed with
+    /// `resumable: true`. Ignored if the id is unknown or nothing is paused
+    /// or resumable.
+    ResumeDownload {
+        /// Target download.
+        id: DownloadId,
+    },
+    /// Cancel a download and delete its partial file. Ignored if the id is
+    /// unknown or the download already finished, failed for good or was cancelled.
+    CancelDownload {
+        /// Target download.
+        id: DownloadId,
+    },
 }
 
 /// An event from the engine to the core.
@@ -168,6 +209,67 @@ pub enum EngineEvent {
     },
     /// Answer to `RequestMemoryReport`.
     MemoryReport(MemoryReport),
+    /// A download was requested (page navigation or `StartDownload`); the
+    /// engine waits for `SetDownloadPath` before writing anything.
+    ///
+    /// Rules for all download events: after `DownloadFinished`,
+    /// `DownloadCancelled`, or `DownloadFailed` with `resumable: false`, the
+    /// engine emits nothing more for that id. After `DownloadFailed` with
+    /// `resumable: true` it emits nothing until `ResumeDownload`.
+    DownloadRequested {
+        /// The new download.
+        id: DownloadId,
+        /// View that triggered it, if any.
+        view: Option<ViewId>,
+        /// Download URL.
+        url: Url,
+        /// File name the server or page suggests (not yet sanitized).
+        suggested_name: String,
+        /// MIME type, if known.
+        mime: Option<String>,
+        /// Total size in bytes, if known.
+        total_bytes: Option<u64>,
+    },
+    /// Bytes were written to disk.
+    DownloadProgress {
+        /// The download.
+        id: DownloadId,
+        /// Bytes written so far.
+        received_bytes: u64,
+        /// Total size in bytes, if known.
+        total_bytes: Option<u64>,
+    },
+    /// The download was paused.
+    DownloadPaused {
+        /// The download.
+        id: DownloadId,
+    },
+    /// The download continues from `received_bytes`.
+    DownloadResumed {
+        /// The download.
+        id: DownloadId,
+    },
+    /// The download is complete.
+    DownloadFinished {
+        /// The download.
+        id: DownloadId,
+        /// File the bytes were written to (the path given by `SetDownloadPath`).
+        path: PathBuf,
+    },
+    /// The download failed.
+    DownloadFailed {
+        /// The download.
+        id: DownloadId,
+        /// Human-readable error.
+        error: String,
+        /// Whether `ResumeDownload` can continue it.
+        resumable: bool,
+    },
+    /// The download was cancelled and its partial file deleted.
+    DownloadCancelled {
+        /// The download.
+        id: DownloadId,
+    },
 }
 
 /// Kind of engine process.
@@ -280,6 +382,8 @@ pub struct EngineCapabilities {
     pub request_interception: bool,
     /// Supports memory reports.
     pub memory_report: bool,
+    /// Supports downloads.
+    pub downloads: bool,
 }
 
 /// Errors returned by an engine.
@@ -350,6 +454,12 @@ mod tests {
             processes: vec![p(u64::MAX), p(1)],
         };
         assert_eq!(report.total_bytes(), u64::MAX);
+    }
+
+    #[test]
+    fn download_id_orders() {
+        assert!(DownloadId(1) < DownloadId(2));
+        assert!(!EngineCapabilities::default().downloads);
     }
 
     #[test]
