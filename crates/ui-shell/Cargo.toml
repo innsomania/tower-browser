@@ -1,0 +1,27 @@
+[package]
+name = "ui-shell"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Not `[lints] workspace = true`: the native page view in the binary needs a
+# small `unsafe` block (src/main.rs only); the library has none.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+slint = { version = "1.18.1", features = ["raw-window-handle-06"] }
+raw-window-handle = "0.6.2"
+
+[build-dependencies]
+slint-build = "1.18.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-app-kit = "0.3.2"
