@@ -18,6 +18,7 @@ use tokio::time::{Interval, MissedTickBehavior};
 use crate::input::resolve_input_for;
 use crate::privacy::{self, DEFAULT_KEY, SITES_KEY};
 use crate::search::{DEFAULT_TEMPLATE, SearchChoice, builtin_engines};
+use crate::settings::{self, SettingInfo};
 use crate::{AppError, BrowserConfig, DownloadInfo, TabInfo};
 
 mod downloads;
@@ -121,6 +122,22 @@ pub(crate) enum Request {
     },
     PrivacyOverrides {
         reply: Reply<Vec<(String, PrivacyMode)>>,
+    },
+    ListSettings {
+        reply: Reply<Vec<SettingInfo>>,
+    },
+    GetSetting {
+        key: String,
+        reply: Reply<SettingInfo>,
+    },
+    SetSetting {
+        key: String,
+        value: String,
+        reply: Reply<SettingInfo>,
+    },
+    ResetSetting {
+        key: String,
+        reply: Reply<SettingInfo>,
     },
     BlockedCounts {
         reply: Reply<(u64, Vec<(TabId, u64)>)>,
@@ -643,6 +660,26 @@ impl Actor {
             Request::ClearPrivacyMode { host, reply } => {
                 let _ = reply.send(self.clear_privacy(&host));
             }
+            Request::ListSettings { reply } => {
+                let _ = reply.send(settings::list(&self.storage));
+            }
+            Request::GetSetting { key, reply } => {
+                let _ = reply.send(settings::get(&self.storage, &key));
+            }
+            Request::SetSetting { key, value, reply } => {
+                let result = settings::set(&self.storage, &key, &value);
+                if result.is_ok() {
+                    self.apply_setting(&key);
+                }
+                let _ = reply.send(result);
+            }
+            Request::ResetSetting { key, reply } => {
+                let result = settings::reset(&self.storage, &key);
+                if result.is_ok() {
+                    self.apply_setting(&key);
+                }
+                let _ = reply.send(result);
+            }
             Request::PrivacyOverrides { reply } => {
                 let all = self.privacy_sites.iter().map(|(h, m)| (h.clone(), *m));
                 let _ = reply.send(Ok(all.collect()));
@@ -685,6 +722,36 @@ impl Actor {
             }
         }
         false
+    }
+
+    /// Bring the live state in line with the stored value of `key` after the settings
+    /// registry changed it. `downloads.dir` is read on demand, so it needs nothing.
+    fn apply_setting(&mut self, key: &str) {
+        match key {
+            DEFAULT_KEY => {
+                let (default, _) = initial_privacy(&self.storage);
+                self.privacy_default = default;
+                self.privacy.set_default_mode(default);
+            }
+            SITES_KEY => {
+                let (_, sites) = initial_privacy(&self.storage);
+                for host in self.privacy_sites.keys() {
+                    self.privacy.clear_site_mode(host);
+                }
+                for (host, mode) in &sites {
+                    self.privacy.set_site_mode(host, *mode);
+                }
+                self.privacy_sites = sites;
+            }
+            SEARCH_KEY => {
+                self.search = match self.storage.get_setting(SEARCH_KEY) {
+                    Ok(Some(value)) => SearchChoice::from_setting(&value).unwrap_or_default(),
+                    _ => SearchChoice::default(),
+                };
+            }
+            RESOURCE_KEY => self.mode = initial_mode(&self.storage),
+            _ => {}
+        }
     }
 
     /// Store first, then change the live engine; on a storage error nothing changes.
