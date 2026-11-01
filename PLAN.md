@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M1 done (final review passed)
+Stage: M1 tasks done; Apex review FAIL (open: DuckDuckGo default, extra handle API + CLI commands, update_title in core-storage), awaiting user decision
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
