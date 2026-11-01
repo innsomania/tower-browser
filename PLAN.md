@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M2b Coding 13 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
+Stage: M2b Coding 14 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -44,7 +44,7 @@ Rule (user, 2026-11-01): no telemetry or data collection of any kind; counters s
 Done when: a mock page loading ad/tracker URLs gets them blocked and the counter rises; with the site set to Off the same requests pass.
 Stack: adblock 0.13.5 (MPL-2.0), reqwest 0.13.5 (checked 2026-11-01 at crates.io). Filter lists (EasyList, EasyPrivacy) are downloaded at runtime, not bundled.
 - [x] 12. `core-privacy`: adblock engine, per-site Strict/Balanced/Off, tracking-parameter cleanup, local counters (check: rule-based tests) — worker: focused
-- [ ] 13. Filter lists: download, cache on disk, daily update with ETag, offline fallback (check: local test server) — worker: focused
+- [x] 13. Filter lists: download, cache on disk, daily update with ETag, offline fallback (check: local test server) — worker: focused
 - [ ] 14. app-core wiring: RequestPolicy on the engine, site modes in storage, counters per tab; CLI `privacy-mode`, `blocked`, `filters update` (check: end-to-end mock page) — worker: heavy
 
 ## Log
@@ -62,3 +62,8 @@ Stack: adblock 0.13.5 (MPL-2.0), reqwest 0.13.5 (checked 2026-11-01 at crates.io
 - 2026-11-01: Task 11 done: actor runs resource ticks (timer or on demand), applies plan() actions, mode persisted under resource.mode; CLI resource-mode, memory, stress. 124 tests pass. Done-when verified: stress 20 1024 -> 3230 MiB before, 530 MiB after, active 1, frozen 5, discarded 15, ok. Known: stress restores the previous mode by saving it, so a profile that never set a mode now stores "balanced". M2a complete. Next: M2b privacy engine (awaiting user).
 - 2026-11-01: User: no telemetry or data collection ("Zaten telemetri yada diger seyleri toplamayacagiz"); M2b plan approved ("Evet"). Next: task 12.
 - 2026-11-01: Task 12 done: core-privacy (adblock 0.13.5 without single-thread so the engine is Send+Sync; per-site Strict/Balanced/Off with longest-suffix match; Strict uses adblock's public-suffix third-party check; clean_url; in-memory counters). Planner fix: empty query segments dropped so no bare '?'. 138 tests pass. Next: task 13 (filter list download/cache).
+- 2026-11-01 (review note): the task 12 review flagged PrivacyEngine::serialize/deserialize as outside task 12's wording. Kept: task 13's disk cache stores the compiled engine (engine.bin) so the browser starts without re-parsing about 100k rules, which follows the aggressive-resource rule. Raised with the user.
+- 2026-11-01 (correction): "Kept" in the line above means kept for now, until the user answers whether to keep or remove serialize/deserialize; the user has not decided yet.
+- 2026-11-01: User approved keeping the compiled-engine disk cache (serialize/deserialize, engine.bin): "bu arada evet soruna cevap vereyim evet".
+- 2026-11-01: User resource rule: disk may be used generously (even ~2 GB on SSD is fine), but RAM, GPU and CPU use must stay low ("ornegin ssd de 2 gb bile tuketebilir ama diger ram , gpu , cpu gibi gibi kaynaklari az tuketmesi gerekiyor"). Prefer disk caches over recomputing or holding data in memory.
+- 2026-11-01: Task 13 done: core-filters (reqwest 0.13.5 with only the rustls feature; no cookies, no referer, no proxy detection, UA "Oxira-FilterUpdater"); <id>.txt + <id>.meta + engine.bin, atomic writes, 24 h skip, ETag/If-Modified-Since, 20 MiB cap while streaming, old copy kept on any failure, load_engine works offline. 153 tests pass. Next: task 14 (app-core wiring + CLI).
