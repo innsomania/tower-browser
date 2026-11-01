@@ -24,3 +24,5 @@ proptest = "1.12.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync"] }
 engine-mock = { path = "crates/engine-mock" }
 core-storage = { path = "crates/core-storage" }
+core-resource = { path = "crates/core-resource" }
+sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }

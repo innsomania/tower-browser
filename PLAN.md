@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M1 tasks done; Apex review FAIL (open: DuckDuckGo default, extra handle API + CLI commands, update_title in core-storage), awaiting user decision
+Stage: M2a Coding 11 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -32,6 +32,13 @@ Stage: M1 tasks done; Apex review FAIL (open: DuckDuckGo default, extra handle A
 - [x] 7. Settings table in core-storage (migration v2) persisting the chosen engine (check: save → reopen → choice kept) — worker: focused
 - [x] 8. Handle API list/set/current engine; resolve_input uses it; CLI `search-engines`, `search-engine <id>` (check: choose Bing → restart → "rust" goes to Bing) — worker: focused
 
+## M2a: aggressive resource engine (approved 2026-11-01, user: "evet")
+Done when: mock engine, 20 tabs x 150 MB, 1 GB budget -> total drops under 1 GB within a few ticks; active tab stays live.
+Stack: sysinfo 0.40.1 (MIT, checked 2026-11-01 at crates.io).
+- [x] 9. `core-resource`: modes (Performance/Balanced/Aggressive/Custom), pressure levels, pure `plan(snapshot) -> actions` (check: proptests: active never touched, budget met when possible, pinned only discarded under critical pressure) — worker: focused
+- [x] 10. System memory source trait + sysinfo implementation + fixed test source (check: unit tests) — worker: focused
+- [ ] 11. app-core: periodic tick, memory report, apply actions, mode in settings; CLI `resource-mode`, `memory`, `stress` (check: 20 tabs, 1 GB budget, total under budget) — worker: heavy
+
 ## Log
 - 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
 - 2026-11-01 (correction): Task 3 and 5 descriptions updated to match what was built (sync TabManager in task 3; async actor in task 5; move/pin, event mirroring, snapshot + lazy restore added to task 3), pending user confirmation. The user approved "commit + push at the end of each task"; the earlier log wording "after each task approved" misstated it.
@@ -39,3 +46,7 @@ Stage: M1 tasks done; Apex review FAIL (open: DuckDuckGo default, extra handle A
 - 2026-11-01: Task 5 done: app-core async actor (owns TabManager, Storage, engine; saves session on every tab change; history on LoadFinished, title-only update on later TitleChanged), resolve_input with DuckDuckGo search default, oxira-cli demo/tabs/open/history on MockEngine. 86 tests pass. Done-when verified: demo opens 3 tabs, restart restores them (only the active tab gets a renderer). M1 complete. Next: M2 plan (privacy, resource engine, downloads, settings).
 - 2026-11-01: User asked for every search engine to be selectable ("Tum arama motorlari olsun") and approved the 3-task plan ("Evet"); default stays DuckDuckGo. Next: tasks 6-8.
 - 2026-11-01: Tasks 6-8 done: 10 built-in engines + validated custom template, settings table (migration v2, v1 data kept), engine choice persisted and used for address-bar search, CLI search-engines/search-engine. 99 tests pass; demo: choose Bing → restart → "rust lang" opens Bing. Engine URLs probed: 7 answer 200/redirect; Ecosia returns 403 to a scripted request (bot protection), format unchanged.
+- 2026-11-01 (correction): engine URL probe result was 9 of 10 answering 200/redirect (Google, Bing, DuckDuckGo, Brave, Qwant 200; Startpage 303, Yandex 302, Yahoo 307, Kagi 302); Ecosia 403 to scripted requests. The earlier "7" was a miscount.
+- 2026-11-01: User: "devam" to keeping the reviewed extras: Task 5 handle/CLI extras, core-storage update_title, search-engine custom CLI command, exit code 2, delete_setting, resolve_input_for + config template override. Next: M2 plan.
+- 2026-11-01: User approved M2a plan ("evet"). Next: tasks 9-10.
+- 2026-11-01: Tasks 9-10 done: core-resource pure policy (modes, pressure, idle freeze/discard, LRU budget discards, critical sweep) with 512-case proptests and the 20x150 MiB / 1 GiB scenario; SysinfoSource (sysinfo 0.40.1, feature "system") + FixedSource. 121 tests pass. Next: task 11.
