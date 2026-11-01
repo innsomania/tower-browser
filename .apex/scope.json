@@ -1,0 +1,11 @@
+{
+  "allow": [
+    "crates/**",
+    ".github/**",
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    ".gitignore",
+    "PLAN.md"
+  ]
+}
