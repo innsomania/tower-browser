@@ -1,15 +1,24 @@
-//! Shows the shell with fake data. No app-core wiring (task 23).
-//! `--smoke` runs for 3 s, prints what happened, then exits.
+//! The browser window on app-core with the mock engine (pages come from the
+//! real engine in M4). Profile flags as in `oxira-cli`: `--profile-name`,
+//! `--private`, `--profiles-root`. `--smoke` runs for 3 s, prints what
+//! happened, then exits; on a profile with no saved tabs it first opens two.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
+
+use app_core::{Browser, BrowserConfig};
+use engine_mock::MockEngine;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, Model, Timer, TimerMode};
 use ui_shell::CHROME_HEIGHT;
+use ui_shell::bridge::{Bridge, CommandSender};
+use ui_shell::launch::{Options, USAGE};
 use ui_shell::ui::Shell;
-use ui_shell::view_model::{Command, TabId, TabView, Update};
 
 #[cfg(target_os = "macos")]
 mod native {
@@ -33,8 +42,15 @@ mod native {
         // SAFETY: caller guarantees a valid NSView pointer that outlives this call.
         let parent: &NSView = unsafe { ns_view.cast::<NSView>().as_ref() };
         let bounds = parent.bounds();
+        // winit's content view is flipped (origin at the top), so the page
+        // view must start below the chrome; unflipped views count from the bottom.
+        let y = if parent.isFlipped() {
+            CHROME_HEIGHT
+        } else {
+            0.0
+        };
         let frame = NSRect::new(
-            NSPoint::new(0.0, 0.0),
+            NSPoint::new(0.0, y),
             NSSize::new(
                 bounds.size.width,
                 (bounds.size.height - CHROME_HEIGHT).max(0.0),
@@ -45,7 +61,8 @@ mod native {
         boxed.setTitlePosition(NSTitlePosition::NoTitle);
         boxed.setBorderWidth(0.0);
         boxed.setFillColor(&NSColor::windowBackgroundColor());
-        // Width and height follow the parent, bottom edge stays pinned.
+        // Width and height follow the parent; both margins stay fixed, so the
+        // chrome-side gap keeps its size on resize.
         boxed.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -56,107 +73,126 @@ mod native {
     }
 }
 
-/// Fake engine: answers commands with updates, keeping a tiny history per tab.
-#[derive(Default)]
-struct Fake {
-    next_id: TabId,
-    tabs: Vec<(TabId, Vec<String>, usize)>,
+thread_local! {
+    /// The shell, reachable from callbacks queued on the UI thread.
+    static SHELL: RefCell<Option<Rc<Shell>>> = const { RefCell::new(None) };
 }
 
-impl Fake {
-    fn view(&self, id: TabId) -> Option<TabView> {
-        let (_, hist, pos) = self.tabs.iter().find(|t| t.0 == id)?;
-        let url = hist[*pos].clone();
-        Some(TabView {
-            id,
-            title: if url.is_empty() {
-                "New tab".into()
-            } else {
-                url.clone()
-            },
-            url,
-            loading: false,
-            can_go_back: *pos > 0,
-            can_go_forward: *pos + 1 < hist.len(),
-        })
-    }
+/// Opens app-core with the mock engine on its own thread (a small
+/// single-thread tokio runtime) and returns once it is ready.
+struct Core {
+    sender: CommandSender,
+    restored: usize,
+    thread: std::thread::JoinHandle<()>,
+}
 
-    fn handle(&mut self, cmd: Command) -> Vec<Update> {
-        match cmd {
-            Command::NewTab => {
-                self.next_id += 1;
-                let id = self.next_id;
-                self.tabs.push((id, vec![String::new()], 0));
-                let tab = self.view(id).expect("just added");
-                vec![Update::TabOpened {
-                    tab,
-                    activate: true,
-                }]
-            }
-            Command::CloseTab(id) => {
-                self.tabs.retain(|t| t.0 != id);
-                vec![Update::TabClosed(id)]
-            }
-            Command::ActivateTab(id) => vec![Update::TabActivated(id)],
-            Command::Navigate { tab, input } => {
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.0 == tab) {
-                    t.1.truncate(t.2 + 1);
-                    t.1.push(input);
-                    t.2 += 1;
+fn start_core(data_dir: PathBuf, smoke: bool) -> Result<Core, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("oxira-core".into())
+        .spawn(move || {
+            runtime.block_on(async move {
+                let mut config = BrowserConfig::new(data_dir);
+                // No network at start: the mock engine loads nothing real.
+                config.filter_auto_update = false;
+                let started = Browser::start(config, |sink| Arc::new(MockEngine::new(sink))).await;
+                let (handle, report) = match started {
+                    Ok(started) => started,
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err.to_string()));
+                        return;
+                    }
+                };
+                if let Some(backup) = &report.recovered_db {
+                    println!(
+                        "notice: database was corrupt; backup saved to {}",
+                        backup.display()
+                    );
                 }
-                self.view(tab).map(Update::TabChanged).into_iter().collect()
-            }
-            Command::Back(id) | Command::Forward(id) => {
-                let back = matches!(cmd, Command::Back(_));
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.0 == id) {
-                    if back && t.2 > 0 {
-                        t.2 -= 1;
-                    } else if !back && t.2 + 1 < t.1.len() {
-                        t.2 += 1;
+                if smoke && report.restored_tabs == 0 {
+                    // First smoke run on this profile: leave something to restore.
+                    for url in ["https://example.com/", "https://rust-lang.org/"] {
+                        if let Err(err) = handle.open_tab(url, true).await {
+                            eprintln!("oxira: {err}");
+                        }
                     }
                 }
-                self.view(id).map(Update::TabChanged).into_iter().collect()
-            }
-            Command::Reload(id) => self.view(id).map(Update::TabChanged).into_iter().collect(),
+                let bridge = Bridge::spawn(handle, |updates| {
+                    // Hand the batch to the UI thread; no polling.
+                    let _ = slint::invoke_from_event_loop(move || {
+                        SHELL.with(|cell| {
+                            if let Some(shell) = cell.borrow().as_ref() {
+                                for update in updates {
+                                    shell.apply(update);
+                                }
+                            }
+                        });
+                    });
+                });
+                let _ = ready_tx.send(Ok((bridge.sender(), report.restored_tabs)));
+                // Serve the window's commands until it sends quit on close.
+                if let Err(err) = bridge.wait().await {
+                    eprintln!("oxira: saving session failed: {err}");
+                }
+            });
+        })
+        .map_err(|e| e.to_string())?;
+    match ready_rx.recv() {
+        Ok(Ok((sender, restored))) => Ok(Core {
+            sender,
+            restored,
+            thread,
+        }),
+        Ok(Err(message)) => {
+            let _ = thread.join();
+            Err(message)
+        }
+        Err(_) => Err("core thread stopped before it was ready".to_owned()),
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let options = match Options::parse(&args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("oxira: {message}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    // The guard keeps a private profile alive until the end of main.
+    let (data_dir, _private_guard) = match options.data_dir() {
+        Ok(found) => found,
+        Err(message) => {
+            eprintln!("oxira: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(&options, data_dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("oxira: {err}");
+            ExitCode::FAILURE
         }
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let smoke = std::env::args().any(|a| a == "--smoke");
+fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+    let smoke = options.smoke;
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .select()?;
 
-    let fake = Rc::new(RefCell::new(Fake::default()));
-    let shell_cell: Rc<OnceCell<Rc<Shell>>> = Rc::new(OnceCell::new());
-    let sink_fake = fake.clone();
-    let sink_shell = shell_cell.clone();
-    let shell = Rc::new(Shell::new(move |cmd| {
-        let updates = sink_fake.borrow_mut().handle(cmd);
-        if let Some(shell) = sink_shell.get() {
-            for u in updates {
-                shell.apply(u);
-            }
-        }
-    })?);
-    let _ = shell_cell.set(shell.clone());
-
-    // Fake data: two tabs to start with.
-    for url in ["https://example.com/", ""] {
-        let id = {
-            let mut f = fake.borrow_mut();
-            f.next_id += 1;
-            let id = f.next_id;
-            f.tabs.push((id, vec![url.to_owned()], 0));
-            id
-        };
-        let tab = fake.borrow().view(id).expect("just added");
-        shell.apply(Update::TabOpened {
-            tab,
-            activate: false,
-        });
-    }
+    let core = start_core(data_dir, smoke)?;
+    let sender = core.sender.clone();
+    let shell = Rc::new(Shell::new(move |cmd| sender.send(cmd))?);
+    SHELL.with(|cell| *cell.borrow_mut() = Some(shell.clone()));
+    // Closing the window ends the event loop; the session is saved below.
+    // (Every tab change is also saved as it happens, so Cmd+Q is safe too.)
 
     shell.window.show()?;
 
@@ -197,15 +233,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let quit = Timer::default();
     if smoke {
         let shell = shell.clone();
+        let restored = core.restored;
         quit.start(TimerMode::SingleShot, Duration::from_secs(3), move || {
+            let tabs = shell.tabs();
             println!(
-                "smoke: window up, {} tabs",
+                "smoke: window up, {} tabs (restored from saved session: {restored})",
                 shell.window.get_tabs().row_count()
             );
+            for t in &tabs {
+                println!("smoke: tab {:?} url {:?}", t.title, t.url);
+            }
             let _ = slint::quit_event_loop();
         });
     }
 
     slint::run_event_loop()?;
+
+    // Drop the UI first so no callback can send after the quit, then save.
+    SHELL.with(|cell| cell.borrow_mut().take());
+    drop(shell);
+    core.sender.quit();
+    let _ = core.thread.join();
     Ok(())
 }

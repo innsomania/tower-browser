@@ -1,8 +1,9 @@
-//! Browser shell UI (task 22): a plain-Rust view-model plus the Slint glue.
-//! No app-core wiring here; task 23 maps [`view_model::Command`] to app-core
-//! calls and feeds [`view_model::Update`] back in. The library contains no
+//! Browser shell UI: a plain-Rust view-model, the Slint glue (`ui`) and the
+//! bridge to app-core (`bridge`, no Slint types). The library contains no
 //! `unsafe`; the only `unsafe` is in the binary's native page view.
 
+pub mod bridge;
+pub mod launch;
 pub mod ui;
 pub mod view_model;
 

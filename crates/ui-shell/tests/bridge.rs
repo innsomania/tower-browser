@@ -1,0 +1,289 @@
+//! Bridge integration tests: real app-core actor with the mock engine, a real
+//! view-model, no window.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app_core::{Browser, BrowserConfig, EventSink};
+use engine_api::EngineEvent;
+use engine_mock::MockEngine;
+use ui_shell::bridge::{Bridge, CommandSender};
+use ui_shell::view_model::{Command, TabView, ViewModel};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("oxira-ui-bridge-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+type SinkSlot = Arc<Mutex<Option<Arc<dyn EventSink>>>>;
+
+/// App-core on a profile folder plus a bridge feeding a shared view-model.
+struct Session {
+    bridge: Bridge,
+    send: CommandSender,
+    vm: Arc<Mutex<ViewModel>>,
+    sink: SinkSlot,
+    restored: usize,
+}
+
+async fn open(dir: &Path) -> Session {
+    let mut config = BrowserConfig::new(dir.to_path_buf());
+    config.filter_auto_update = false;
+    config.resource_tick = None;
+    let sink: SinkSlot = Arc::default();
+    let slot = sink.clone();
+    let (handle, report) = Browser::start(config, move |s| {
+        *slot.lock().unwrap() = Some(s.clone());
+        Arc::new(MockEngine::new(s))
+    })
+    .await
+    .unwrap();
+    let vm = Arc::new(Mutex::new(ViewModel::new()));
+    let vm_in = vm.clone();
+    let bridge = Bridge::spawn(handle, move |updates| {
+        let mut vm = vm_in.lock().unwrap();
+        for u in updates {
+            vm.apply(u);
+        }
+    });
+    Session {
+        send: bridge.sender(),
+        bridge,
+        vm,
+        sink,
+        restored: report.restored_tabs,
+    }
+}
+
+impl Session {
+    /// Run the user action on the view-model and send the commands it returns.
+    fn act(&self, f: impl FnOnce(&mut ViewModel) -> Vec<Command>) {
+        let cmds = f(&mut self.vm.lock().unwrap());
+        for c in cmds {
+            self.send.send(c);
+        }
+    }
+
+    fn tabs(&self) -> Vec<TabView> {
+        self.vm.lock().unwrap().tabs().to_vec()
+    }
+
+    fn urls(&self) -> Vec<String> {
+        self.tabs().into_iter().map(|t| t.url).collect()
+    }
+}
+
+/// Wait (bounded) until the view-model satisfies `cond`.
+async fn until(s: &Session, what: &str, cond: impl Fn(&ViewModel) -> bool) {
+    for _ in 0..400 {
+        if cond(&s.vm.lock().unwrap()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+#[tokio::test]
+async fn first_start_shows_one_blank_tab() {
+    let dir = TempDir::new();
+    let s = open(dir.path()).await;
+    assert_eq!(s.restored, 0);
+    until(&s, "home tab", |vm| vm.tabs().len() == 1).await;
+    {
+        let vm = s.vm.lock().unwrap();
+        assert_eq!(vm.active_tab().unwrap().url, "");
+        assert_eq!(vm.active_tab().unwrap().title, "New tab");
+    }
+    s.bridge.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn open_navigate_back_forward_close_then_restore() {
+    let dir = TempDir::new();
+    let s = open(dir.path()).await;
+    until(&s, "home tab", |vm| vm.tabs().len() == 1).await;
+
+    // Second tab, navigate it by typed address, then to a full URL.
+    s.act(ViewModel::new_tab);
+    until(&s, "second tab active", |vm| {
+        vm.tabs().len() == 2 && vm.active_id() == Some(vm.tabs()[1].id)
+    })
+    .await;
+    s.act(|vm| vm.submit_address("example.com"));
+    until(&s, "example loaded", |vm| {
+        vm.active_tab()
+            .is_some_and(|t| t.url == "https://example.com/")
+    })
+    .await;
+    s.act(|vm| vm.submit_address("https://rust-lang.org/"));
+    until(&s, "rust-lang loaded", |vm| {
+        vm.active_tab()
+            .is_some_and(|t| t.url == "https://rust-lang.org/" && t.can_go_back)
+    })
+    .await;
+    assert!(!s.vm.lock().unwrap().can_go_forward());
+
+    // Back and forward.
+    s.act(ViewModel::back);
+    until(&s, "back", |vm| {
+        vm.active_tab()
+            .is_some_and(|t| t.url == "https://example.com/" && t.can_go_forward)
+    })
+    .await;
+    assert_eq!(s.vm.lock().unwrap().address(), "https://example.com/");
+    s.act(ViewModel::forward);
+    until(&s, "forward", |vm| {
+        vm.active_tab()
+            .is_some_and(|t| t.url == "https://rust-lang.org/" && !t.can_go_forward)
+    })
+    .await;
+
+    // Third tab, then close the second one.
+    s.act(ViewModel::new_tab);
+    until(&s, "third tab", |vm| vm.tabs().len() == 3).await;
+    let second = s.tabs()[1].id;
+    s.act(|vm| vm.close_tab(second));
+    until(&s, "second closed", |vm| {
+        vm.tabs().len() == 2 && vm.tabs().iter().all(|t| t.id != second)
+    })
+    .await;
+    assert_eq!(s.urls(), ["", ""]);
+
+    // Give the first tab real content and make it active again.
+    s.act(|vm| vm.activate_tab(vm.tabs()[0].id));
+    until(&s, "first active", |vm| {
+        vm.active_id() == Some(vm.tabs()[0].id)
+    })
+    .await;
+    s.act(|vm| vm.submit_address("rust-lang.org"));
+    until(&s, "first navigated", |vm| {
+        vm.tabs()[0].url == "https://rust-lang.org/"
+    })
+    .await;
+
+    let before = s.tabs();
+    let before_active = s.vm.lock().unwrap().active_id();
+    let before_pos = before.iter().position(|t| Some(t.id) == before_active);
+    s.bridge.shutdown().await.unwrap();
+
+    // Reopen app-core on the same profile.
+    let s2 = open(dir.path()).await;
+    assert_eq!(s2.restored, 2);
+    until(&s2, "tabs restored", |vm| vm.tabs().len() == 2).await;
+    assert_eq!(s2.urls(), ["https://rust-lang.org/", ""]);
+    let after = s2.tabs();
+    let after_active = s2.vm.lock().unwrap().active_id();
+    assert_eq!(
+        after.iter().position(|t| Some(t.id) == after_active),
+        before_pos
+    );
+    assert_eq!(s2.vm.lock().unwrap().address(), "https://rust-lang.org/");
+    s2.bridge.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn closing_last_tab_leaves_a_blank_one() {
+    let dir = TempDir::new();
+    let s = open(dir.path()).await;
+    until(&s, "home tab", |vm| vm.tabs().len() == 1).await;
+    let only = s.tabs()[0].id;
+    s.act(|vm| vm.close_tab(only));
+    until(&s, "replacement tab", |vm| {
+        vm.tabs().len() == 1 && vm.tabs()[0].id != only
+    })
+    .await;
+    s.bridge.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn engine_events_reach_the_view_model_without_a_command() {
+    let dir = TempDir::new();
+    let s = open(dir.path()).await;
+    until(&s, "home tab", |vm| vm.tabs().len() == 1).await;
+    s.act(|vm| vm.submit_address("example.com"));
+    until(&s, "loaded", |vm| {
+        vm.tabs()[0].url == "https://example.com/"
+    })
+    .await;
+    let id = s.tabs()[0].id;
+    let sink = s.sink.lock().unwrap().clone().unwrap();
+    sink.emit(EngineEvent::TitleChanged {
+        view: ui_shell::bridge::to_core(id).view(),
+        title: "Hello".into(),
+    });
+    until(&s, "title", |vm| vm.tabs()[0].title == "Hello").await;
+    s.bridge.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn commands_for_unknown_tabs_do_not_stop_the_bridge() {
+    let dir = TempDir::new();
+    let s = open(dir.path()).await;
+    until(&s, "home tab", |vm| vm.tabs().len() == 1).await;
+    s.send.send(Command::Back(9999));
+    s.send.send(Command::Navigate {
+        tab: 9999,
+        input: "x.test".into(),
+    });
+    s.act(ViewModel::new_tab);
+    until(&s, "new tab still works", |vm| vm.tabs().len() == 2).await;
+    s.bridge.shutdown().await.unwrap();
+}
+
+/// Regression: the app keeps the bridge alive with `wait()` until the window
+/// sends quit; commands sent after start must still reach app-core.
+#[tokio::test]
+async fn wait_serves_commands_until_a_sender_quits() {
+    let dir = TempDir::new();
+    let Session {
+        bridge, send, vm, ..
+    } = open(dir.path()).await;
+    let waiting = tokio::spawn(bridge.wait());
+    let wait_for = |what: &'static str, cond: fn(&ViewModel) -> bool| {
+        let vm = vm.clone();
+        async move {
+            for _ in 0..400 {
+                if cond(&vm.lock().unwrap()) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("timed out waiting for: {what}");
+        }
+    };
+    wait_for("home tab", |vm| vm.tabs().len() == 1).await;
+    let cmds = vm.lock().unwrap().submit_address("example.com");
+    assert_eq!(cmds.len(), 1);
+    for c in cmds {
+        send.send(c);
+    }
+    wait_for("typed address navigates", |vm| {
+        vm.active_tab()
+            .is_some_and(|t| t.url == "https://example.com/")
+    })
+    .await;
+    assert!(!waiting.is_finished(), "bridge stopped before quit");
+    send.quit();
+    waiting.await.unwrap().unwrap();
+}

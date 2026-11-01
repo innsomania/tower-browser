@@ -17,6 +17,13 @@ all = { level = "warn", priority = -1 }
 [dependencies]
 slint = { version = "1.18.1", features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6.2"
+app-core = { path = "../app-core" }
+core-profiles.workspace = true
+engine-mock.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+engine-api.workspace = true
 
 [build-dependencies]
 slint-build = "1.18.1"

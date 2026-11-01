@@ -1,0 +1,161 @@
+//! Command-line options and profile choice, the same way `oxira-cli` does it:
+//! the registry's default profile unless `--profile-name` or `--private`.
+
+use std::path::PathBuf;
+
+use core_profiles::{PrivateProfile, ProfileId, ProfileRegistry};
+
+pub const USAGE: &str =
+    "usage: ui-shell [--smoke] [--profile-name <name> | --private] [--profiles-root <dir>]";
+
+/// Which profile to open.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Selection {
+    /// Default profile of the registry.
+    #[default]
+    Default,
+    /// Registry profile by name (or id).
+    Named(String),
+    /// Throw-away profile.
+    Private,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Options {
+    pub smoke: bool,
+    pub selection: Selection,
+    /// Registry folder; default is the platform folder.
+    pub root: Option<PathBuf>,
+}
+
+impl Options {
+    /// Parse arguments (without the program name).
+    ///
+    /// # Errors
+    /// A message for unknown, repeated or incomplete options.
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut options = Self::default();
+        let mut chosen = false;
+        let mut rest = args.iter();
+        while let Some(arg) = rest.next() {
+            match arg.as_str() {
+                "--smoke" => options.smoke = true,
+                "--private" | "--profile-name" => {
+                    if chosen {
+                        return Err("use only one of --profile-name and --private".to_owned());
+                    }
+                    chosen = true;
+                    options.selection = if arg == "--private" {
+                        Selection::Private
+                    } else {
+                        let name = rest.next().ok_or("--profile-name needs a name")?;
+                        Selection::Named(name.clone())
+                    };
+                }
+                "--profiles-root" => {
+                    if options.root.is_some() {
+                        return Err("--profiles-root given twice".to_owned());
+                    }
+                    let dir = rest.next().ok_or("--profiles-root needs a folder")?;
+                    options.root = Some(PathBuf::from(dir));
+                }
+                other => return Err(format!("unknown option {other:?}")),
+            }
+        }
+        Ok(options)
+    }
+
+    fn registry_root(&self) -> Result<PathBuf, String> {
+        self.root
+            .clone()
+            .or_else(core_profiles::default_root)
+            .ok_or_else(|| "no profiles folder: pass --profiles-root <dir>".to_owned())
+    }
+
+    /// The data directory of this run; the guard keeps a private profile
+    /// alive until it is dropped.
+    ///
+    /// # Errors
+    /// A message when the registry or profile cannot be opened.
+    pub fn data_dir(&self) -> Result<(PathBuf, Option<PrivateProfile>), String> {
+        match &self.selection {
+            Selection::Private => {
+                core_profiles::cleanup_stale_private_dirs();
+                let private = PrivateProfile::new().map_err(|e| e.to_string())?;
+                Ok((private.path().to_path_buf(), Some(private)))
+            }
+            Selection::Named(text) => {
+                let registry =
+                    ProfileRegistry::open(self.registry_root()?).map_err(|e| e.to_string())?;
+                let found = registry
+                    .find_by_name(text)
+                    .or_else(|| {
+                        let id = ProfileId::parse(text)?;
+                        registry.list().into_iter().find(|p| p.id == id)
+                    })
+                    .ok_or_else(|| format!("no profile named {text:?}"))?;
+                Ok((registry.path(&found.id), None))
+            }
+            Selection::Default => {
+                let mut registry =
+                    ProfileRegistry::open(self.registry_root()?).map_err(|e| e.to_string())?;
+                let p = registry
+                    .ensure_default(now_ms())
+                    .map_err(|e| e.to_string())?;
+                Ok((registry.path(&p.id), None))
+            }
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Options, String> {
+        Options::parse(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn defaults_and_flags() {
+        assert_eq!(parse(&[]).unwrap(), Options::default());
+        let o = parse(&["--smoke", "--profile-name", "work", "--profiles-root", "/x"]).unwrap();
+        assert!(o.smoke);
+        assert_eq!(o.selection, Selection::Named("work".into()));
+        assert_eq!(o.root, Some(PathBuf::from("/x")));
+        assert_eq!(parse(&["--private"]).unwrap().selection, Selection::Private);
+    }
+
+    #[test]
+    fn bad_input_is_rejected() {
+        assert!(parse(&["--private", "--profile-name", "a"]).is_err());
+        assert!(parse(&["--profile-name"]).is_err());
+        assert!(parse(&["--profiles-root", "a", "--profiles-root", "b"]).is_err());
+        assert!(parse(&["--nope"]).is_err());
+    }
+
+    #[test]
+    fn default_profile_is_stable_and_named_finds_it() {
+        let root = std::env::temp_dir().join(format!("oxira-ui-launch-{}", std::process::id()));
+        let opts = Options {
+            root: Some(root.clone()),
+            ..Options::default()
+        };
+        let (first, _) = opts.data_dir().unwrap();
+        let (second, _) = opts.data_dir().unwrap();
+        assert_eq!(first, second);
+        let missing = Options {
+            selection: Selection::Named("nope".into()),
+            root: Some(root.clone()),
+            ..Options::default()
+        };
+        assert!(missing.data_dir().is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
