@@ -23,9 +23,9 @@ Stage: Coding 4/5
 - [x] 0. Install Rust 1.99.1 via rustup (check: `rustc --version`)
 - [x] 1. Workspace skeleton, rust-toolchain.toml, .gitignore, GitHub Actions on macOS (check: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`) — worker: light
 - [x] 2. `engine-api` (ids, EngineCommand/EngineEvent, BrowserEngine trait, memory report) + `engine-mock` (check: unit tests) — worker: focused
-- [x] 3. `core-tabs`: tab actor, open/close/activate/navigate, per-tab back/forward, Active→Background→Frozen→Discarded with invalid transitions rejected (check: proptest) — worker: focused
+- [x] 3. `core-tabs`: synchronous single-owner TabManager (async actor wrapper is in task 5), open/close/activate/navigate, move/pin, engine-event mirroring, snapshot + lazy restore, per-tab back/forward, Active→Background→Frozen→Discarded with invalid transitions rejected (check: proptest) — worker: focused
 - [ ] 4. `core-storage`: SQLite schema + migrations, history (FTS5), bookmarks (folders), session snapshot, corrupt-DB recovery (check: temp-dir tests) — worker: focused
-- [ ] 5. `app-core` + `oxira-cli` demo + session restore (check: integration test 3 tabs → exit → restart → 3 tabs restored) — worker: heavy
+- [ ] 5. `app-core` (async actor owning TabManager) + `oxira-cli` demo + session restore (check: integration test 3 tabs → exit → restart → 3 tabs restored) — worker: heavy
 
 ## Log
-- 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
+- 2026-11-01: Plan approved; commit + push at the end of each task, after its check passes. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
