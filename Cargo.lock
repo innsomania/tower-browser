@@ -48,6 +48,7 @@ dependencies = [
 name = "app-core"
 version = "0.1.0"
 dependencies = [
+ "core-downloads",
  "core-filters",
  "core-privacy",
  "core-resource",

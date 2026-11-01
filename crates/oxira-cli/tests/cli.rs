@@ -226,3 +226,54 @@ fn privacy_usage_errors_exit_2() {
         assert!(!out.stderr.is_empty(), "{args:?}");
     }
 }
+
+#[test]
+fn downloads_empty_profile_lists_nothing() {
+    let profile = TempDir::new();
+    let out = run(&profile, &["downloads"]);
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn downloads_dir_round_trip_and_relative_exits_2() {
+    let profile = TempDir::new();
+    let target = std::env::temp_dir().join(format!("oxira-cli-dl-{}", std::process::id()));
+    let target_text = target.to_str().unwrap();
+    let set = run(&profile, &["downloads-dir", target_text]);
+    assert!(set.status.success());
+    let shown = run(&profile, &["downloads-dir"]);
+    assert!(shown.status.success());
+    assert_eq!(String::from_utf8(shown.stdout).unwrap().trim(), target_text);
+    // Setting a folder creates nothing.
+    assert!(!target.exists());
+
+    let bad = run(&profile, &["downloads-dir", "relative/dir"]);
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn download_usage_errors_exit_2_and_mock_start_fails() {
+    let profile = TempDir::new();
+    for args in [
+        &["download"][..],
+        &["download", "pause"],
+        &["download", "pause", "x"],
+        &["download", "start", "not a url"],
+        &["download", "bogus", "1"],
+    ] {
+        assert_eq!(run(&profile, args).status.code(), Some(2), "{args:?}");
+    }
+    let start = run(&profile, &["download", "start", "https://files.test/a.zip"]);
+    assert_eq!(start.status.code(), Some(1));
+    assert!(
+        String::from_utf8(start.stderr)
+            .unwrap()
+            .contains("no download at")
+    );
+    // An unknown row is a normal failure, not a usage error.
+    assert_eq!(
+        run(&profile, &["download", "cancel", "99"]).status.code(),
+        Some(1)
+    );
+}

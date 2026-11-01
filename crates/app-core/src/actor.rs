@@ -1,6 +1,7 @@
 //! The actor task: sole owner of the tab manager, storage and engine.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use core_filters::{FilterCache, UpdateReport};
@@ -17,13 +18,18 @@ use tokio::time::{Interval, MissedTickBehavior};
 use crate::input::resolve_input_for;
 use crate::privacy::{self, DEFAULT_KEY, SITES_KEY};
 use crate::search::{DEFAULT_TEMPLATE, SearchChoice, builtin_engines};
-use crate::{AppError, BrowserConfig, TabInfo};
+use crate::{AppError, BrowserConfig, DownloadInfo, TabInfo};
+
+mod downloads;
 
 /// Settings key holding the chosen search engine.
 pub(crate) const SEARCH_KEY: &str = "search.engine";
 
 /// Settings key holding the resource mode.
 pub(crate) const RESOURCE_KEY: &str = "resource.mode";
+
+/// Settings key holding the downloads folder (an absolute path).
+pub(crate) const DOWNLOADS_KEY: &str = "downloads.dir";
 
 type Reply<T> = oneshot::Sender<Result<T, AppError>>;
 
@@ -122,6 +128,33 @@ pub(crate) enum Request {
     UpdateFilters {
         force: bool,
         reply: Reply<UpdateReport>,
+    },
+    Downloads {
+        limit: usize,
+        reply: Reply<Vec<DownloadInfo>>,
+    },
+    StartDownload {
+        url: Url,
+        reply: Reply<()>,
+    },
+    PauseDownload {
+        row: i64,
+        reply: Reply<()>,
+    },
+    ResumeDownload {
+        row: i64,
+        reply: Reply<()>,
+    },
+    CancelDownload {
+        row: i64,
+        reply: Reply<()>,
+    },
+    DownloadsDir {
+        reply: Reply<PathBuf>,
+    },
+    SetDownloadsDir {
+        path: PathBuf,
+        reply: Reply<()>,
     },
     Shutdown {
         reply: Reply<()>,
@@ -227,6 +260,7 @@ pub(crate) struct Actor {
     privacy_sites: BTreeMap<String, PrivacyMode>,
     /// Serializes filter updates so two runs never write the cache at once.
     update_lock: Arc<tokio::sync::Mutex<()>>,
+    downloads: downloads::Downloads,
 }
 
 impl Actor {
@@ -259,6 +293,7 @@ impl Actor {
             privacy_default,
             privacy_sites,
             update_lock: Arc::default(),
+            downloads: downloads::Downloads::default(),
             config,
             search,
             tabs: TabManager::new(),
@@ -272,6 +307,8 @@ impl Actor {
     /// Restore the saved session lazily, or open the home tab. Returns the
     /// number of restored tabs.
     pub(crate) fn init(&mut self) -> Result<usize, AppError> {
+        // A quit or crash leaves in_progress and paused rows behind.
+        self.storage.mark_unfinished_interrupted()?;
         let restored = match self.storage.load_session()? {
             Some(snapshot) if !snapshot.tabs.is_empty() => {
                 let count = snapshot.tabs.len();
@@ -620,6 +657,27 @@ impl Actor {
                 let _ = reply.send(Ok((self.privacy.blocked_total(), per_tab)));
             }
             Request::UpdateFilters { force, reply } => self.spawn_update(force, Some(reply)),
+            Request::Downloads { limit, reply } => {
+                let _ = reply.send(self.download_infos(limit));
+            }
+            Request::StartDownload { url, reply } => {
+                let _ = reply.send(self.start_download(&url));
+            }
+            Request::PauseDownload { row, reply } => {
+                let _ = reply.send(self.pause_download(row));
+            }
+            Request::ResumeDownload { row, reply } => {
+                let _ = reply.send(self.resume_download(row));
+            }
+            Request::CancelDownload { row, reply } => {
+                let _ = reply.send(self.cancel_download(row));
+            }
+            Request::DownloadsDir { reply } => {
+                let _ = reply.send(Ok(self.downloads_dir()));
+            }
+            Request::SetDownloadsDir { path, reply } => {
+                let _ = reply.send(self.set_downloads_dir(&path));
+            }
             Request::Shutdown { reply } => {
                 self.drain_events();
                 let _ = reply.send(self.save());
@@ -691,6 +749,7 @@ impl Actor {
     /// `about:` URLs are never recorded.
     fn on_event(&mut self, event: EngineEvent) {
         self.tabs.apply_event(&event);
+        self.on_download_event(&event);
         match &event {
             EngineEvent::LoadFinished { view, url } => {
                 let title = self.title_of(*view);
