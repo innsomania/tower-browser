@@ -5,6 +5,7 @@
 //! corrupt database file.
 
 mod bookmarks;
+mod downloads;
 mod history;
 mod session;
 mod settings;
@@ -17,6 +18,7 @@ use rusqlite::{Connection, ErrorCode};
 use thiserror::Error;
 
 pub use bookmarks::{Bookmark, BookmarkId, BookmarkKind};
+pub use downloads::{DownloadRecord, DownloadState, NewDownload};
 pub use history::HistoryEntry;
 
 /// Errors returned by [`Storage`].
@@ -35,6 +37,9 @@ pub enum StorageError {
     /// The referenced row does not exist.
     #[error("not found")]
     NotFound,
+    /// A path is not valid UTF-8 and cannot be stored.
+    #[error("path is not valid UTF-8")]
+    InvalidPath,
     /// The parent is missing or is not a folder.
     #[error("invalid parent")]
     InvalidParent,
@@ -59,6 +64,7 @@ pub struct Storage {
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v1.sql"),
     include_str!("migrations/v2.sql"),
+    include_str!("migrations/v3.sql"),
 ];
 
 fn schema_version() -> i64 {
@@ -229,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_database_upgrades_to_v2_keeping_data() {
+    fn v1_database_upgrades_to_latest_keeping_data() {
         let dir = TempDir::new();
         let db = dir.path().join("o.db");
         {
@@ -244,7 +250,7 @@ mod tests {
         }
         let (s, report) = Storage::open(&db).unwrap();
         assert!(report.recovered_from.is_none());
-        assert_eq!(version(&s), 2);
+        assert_eq!(version(&s), 3);
         let n: i64 = s
             .conn
             .query_row("SELECT count(*) FROM urls", [], |r| r.get(0))
@@ -255,15 +261,44 @@ mod tests {
     }
 
     #[test]
-    fn too_new_boundary_with_two_migrations() {
-        assert_eq!(schema_version(), 2);
+    fn v2_database_upgrades_to_v3_keeping_history_and_settings() {
         let dir = TempDir::new();
         let db = dir.path().join("o.db");
         {
             let c = Connection::open(&db).unwrap();
-            c.pragma_update(None, "user_version", 3).unwrap();
+            c.execute_batch(MIGRATIONS[0]).unwrap();
+            c.execute_batch(MIGRATIONS[1]).unwrap();
+            c.pragma_update(None, "user_version", 2).unwrap();
+            c.execute(
+                "INSERT INTO urls(url, title) VALUES ('https://a.test/', 'A')",
+                [],
+            )
+            .unwrap();
+            c.execute("INSERT INTO settings(key, value) VALUES ('k', 'v')", [])
+                .unwrap();
         }
-        assert!(matches!(Storage::open(&db), Err(StorageError::TooNew(3))));
+        let (s, report) = Storage::open(&db).unwrap();
+        assert!(report.recovered_from.is_none());
+        assert_eq!(version(&s), 3);
+        let n: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM urls", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(s.get_setting("k").unwrap().as_deref(), Some("v"));
+        assert!(s.list_downloads(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn too_new_boundary_with_three_migrations() {
+        assert_eq!(schema_version(), 3);
+        let dir = TempDir::new();
+        let db = dir.path().join("o.db");
+        {
+            let c = Connection::open(&db).unwrap();
+            c.pragma_update(None, "user_version", 4).unwrap();
+        }
+        assert!(matches!(Storage::open(&db), Err(StorageError::TooNew(4))));
         let db2 = dir.path().join("p.db");
         drop(Storage::open(&db2).unwrap());
         assert!(Storage::open(&db2).is_ok());

@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M2c Coding 16 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
+Stage: M2c Coding 17 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -52,7 +52,7 @@ Done when: a mock page download lands in the downloads folder with a unique name
 Design: the engine (CEF later) transfers the bytes, so logins and cookies keep working; our code picks the path, names the file, keeps the list and sets the safety flag. Files stream to disk, never buffered in RAM.
 Stack: xattr 1.7.0 (MIT OR Apache-2.0, checked 2026-11-01 at crates.io) for com.apple.quarantine.
 - [x] 15. engine-api download contract (events: requested, progress, finished, failed; commands: set path, pause, resume, cancel) + MockEngine simulation (check: mock tests) — worker: focused
-- [ ] 16. `core-downloads`: safe file names, collision "name (1).ext", .part then rename, quarantine flag, download history table in storage (check: unit tests on temp dirs) — worker: focused
+- [x] 16. `core-downloads`: safe file names, collision "name (1).ext", .part then rename, quarantine flag, download history table in storage (check: unit tests on temp dirs) — worker: focused
 - [ ] 17. app-core wiring: downloads folder setting, list survives restart (interrupted downloads can resume), CLI `downloads`, `download pause|resume|cancel` (check: end-to-end mock download) — worker: heavy
 
 ## Log
@@ -82,3 +82,7 @@ Stack: xattr 1.7.0 (MIT OR Apache-2.0, checked 2026-11-01 at crates.io) for com.
 - 2026-11-01: User reconfirmed commit + push after each task, and (on the assistant's reading, after asking that one "evet" covers both questions) kept clean_url on open/navigate plus privacy-mode <host> clear and filters update --force: "Evet bitince push yap".
 - 2026-11-01: User: one git branch per task ("her bir gorev icin ayri ayri brachler acabilrisin daha saglikli olur"). From task 15 on: branch task/<n>-<slug>, commit, push the branch, open a PR, CI must pass.
 - 2026-11-01: Task 15 done on branch task/15-download-contract: engine-api DownloadId, 7 download events, 5 commands, capabilities.downloads; MockEngine streams chunks to the given path in append mode (pump_downloads / run_downloads_to_end), pause/resume/cancel, resumable failure. 172 tests pass. Next: task 16 (core-downloads).
+- 2026-11-01: User: the assistant merges each task's PR after CI passes ("Sen ekleyeceksin"). The first merge (PR #1) was blocked by Claude Code's permission check; the user is asked to allow it. Task 16 starts on branch task/16-core-downloads from task/15-download-contract.
+- 2026-11-01: User: keep task branches after merge, do not delete them ("Brach silmek pek onerilmez sanirim").
+- 2026-11-01: Task 16 done on branch task/16-core-downloads: core-downloads (sanitize, is_dangerous, unique_paths with .part reservation, finalize via hard link so nothing is overwritten, quarantine 0081;<hex>;Oxira; with no source URL), storage v3 downloads table. 195 tests pass. Allow rule for gh pr merge blocked by Apex scope (.claude/ not in scope); asked the user. Next: task 17.
+- 2026-11-01 (review note): the task 16 review flagged extras that the planner's own task spec asked for: is_dangerous (warn before opening installers/scripts), delete/clear download history, and helpers task 17 will use (default_downloads_dir, mark_unfinished_interrupted, the unused source_url parameter). Asked the user about is_dangerous and delete/clear.
