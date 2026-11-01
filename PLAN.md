@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M2d done (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
+Stage: M3 Coding 22
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -62,6 +62,15 @@ Stack: no new dependencies. Profiles live under ~/Library/Application Support/Ox
 - [x] 19. Typed settings registry in app-core: every known key with default and validator; list/get/set/reset (check: unit tests) — worker: focused
 - [x] 20. CLI: `profiles list|create|rename|delete|default`, `--profile-name`, `--private`, `settings list|get|set|reset` (check: end-to-end CLI tests) — worker: heavy
 
+## M3: UI (user: "Evet", 2026-11-01)
+Done when: the app opens a window; tabs open and close; typing an address navigates; back/forward work; quit and reopen restores tabs; idle memory measured and recorded here. Pages come from the mock engine until M4.
+Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 license: free app, needs a "Made with Slint" notice; rust 1.92+). Rejected: iced 0.14.0 (MIT, no release for 11 months), gpui 0.2.2 (Apache-2.0, pre-1.0, tied to Zed). If task 21 shows a native CEF view cannot be placed in a Slint window, switch to iced.
+- [x] 21. Spike: Slint window, prove a native child view (future CEF page) can be placed in it, measure idle RAM (check: runs, measurement written here) — worker: heavy
+- [ ] 22. `ui-shell`: window, tab strip, address bar, back/forward/reload (check: builds, unit tests for view-model) — worker: heavy
+- [ ] 23. Wire UI to app-core: tabs, navigation, session restore (check: integration tests) — worker: heavy
+- [ ] 24. Simple settings and downloads screens (check: unit tests) — worker: focused
+- [ ] 25. Click-through check in the running app (check: ui worker report) — worker: ui
+
 ## Log
 - 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
 - 2026-11-01 (correction): Task 3 and 5 descriptions updated to match what was built (sync TabManager in task 3; async actor in task 5; move/pin, event mirroring, snapshot + lazy restore added to task 3), pending user confirmation. The user approved "commit + push at the end of each task"; the earlier log wording "after each task approved" misstated it.
@@ -103,3 +112,6 @@ Stack: no new dependencies. Profiles live under ~/Library/Application Support/Ox
 - 2026-11-01: Task 19 done: typed settings registry in app-core (privacy.default, privacy.sites, search.engine, resource.mode, downloads.dir; list/get/set/reset with UnknownSetting/InvalidSetting, live apply, storage formats unchanged; existing setters untouched). 228 tests pass. Next: task 20.
 - 2026-11-01: Task 20 done: CLI profiles list|create|rename|delete|default, --profile-name, --private (temp dir, profiles root untouched, stale cleanup), --profiles-root for tests, settings list|get|set|reset (exit 2 on unknown/invalid). Default run now uses the registry default profile; old data at ~/Library/Application Support/Oxira is not migrated (no released users). Done-when proven by end-to-end tests. 234 tests pass. M2d complete.
 - 2026-11-01 (review note): task 20 review flagged --profiles-root (test-only root override, not in the plan) and not migrating old data at ~/Library/Application Support/Oxira. User: "kalsin knka suanlik" — both kept for now.
+
+- 2026-11-01: M3 plan approved by the user ("Evet"). Task 21 starts on branch task/21-ui-spike. Note: one crates.io version query sent the user email in the User-Agent by mistake; told the user, not repeated.
+- 2026-11-01: Task 21 done: crates/ui-spike. A native NSView child sits in the Slint 1.18.1 window (winit backend, raw-window-handle-06; in-process check: 900x552 child under the 48 px bar; colour not yet confirmed by eye, task 25 checks it). Stays on Slint. Idle RSS after 5 s, release build, 3 runs: default renderer 61-63 MiB, software renderer 78-85 MiB, so keep the default. New deps: objc2 0.6.5, objc2-foundation 0.3.2, objc2-app-kit 0.3.2 (macOS only), raw-window-handle 0.6.2; unsafe allowed only in ui-spike. 234 tests pass. Next: task 22.
