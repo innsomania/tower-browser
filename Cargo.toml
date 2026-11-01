@@ -17,3 +17,5 @@ all = { level = "warn", priority = -1 }
 [workspace.dependencies]
 thiserror = "2.0.21"
 url = "2.5.8"
+engine-api = { path = "crates/engine-api" }
+proptest = "1.12.0"
