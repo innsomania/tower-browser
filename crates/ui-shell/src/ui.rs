@@ -87,6 +87,11 @@ impl Shell {
         Ok(Self { window, vm })
     }
 
+    /// The tabs as the view-model currently shows them.
+    pub fn tabs(&self) -> Vec<crate::view_model::TabView> {
+        self.vm.borrow().tabs().to_vec()
+    }
+
     /// Applies updates from the core and refreshes the window.
     pub fn apply(&self, update: crate::view_model::Update) {
         self.vm.borrow_mut().apply(update);

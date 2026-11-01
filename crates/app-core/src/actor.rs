@@ -12,7 +12,7 @@ use core_tabs::{Lifecycle, TabError, TabId, TabManager};
 use engine_api::{
     BrowserEngine, EngineCommand, EngineError, EngineEvent, MemoryReport, Url, ViewId,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Interval, MissedTickBehavior};
 
 use crate::input::resolve_input_for;
@@ -278,6 +278,8 @@ pub(crate) struct Actor {
     /// Serializes filter updates so two runs never write the cache at once.
     update_lock: Arc<tokio::sync::Mutex<()>>,
     downloads: downloads::Downloads,
+    /// Current tab list for [`crate::BrowserHandle::watch_tabs`].
+    tabs_tx: watch::Sender<Vec<TabInfo>>,
 }
 
 impl Actor {
@@ -311,6 +313,7 @@ impl Actor {
             privacy_sites,
             update_lock: Arc::default(),
             downloads: downloads::Downloads::default(),
+            tabs_tx: watch::channel(Vec::new()).0,
             config,
             search,
             tabs: TabManager::new(),
@@ -341,6 +344,25 @@ impl Actor {
         };
         self.save()?;
         Ok(restored)
+    }
+
+    /// Publish the current tabs and return a receiver for later changes.
+    pub(crate) fn watch_tabs(&self) -> watch::Receiver<Vec<TabInfo>> {
+        self.publish_tabs();
+        self.tabs_tx.subscribe()
+    }
+
+    /// Wake subscribers only when the tab list differs from the published one.
+    fn publish_tabs(&self) {
+        let current = self.tab_infos();
+        self.tabs_tx.send_if_modified(|published| {
+            if *published == current {
+                false
+            } else {
+                *published = current;
+                true
+            }
+        });
     }
 
     /// Start one update on its own task. With `reply` the caller gets the report;
@@ -414,6 +436,7 @@ impl Actor {
                         // them first makes replies reflect all earlier commands.
                         self.drain_events();
                         if self.handle(request) {
+                            self.publish_tabs();
                             break;
                         }
                     }
@@ -423,6 +446,7 @@ impl Actor {
                     None => events_open = false,
                 },
             }
+            self.publish_tabs();
         }
     }
 
@@ -803,6 +827,8 @@ impl Actor {
                 lifecycle: t.lifecycle,
                 pinned: t.pinned,
                 loading: t.loading,
+                can_go_back: t.can_go_back,
+                can_go_forward: t.can_go_forward,
                 blocked: self.privacy.blocked_for(t.id.view()),
             })
             .collect()

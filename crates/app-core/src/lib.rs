@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 pub use core_filters::{FilterList, ListOutcome, UpdateReport, default_lists};
 pub use core_privacy::PrivacyMode;
@@ -188,6 +188,10 @@ pub struct TabInfo {
     pub pinned: bool,
     /// Whether a load is in progress.
     pub loading: bool,
+    /// Whether the tab can go back in its history.
+    pub can_go_back: bool,
+    /// Whether the tab can go forward in its history.
+    pub can_go_forward: bool,
     /// Requests blocked since the tab's last top-level navigation (in memory only).
     pub blocked: u64,
 }
@@ -257,9 +261,13 @@ impl Browser {
         let privacy = Arc::new(loaded.unwrap_or_else(core_privacy::PrivacyEngine::empty));
         let mut actor = actor::Actor::new(config, storage, engine, privacy, ev_rx, cmd_rx);
         let restored_tabs = actor.init()?;
+        let tabs_rx = actor.watch_tabs();
         tokio::spawn(actor.run());
         Ok((
-            BrowserHandle { tx: cmd_tx },
+            BrowserHandle {
+                tx: cmd_tx,
+                tabs_rx,
+            },
             StartReport {
                 restored_tabs,
                 recovered_db: open.recovered_from,
@@ -272,6 +280,7 @@ impl Browser {
 #[derive(Clone)]
 pub struct BrowserHandle {
     tx: mpsc::Sender<Request>,
+    tabs_rx: watch::Receiver<Vec<TabInfo>>,
 }
 
 impl BrowserHandle {
@@ -282,6 +291,16 @@ impl BrowserHandle {
         let (tx, rx) = oneshot::channel();
         self.tx.send(make(tx)).await.map_err(|_| AppError::Closed)?;
         rx.await.map_err(|_| AppError::Closed)?
+    }
+
+    /// Subscribe to tab changes. The receiver holds the current tab list (as
+    /// [`BrowserHandle::tabs`] returns it) and is woken whenever that list
+    /// changes, whether through a request or an engine event (title, url,
+    /// loading, history flags, new tab requested). Nothing is polled; once the
+    /// core stops, `changed()` returns an error.
+    #[must_use]
+    pub fn watch_tabs(&self) -> watch::Receiver<Vec<TabInfo>> {
+        self.tabs_rx.clone()
     }
 
     /// Open a tab for `input` (URL, domain or search words).
