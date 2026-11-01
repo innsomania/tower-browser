@@ -1,6 +1,6 @@
 //! Headless demo driving app-core with the mock engine.
 //!
-//! Usage: `oxira-cli [--profile <dir>] <demo|tabs|open <input>|history <query>|search-engines|search-engine ...|privacy-mode ...|blocked|filters update|downloads|download ...|downloads-dir [path]>`.
+//! Usage: `oxira-cli [--profile <dir> | --profile-name <name> | --private] [--profiles-root <dir>] <demo|tabs|open <input>|history <query>|search-engines|search-engine ...|privacy-mode ...|blocked|filters update|downloads|download ...|downloads-dir [path]|profiles ...|settings ...>`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -10,9 +10,15 @@ use app_core::{
     AppError, Browser, BrowserConfig, BrowserHandle, Lifecycle, ListOutcome, PrivacyMode,
     ResourceMode, SearchChoice, TabInfo, Url,
 };
+use core_profiles::{PrivateProfile, Profile, ProfileId, ProfileRegistry};
 use engine_mock::MockEngine;
 
-const USAGE: &str = "usage: oxira-cli [--profile <dir>] <command>\n\
+const USAGE: &str = "usage: oxira-cli [options] <command>\n\
+options (before the command; at most one of the first three):\n  \
+--profile <dir>        use this data directory directly (no profile registry)\n  \
+--profile-name <name>  use the profile with this name (default: the default profile)\n  \
+--private              use a throw-away profile that writes nothing to the profiles folder\n  \
+--profiles-root <dir>  profile registry folder (default: ~/Library/Application Support/Oxira)\n\
 commands:\n  demo              open three sites, print the tabs\n  \
 tabs              print the restored tabs\n  \
 open <input>      open a URL, domain or search words\n  \
@@ -28,7 +34,17 @@ filters update [--force]   download the filter lists now (the only command that 
 downloads         list downloads: <id> <state> <received>/<total|?> <file> <path>\n  \
 download start <url>   start a download (the demo engine has none, so it fails)\n  \
 download pause|resume|cancel <id>   control a download by its id\n  \
-downloads-dir [path]   print or set the downloads folder (absolute path)";
+downloads-dir [path]   print or set the downloads folder (absolute path)\n  \
+profiles list     list profiles; the default is marked with *\n  \
+profiles create <name>   create a profile\n  \
+profiles rename <name> <new-name>   rename a profile\n  \
+profiles delete <name>   delete a profile and its data (not the default while others exist)\n  \
+profiles default <name>  make a profile the default\n  \
+settings list     print every setting: key, value, default\n  \
+settings get <key>       print one setting\n  \
+settings set <key> <value>   change a setting (validated)\n  \
+settings reset <key>     restore a setting to its default\n\
+(profiles commands take a profile name or id)";
 
 const MIB: u64 = 1024 * 1024;
 
@@ -56,18 +72,84 @@ enum Command {
     CancelDownload(i64),
     ShowDownloadsDir,
     SetDownloadsDir(PathBuf),
+    Profiles(ProfilesCommand),
+    SettingsList,
+    SettingsGet(String),
+    SettingsSet(String, String),
+    SettingsReset(String),
 }
 
-/// Parse the arguments after the program name: `(profile, command)`.
-fn parse(args: &[String]) -> Option<(PathBuf, Command)> {
+/// Profile registry commands; they never start the browser.
+enum ProfilesCommand {
+    List,
+    Create(String),
+    Rename(String, String),
+    Delete(String),
+    SetDefault(String),
+}
+
+/// Where the data of this run lives.
+enum Selection {
+    /// Default profile of the registry.
+    Default,
+    /// Explicit data directory (`--profile`).
+    Dir(PathBuf),
+    /// Registry profile by name.
+    Named(String),
+    /// Throw-away profile.
+    Private,
+}
+
+/// Global options before the command.
+struct Options {
+    selection: Selection,
+    root: Option<PathBuf>,
+}
+
+/// Parse the global options; returns them and the rest of the arguments.
+fn parse_options(args: &[String]) -> Option<(Options, &[String])> {
     let mut rest = args;
-    let mut profile = None;
-    if let [flag, dir, tail @ ..] = rest
-        && flag == "--profile"
-    {
-        profile = Some(PathBuf::from(dir));
-        rest = tail;
+    let mut selection = None;
+    let mut root = None;
+    loop {
+        match rest {
+            [flag, value, tail @ ..] if flag == "--profile" => {
+                set_selection(&mut selection, Selection::Dir(PathBuf::from(value)))?;
+                rest = tail;
+            }
+            [flag, value, tail @ ..] if flag == "--profile-name" => {
+                set_selection(&mut selection, Selection::Named(value.clone()))?;
+                rest = tail;
+            }
+            [flag, tail @ ..] if flag == "--private" => {
+                set_selection(&mut selection, Selection::Private)?;
+                rest = tail;
+            }
+            [flag, value, tail @ ..] if flag == "--profiles-root" => {
+                if root.replace(PathBuf::from(value)).is_some() {
+                    eprintln!("oxira: --profiles-root given twice");
+                    return None;
+                }
+                rest = tail;
+            }
+            _ => break,
+        }
     }
+    let selection = selection.unwrap_or(Selection::Default);
+    Some((Options { selection, root }, rest))
+}
+
+fn set_selection(slot: &mut Option<Selection>, value: Selection) -> Option<()> {
+    if slot.replace(value).is_some() {
+        eprintln!("oxira: use only one of --profile, --profile-name and --private");
+        return None;
+    }
+    Some(())
+}
+
+/// Parse the arguments after the program name.
+fn parse(args: &[String]) -> Option<(Options, Command)> {
+    let (options, rest) = parse_options(args)?;
     let (name, tail) = rest.split_first()?;
     let command = match (name.as_str(), tail) {
         ("demo", []) => Command::Demo,
@@ -117,9 +199,32 @@ fn parse(args: &[String]) -> Option<(PathBuf, Command)> {
         ("download", [sub, id]) if sub == "cancel" => Command::CancelDownload(id.parse().ok()?),
         ("downloads-dir", []) => Command::ShowDownloadsDir,
         ("downloads-dir", [path]) => Command::SetDownloadsDir(PathBuf::from(path)),
+        ("profiles", [sub]) if sub == "list" => Command::Profiles(ProfilesCommand::List),
+        ("profiles", [sub, name]) if sub == "create" => {
+            Command::Profiles(ProfilesCommand::Create(name.clone()))
+        }
+        ("profiles", [sub, name, new]) if sub == "rename" => {
+            Command::Profiles(ProfilesCommand::Rename(name.clone(), new.clone()))
+        }
+        ("profiles", [sub, name]) if sub == "delete" => {
+            Command::Profiles(ProfilesCommand::Delete(name.clone()))
+        }
+        ("profiles", [sub, name]) if sub == "default" => {
+            Command::Profiles(ProfilesCommand::SetDefault(name.clone()))
+        }
+        ("settings", [sub]) if sub == "list" => Command::SettingsList,
+        ("settings", [sub, key]) if sub == "get" => Command::SettingsGet(key.clone()),
+        ("settings", [sub, key, value]) if sub == "set" => {
+            Command::SettingsSet(key.clone(), value.clone())
+        }
+        ("settings", [sub, key]) if sub == "reset" => Command::SettingsReset(key.clone()),
         _ => return None,
     };
-    Some((profile.unwrap_or_else(default_profile), command))
+    if matches!(command, Command::Profiles(_)) && !matches!(options.selection, Selection::Default) {
+        eprintln!("oxira: profiles commands take no profile option");
+        return None;
+    }
+    Some((options, command))
 }
 
 fn parse_privacy_mode(text: &str) -> Option<PrivacyMode> {
@@ -132,11 +237,74 @@ fn parse_privacy_mode(text: &str) -> Option<PrivacyMode> {
     }
 }
 
-fn default_profile() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(
-        || PathBuf::from("./oxira-profile"),
-        |home| PathBuf::from(home).join("Library/Application Support/Oxira"),
-    )
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The registry root: `--profiles-root`, else the platform default.
+fn registry_root(options: &Options) -> Result<PathBuf, String> {
+    options
+        .root
+        .clone()
+        .or_else(core_profiles::default_root)
+        .ok_or_else(|| "no profiles folder: pass --profiles-root <dir>".to_owned())
+}
+
+/// Find a profile by name, or by id when no name matches.
+fn find_profile(registry: &ProfileRegistry, text: &str) -> Result<Profile, String> {
+    registry
+        .find_by_name(text)
+        .or_else(|| {
+            let id = ProfileId::parse(text)?;
+            registry.list().into_iter().find(|p| p.id == id)
+        })
+        .ok_or_else(|| format!("no profile named {text:?}"))
+}
+
+/// Run a profiles command; the error is the message to print (exit 2).
+fn run_profiles(root: PathBuf, command: ProfilesCommand) -> Result<(), String> {
+    let mut registry = ProfileRegistry::open(root).map_err(|e| e.to_string())?;
+    match command {
+        ProfilesCommand::List => {
+            let default = registry.default_profile().map(|p| p.id);
+            for p in registry.list() {
+                let mark = if Some(&p.id) == default.as_ref() {
+                    '*'
+                } else {
+                    ' '
+                };
+                println!("{mark} {}  {}", p.id, p.name);
+            }
+        }
+        ProfilesCommand::Create(name) => {
+            let p = registry
+                .create(&name, now_ms())
+                .map_err(|e| e.to_string())?;
+            println!("created profile {}  {}", p.id, p.name);
+        }
+        ProfilesCommand::Rename(name, new) => {
+            let p = find_profile(&registry, &name)?;
+            registry.rename(&p.id, &new).map_err(|e| e.to_string())?;
+            println!("renamed profile {} to {}", p.name, new.trim());
+        }
+        ProfilesCommand::Delete(name) => {
+            let p = find_profile(&registry, &name)?;
+            registry.delete(&p.id).map_err(|e| e.to_string())?;
+            println!("deleted profile {}", p.name);
+        }
+        ProfilesCommand::SetDefault(name) => {
+            let p = find_profile(&registry, &name)?;
+            registry.set_default(&p.id).map_err(|e| e.to_string())?;
+            println!("default profile: {}", p.name);
+        }
+    }
+    Ok(())
+}
+
+fn print_setting(s: &app_core::SettingInfo) {
+    println!("{}\t{}\t{}", s.key, s.value, s.default);
 }
 
 fn print_tabs(tabs: &[TabInfo]) {
@@ -298,6 +466,15 @@ async fn run(handle: &BrowserHandle, command: Command) -> Result<(), AppError> {
             handle.set_downloads_dir(&path).await?;
             println!("downloads folder: {}", path.display());
         }
+        Command::Profiles(_) => {}
+        Command::SettingsList => {
+            for s in handle.list_settings().await? {
+                print_setting(&s);
+            }
+        }
+        Command::SettingsGet(key) => print_setting(&handle.get_setting(&key).await?),
+        Command::SettingsSet(key, value) => print_setting(&handle.set_setting(&key, &value).await?),
+        Command::SettingsReset(key) => print_setting(&handle.reset_setting(&key).await?),
         Command::History(query) => {
             for entry in handle.search_history(&query, 20).await? {
                 println!(
@@ -369,12 +546,55 @@ async fn stress_run(handle: &BrowserHandle, tabs: usize, budget_mb: u64) -> Resu
     Ok(())
 }
 
+/// The data directory of this run; the guard keeps a private profile alive.
+fn data_dir(options: &Options) -> Result<(PathBuf, Option<PrivateProfile>), String> {
+    match &options.selection {
+        Selection::Dir(dir) => Ok((dir.clone(), None)),
+        Selection::Private => {
+            core_profiles::cleanup_stale_private_dirs();
+            let private = PrivateProfile::new().map_err(|e| e.to_string())?;
+            Ok((private.path().to_path_buf(), Some(private)))
+        }
+        Selection::Named(name) => {
+            let registry =
+                ProfileRegistry::open(registry_root(options)?).map_err(|e| e.to_string())?;
+            let p = find_profile(&registry, name)?;
+            Ok((registry.path(&p.id), None))
+        }
+        Selection::Default => {
+            let mut registry =
+                ProfileRegistry::open(registry_root(options)?).map_err(|e| e.to_string())?;
+            let p = registry
+                .ensure_default(now_ms())
+                .map_err(|e| e.to_string())?;
+            Ok((registry.path(&p.id), None))
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some((profile, command)) = parse(&args) else {
+    let Some((options, command)) = parse(&args) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
+    };
+    if let Command::Profiles(sub) = command {
+        let result = registry_root(&options).and_then(|root| run_profiles(root, sub));
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("oxira: {message}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    let (profile, _private_guard) = match data_dir(&options) {
+        Ok(found) => found,
+        Err(message) => {
+            eprintln!("oxira: {message}");
+            return ExitCode::from(2);
+        }
     };
     let mut config = BrowserConfig::new(profile);
     config.resource_tick = None;
@@ -405,6 +625,8 @@ async fn main() -> ExitCode {
                 AppError::InvalidSearchTemplate(_)
                     | AppError::InvalidPrivacy(_)
                     | AppError::InvalidDownloadsDir(_)
+                    | AppError::UnknownSetting(_)
+                    | AppError::InvalidSetting { .. }
             ) {
                 ExitCode::from(2)
             } else {

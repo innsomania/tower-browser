@@ -277,3 +277,312 @@ fn download_usage_errors_exit_2_and_mock_start_fails() {
         Some(1)
     );
 }
+
+// ---- profiles, private mode and settings ----
+
+fn run_root(root: &TempDir, extra: &[&str], args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_oxira-cli"))
+        .arg("--profiles-root")
+        .arg(&root.0)
+        .args(extra)
+        .args(args)
+        .output()
+        .expect("run oxira-cli")
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// Every file under `dir` with its bytes, sorted; directories are listed too.
+fn snapshot(dir: &std::path::Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    fn walk(dir: &std::path::Path, found: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                found.push((path.clone(), None));
+                walk(&path, found);
+            } else {
+                found.push((path.clone(), std::fs::read(&path).ok()));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(dir, &mut found);
+    found.sort();
+    found
+}
+
+#[test]
+fn profiles_commands_and_errors() {
+    let root = TempDir::new();
+    assert!(
+        run_root(&root, &[], &["profiles", "create", "Work"])
+            .status
+            .success()
+    );
+    assert!(
+        run_root(&root, &[], &["profiles", "create", "Home"])
+            .status
+            .success()
+    );
+    let list = out(&run_root(&root, &[], &["profiles", "list"]));
+    assert_eq!(list.lines().count(), 2, "{list}");
+    let marked: Vec<&str> = list.lines().filter(|l| l.starts_with("* ")).collect();
+    assert_eq!(marked.len(), 1, "{list}");
+    assert!(marked[0].ends_with("Work"), "{list}");
+
+    // Duplicate name, unknown profile, invalid name, deleting the default: exit 2.
+    for args in [
+        &["profiles", "create", "work"][..],
+        &["profiles", "rename", "Nope", "X"],
+        &["profiles", "delete", "Nope"],
+        &["profiles", "default", "Nope"],
+        &["profiles", "create", ""],
+        &["profiles", "delete", "Work"],
+    ] {
+        let o = run_root(&root, &[], args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(!o.stderr.is_empty(), "{args:?}");
+    }
+
+    assert!(
+        run_root(&root, &[], &["profiles", "rename", "Home", "Play"])
+            .status
+            .success()
+    );
+    assert!(
+        run_root(&root, &[], &["profiles", "default", "Play"])
+            .status
+            .success()
+    );
+    let list = out(&run_root(&root, &[], &["profiles", "list"]));
+    assert!(
+        list.lines()
+            .any(|l| l.starts_with("* ") && l.ends_with("Play")),
+        "{list}"
+    );
+    assert!(
+        run_root(&root, &[], &["profiles", "delete", "Work"])
+            .status
+            .success()
+    );
+    let list = out(&run_root(&root, &[], &["profiles", "list"]));
+    assert_eq!(list.lines().count(), 1, "{list}");
+    // Profile options do not combine with profiles commands.
+    let o = run_root(&root, &["--private"], &["profiles", "list"]);
+    assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn profile_option_conflicts_and_unknown_name_exit_2() {
+    let root = TempDir::new();
+    let o = run_root(&root, &["--private", "--profile-name", "X"], &["tabs"]);
+    assert_eq!(o.status.code(), Some(2));
+    let o = run_root(&root, &["--profile-name", "Nope"], &["tabs"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Nope"));
+}
+
+#[test]
+fn default_profile_is_created_on_first_run() {
+    let root = TempDir::new();
+    assert!(run_root(&root, &[], &["demo"]).status.success());
+    let list = out(&run_root(&root, &[], &["profiles", "list"]));
+    assert!(
+        list.starts_with("* ") && list.ends_with("Default\n"),
+        "{list}"
+    );
+    let tabs = out(&run_root(&root, &[], &["tabs"]));
+    assert_eq!(tabs.lines().count(), 3, "{tabs}");
+}
+
+#[test]
+fn two_profiles_keep_separate_history_settings_and_downloads() {
+    let root = TempDir::new();
+    let dl_a = TempDir::new();
+    let dl_b = TempDir::new();
+    std::fs::create_dir_all(&dl_a.0).unwrap();
+    std::fs::create_dir_all(&dl_b.0).unwrap();
+    for n in ["A", "B"] {
+        assert!(
+            run_root(&root, &[], &["profiles", "create", n])
+                .status
+                .success()
+        );
+    }
+    let a = ["--profile-name", "A"];
+    let b = ["--profile-name", "B"];
+
+    assert!(
+        run_root(&root, &a, &["open", "https://example.com"])
+            .status
+            .success()
+    );
+    assert!(
+        run_root(&root, &b, &["open", "https://rust-lang.org"])
+            .status
+            .success()
+    );
+    let hist_a = out(&run_root(&root, &a, &["history", "rust"]));
+    let hist_b = out(&run_root(&root, &b, &["history", "rust"]));
+    assert!(hist_a.is_empty(), "{hist_a}");
+    assert!(hist_b.contains("rust-lang.org"), "{hist_b}");
+    assert!(out(&run_root(&root, &a, &["history", "example"])).contains("example.com"));
+    assert!(out(&run_root(&root, &b, &["history", "example"])).is_empty());
+
+    assert!(
+        run_root(&root, &a, &["settings", "set", "search.engine", "bing"])
+            .status
+            .success()
+    );
+    let engines_a = out(&run_root(&root, &a, &["search-engines"]));
+    let engines_b = out(&run_root(&root, &b, &["search-engines"]));
+    assert!(engines_a.contains("* bing "), "{engines_a}");
+    assert!(!engines_b.contains("* bing "), "{engines_b}");
+
+    let da = dl_a.0.to_str().unwrap();
+    let db = dl_b.0.to_str().unwrap();
+    assert!(run_root(&root, &a, &["downloads-dir", da]).status.success());
+    assert!(run_root(&root, &b, &["downloads-dir", db]).status.success());
+    assert_eq!(out(&run_root(&root, &a, &["downloads-dir"])).trim(), da);
+    assert_eq!(out(&run_root(&root, &b, &["downloads-dir"])).trim(), db);
+    // The settings view shows the same per-profile value.
+    let sa = out(&run_root(&root, &a, &["settings", "get", "downloads.dir"]));
+    let sb = out(&run_root(&root, &b, &["settings", "get", "downloads.dir"]));
+    assert!(sa.contains(da) && !sa.contains(db), "{sa}");
+    assert!(sb.contains(db) && !sb.contains(da), "{sb}");
+}
+
+#[test]
+fn private_window_writes_nothing_to_disk() {
+    let root = TempDir::new();
+    let tmp = TempDir::new();
+    std::fs::create_dir_all(&tmp.0).unwrap();
+    assert!(
+        run_root(&root, &[], &["profiles", "create", "A"])
+            .status
+            .success()
+    );
+    assert!(
+        run_root(&root, &["--profile-name", "A"], &["demo"])
+            .status
+            .success()
+    );
+    let before = snapshot(&root.0);
+
+    let o = Command::new(env!("CARGO_BIN_EXE_oxira-cli"))
+        .env("TMPDIR", &tmp.0)
+        .arg("--profiles-root")
+        .arg(&root.0)
+        .arg("--private")
+        .args(["open", "https://private.example"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(out(&o).contains("private.example"));
+    assert_eq!(snapshot(&root.0), before, "profiles root changed");
+    assert!(snapshot(&tmp.0).is_empty(), "private temp dir left behind");
+
+    // A private run never sees the history of a real profile and leaves none behind.
+    let o = Command::new(env!("CARGO_BIN_EXE_oxira-cli"))
+        .env("TMPDIR", &tmp.0)
+        .arg("--profiles-root")
+        .arg(&root.0)
+        .arg("--private")
+        .args(["history", "example"])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert!(out(&o).is_empty());
+    // A fresh root stays empty too.
+    let fresh = TempDir::new();
+    assert!(run_root(&fresh, &["--private"], &["demo"]).status.success());
+    assert!(!fresh.0.exists() || snapshot(&fresh.0).is_empty());
+}
+
+#[test]
+fn settings_list_get_set_reset_and_errors() {
+    let root = TempDir::new();
+    let list = out(&run_root(&root, &[], &["settings", "list"]));
+    assert!(list.lines().count() >= 3, "{list}");
+    for line in list.lines() {
+        assert_eq!(line.split('\t').count(), 3, "{line}");
+    }
+
+    // Every known setting: get matches list, and set/reset round-trips.
+    let mut changed = 0;
+    for line in list.lines() {
+        let mut parts = line.split('\t');
+        let (key, value, default) = (
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+        );
+        assert_eq!(value, default, "{line}");
+        assert_eq!(
+            out(&run_root(&root, &[], &["settings", "get", key])).trim_end_matches('\n'),
+            line
+        );
+        let reset = run_root(&root, &[], &["settings", "reset", key]);
+        assert!(reset.status.success(), "{key}");
+        assert_eq!(out(&reset).trim_end_matches('\n'), line);
+        // An invalid value is rejected with exit 2 and changes nothing.
+        let bad = run_root(&root, &[], &["settings", "set", key, "\u{1}not valid\u{1}"]);
+        assert_eq!(bad.status.code(), Some(2), "{key}");
+        assert!(!bad.stderr.is_empty());
+        assert_eq!(
+            out(&run_root(&root, &[], &["settings", "get", key])).trim_end_matches('\n'),
+            line
+        );
+        changed += 1;
+    }
+    assert_eq!(changed, list.lines().count());
+
+    // A valid set changes the value; reset restores the default.
+    let set = run_root(
+        &root,
+        &[],
+        &["settings", "set", "resource.mode", "performance"],
+    );
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let get = out(&run_root(&root, &[], &["settings", "get", "resource.mode"]));
+    assert!(get.contains("performance"), "{get}");
+    assert!(
+        run_root(&root, &[], &["settings", "reset", "resource.mode"])
+            .status
+            .success()
+    );
+    let get = out(&run_root(&root, &[], &["settings", "get", "resource.mode"]));
+    let cols: Vec<&str> = get.trim_end_matches('\n').split('\t').collect();
+    assert_eq!(cols[1], cols[2]);
+
+    let unknown = run_root(&root, &[], &["settings", "get", "no.such.key"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("no.such.key"));
+    assert_eq!(
+        run_root(&root, &[], &["settings", "set", "no.such.key", "1"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_root(&root, &[], &["settings", "reset", "no.such.key"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_root(&root, &[], &["settings", "set", "x"])
+            .status
+            .code(),
+        Some(2)
+    );
+}
