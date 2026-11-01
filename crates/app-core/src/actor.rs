@@ -7,8 +7,12 @@ use core_tabs::{TabError, TabId, TabManager};
 use engine_api::{BrowserEngine, EngineCommand, EngineError, EngineEvent, Url, ViewId};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::input::resolve_input;
+use crate::input::resolve_input_for;
+use crate::search::{DEFAULT_TEMPLATE, SearchChoice, builtin_engines};
 use crate::{AppError, BrowserConfig, TabInfo};
+
+/// Settings key holding the chosen search engine.
+pub(crate) const SEARCH_KEY: &str = "search.engine";
 
 type Reply<T> = oneshot::Sender<Result<T, AppError>>;
 
@@ -65,13 +69,55 @@ pub(crate) enum Request {
         url: Url,
         reply: Reply<BookmarkId>,
     },
+    SearchEngine {
+        reply: Reply<SearchChoice>,
+    },
+    SetSearchEngine {
+        choice: SearchChoice,
+        reply: Reply<()>,
+    },
     Shutdown {
         reply: Reply<()>,
     },
 }
 
+/// Pick the search engine at start. A `search_template` in the config that
+/// differs from the default is an explicit caller choice and wins; otherwise
+/// the stored setting is used, and a missing or invalid one means the default.
+fn initial_search(config: &BrowserConfig, storage: &Storage) -> SearchChoice {
+    if config.search_template != DEFAULT_TEMPLATE {
+        let choice = builtin_engines()
+            .iter()
+            .find(|e| e.template == config.search_template)
+            .map_or_else(
+                || SearchChoice::Custom {
+                    name: "Custom".to_owned(),
+                    template: config.search_template.clone(),
+                },
+                |e| SearchChoice::BuiltIn(e.id.to_owned()),
+            );
+        if choice.validate().is_ok() {
+            return choice;
+        }
+        eprintln!("oxira: invalid search_template in config; using default");
+        return SearchChoice::default();
+    }
+    match storage.get_setting(SEARCH_KEY) {
+        Ok(None) => SearchChoice::default(),
+        Ok(Some(value)) => SearchChoice::from_setting(&value).unwrap_or_else(|| {
+            eprintln!("oxira: invalid stored search engine `{value}`; using default");
+            SearchChoice::default()
+        }),
+        Err(err) => {
+            eprintln!("oxira: reading search engine setting failed: {err}");
+            SearchChoice::default()
+        }
+    }
+}
+
 pub(crate) struct Actor {
     config: BrowserConfig,
+    search: SearchChoice,
     tabs: TabManager,
     storage: Storage,
     engine: Arc<dyn BrowserEngine>,
@@ -87,8 +133,10 @@ impl Actor {
         events: mpsc::UnboundedReceiver<EngineEvent>,
         requests: mpsc::Receiver<Request>,
     ) -> Self {
+        let search = initial_search(&config, &storage);
         Self {
             config,
+            search,
             tabs: TabManager::new(),
             storage,
             engine,
@@ -198,7 +246,7 @@ impl Actor {
                 activate,
                 reply,
             } => {
-                let url = resolve_input(&input, &self.config.search_template);
+                let url = resolve_input_for(&input, &self.search);
                 let (id, cmds) = self.tabs.open(url, activate);
                 let executed = self.exec(cmds);
                 let saved = self.save();
@@ -211,7 +259,7 @@ impl Actor {
                 let _ = reply.send(self.tab_op(true, |t| t.activate(id)));
             }
             Request::Navigate { id, input, reply } => {
-                let url = resolve_input(&input, &self.config.search_template);
+                let url = resolve_input_for(&input, &self.search);
                 let _ = reply.send(self.tab_op(true, |t| t.navigate(id, url)));
             }
             Request::GoBack { id, reply } => {
@@ -244,6 +292,20 @@ impl Actor {
                 let at = (self.config.clock)();
                 let result = self.storage.add_bookmark(None, &title, &url, at);
                 let _ = reply.send(result.map_err(AppError::from));
+            }
+            Request::SearchEngine { reply } => {
+                let _ = reply.send(Ok(self.search.clone()));
+            }
+            Request::SetSearchEngine { choice, reply } => {
+                let result = choice.validate().and_then(|()| {
+                    self.storage
+                        .set_setting(SEARCH_KEY, &choice.to_setting())
+                        .map_err(AppError::from)
+                });
+                if result.is_ok() {
+                    self.search = choice;
+                }
+                let _ = reply.send(result);
             }
             Request::Shutdown { reply } => {
                 self.drain_events();

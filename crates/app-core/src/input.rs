@@ -2,6 +2,8 @@
 
 use engine_api::Url;
 
+use crate::search::{SearchChoice, search_url};
+
 /// The `about:blank` URL.
 pub(crate) fn about_blank() -> Url {
     Url::parse("about:blank").expect("about:blank is a valid URL")
@@ -15,6 +17,20 @@ pub(crate) fn about_blank() -> Url {
 /// query). Empty input gives `about:blank`.
 #[must_use]
 pub fn resolve_input(input: &str, search_template: &str) -> Url {
+    resolve_with(input, |query| {
+        let query: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+        Url::parse(&search_template.replace("{}", &query)).ok()
+    })
+}
+
+/// Like [`resolve_input`], but searches through a [`SearchChoice`].
+#[must_use]
+pub fn resolve_input_for(input: &str, choice: &SearchChoice) -> Url {
+    resolve_with(input, |query| Some(search_url(choice, query)))
+}
+
+/// `search` turns the raw (unencoded) search words into a URL.
+fn resolve_with(input: &str, search: impl Fn(&str) -> Option<Url>) -> Url {
     let input = input.trim();
     if input.is_empty() {
         return about_blank();
@@ -30,8 +46,7 @@ pub fn resolve_input(input: &str, search_template: &str) -> Url {
     {
         return url;
     }
-    let query: String = url::form_urlencoded::byte_serialize(input.as_bytes()).collect();
-    Url::parse(&search_template.replace("{}", &query)).unwrap_or_else(|_| about_blank())
+    search(input).unwrap_or_else(about_blank)
 }
 
 #[cfg(test)]
@@ -75,6 +90,21 @@ mod tests {
             r("see example.com"),
             "https://duckduckgo.com/?q=see+example.com"
         );
+    }
+
+    #[test]
+    fn choice_search_matches_template_search() {
+        let default = crate::SearchChoice::default();
+        for s in [
+            "rust lang",
+            "a&b #c",
+            "çay",
+            "example.com",
+            "",
+            "about:blank",
+        ] {
+            assert_eq!(super::resolve_input_for(s, &default), resolve_input(s, T));
+        }
     }
 
     #[test]

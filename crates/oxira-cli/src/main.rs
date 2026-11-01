@@ -1,12 +1,12 @@
 //! Headless demo driving app-core with the mock engine.
 //!
-//! Usage: `oxira-cli [--profile <dir>] <demo|tabs|open <input>|history <query>>`.
+//! Usage: `oxira-cli [--profile <dir>] <demo|tabs|open <input>|history <query>|search-engines|search-engine ...>`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use app_core::{AppError, Browser, BrowserConfig, BrowserHandle, TabInfo};
+use app_core::{AppError, Browser, BrowserConfig, BrowserHandle, SearchChoice, TabInfo};
 use engine_mock::MockEngine;
 
 const USAGE: &str = "usage: oxira-cli [--profile <dir>] <command>\n\
@@ -21,6 +21,8 @@ enum Command {
     Tabs,
     Open(String),
     History(String),
+    SearchEngines,
+    SetSearchEngine(SearchChoice),
 }
 
 /// Parse the arguments after the program name: `(profile, command)`.
@@ -39,6 +41,16 @@ fn parse(args: &[String]) -> Option<(PathBuf, Command)> {
         ("tabs", []) => Command::Tabs,
         ("open", words) if !words.is_empty() => Command::Open(words.join(" ")),
         ("history", words) if !words.is_empty() => Command::History(words.join(" ")),
+        ("search-engines", []) => Command::SearchEngines,
+        ("search-engine", [id]) if id != "custom" => {
+            Command::SetSearchEngine(SearchChoice::BuiltIn(id.clone()))
+        }
+        ("search-engine", [custom, name, template]) if custom == "custom" => {
+            Command::SetSearchEngine(SearchChoice::Custom {
+                name: name.clone(),
+                template: template.clone(),
+            })
+        }
         _ => return None,
     };
     Some((profile.unwrap_or_else(default_profile), command))
@@ -82,6 +94,23 @@ async fn run(handle: &BrowserHandle, command: Command) -> Result<(), AppError> {
             handle.open_tab(&input, true).await?;
             print_tabs(&handle.tabs().await?);
         }
+        Command::SearchEngines => {
+            let current = handle.search_engine().await?;
+            let mut found = false;
+            for e in handle.search_engines() {
+                let is_current = current == SearchChoice::BuiltIn(e.id.to_owned());
+                found |= is_current;
+                let mark = if is_current { '*' } else { ' ' };
+                println!("{mark} {}  {}  {}", e.id, e.name, e.template);
+            }
+            if !found {
+                println!("* custom  {}  {}", current.name(), current.template());
+            }
+        }
+        Command::SetSearchEngine(choice) => {
+            handle.set_search_engine(choice.clone()).await?;
+            println!("search engine: {}", choice.name());
+        }
         Command::History(query) => {
             for entry in handle.search_history(&query, 20).await? {
                 println!(
@@ -124,7 +153,11 @@ async fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("oxira: {err}");
-            ExitCode::FAILURE
+            if matches!(err, AppError::InvalidSearchTemplate(_)) {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

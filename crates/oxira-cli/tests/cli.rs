@@ -72,3 +72,47 @@ fn unknown_command_exits_2() {
     assert!(!out.stderr.is_empty());
     assert_eq!(run(&profile, &["open"]).status.code(), Some(2));
 }
+
+#[test]
+fn search_engine_choice_is_listed_and_unknown_exits_2() {
+    let profile = TempDir::new();
+    let set = run(&profile, &["search-engine", "bing"]);
+    assert!(set.status.success());
+    let out = run(&profile, &["search-engines"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.lines().count(), 10, "{text}");
+    for line in text.lines() {
+        assert_eq!(
+            line.starts_with("* "),
+            line.starts_with("* bing "),
+            "{line}"
+        );
+    }
+    assert!(text.contains("* bing  Bing  https://www.bing.com/search?q={}"));
+
+    let bad = run(&profile, &["search-engine", "nope"]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(!bad.stderr.is_empty());
+    let bad = run(
+        &profile,
+        &["search-engine", "custom", "X", "https://x.test/"],
+    );
+    assert_eq!(bad.status.code(), Some(2));
+    let text = String::from_utf8(run(&profile, &["search-engines"]).stdout).unwrap();
+    assert!(text.contains("* bing "), "{text}");
+
+    assert!(
+        run(
+            &profile,
+            &["search-engine", "custom", "Mine", "https://x.test/?q={}"]
+        )
+        .status
+        .success()
+    );
+    let text = String::from_utf8(run(&profile, &["search-engines"]).stdout).unwrap();
+    assert!(
+        text.contains("* custom  Mine  https://x.test/?q={}"),
+        "{text}"
+    );
+}

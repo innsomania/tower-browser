@@ -7,6 +7,7 @@
 mod bookmarks;
 mod history;
 mod session;
+mod settings;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -55,7 +56,10 @@ pub struct Storage {
     pub(crate) conn: Connection,
 }
 
-const MIGRATIONS: &[&str] = &[include_str!("migrations/v1.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/v1.sql"),
+    include_str!("migrations/v2.sql"),
+];
 
 fn schema_version() -> i64 {
     i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX)
@@ -222,6 +226,47 @@ mod tests {
         let (s, report) = Storage::open(&db).unwrap();
         assert!(report.recovered_from.is_none());
         assert_eq!(version(&s), schema_version());
+    }
+
+    #[test]
+    fn v1_database_upgrades_to_v2_keeping_data() {
+        let dir = TempDir::new();
+        let db = dir.path().join("o.db");
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch(MIGRATIONS[0]).unwrap();
+            c.pragma_update(None, "user_version", 1).unwrap();
+            c.execute(
+                "INSERT INTO urls(url, title) VALUES ('https://a.test/', 'A')",
+                [],
+            )
+            .unwrap();
+        }
+        let (s, report) = Storage::open(&db).unwrap();
+        assert!(report.recovered_from.is_none());
+        assert_eq!(version(&s), 2);
+        let n: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM urls", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        s.set_setting("k", "v").unwrap();
+        assert_eq!(s.get_setting("k").unwrap().as_deref(), Some("v"));
+    }
+
+    #[test]
+    fn too_new_boundary_with_two_migrations() {
+        assert_eq!(schema_version(), 2);
+        let dir = TempDir::new();
+        let db = dir.path().join("o.db");
+        {
+            let c = Connection::open(&db).unwrap();
+            c.pragma_update(None, "user_version", 3).unwrap();
+        }
+        assert!(matches!(Storage::open(&db), Err(StorageError::TooNew(3))));
+        let db2 = dir.path().join("p.db");
+        drop(Storage::open(&db2).unwrap());
+        assert!(Storage::open(&db2).is_ok());
     }
 
     #[test]

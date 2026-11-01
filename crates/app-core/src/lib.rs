@@ -9,6 +9,7 @@
 
 mod actor;
 mod input;
+mod search;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,7 +20,8 @@ use tokio::sync::{mpsc, oneshot};
 pub use core_storage::{BookmarkId, HistoryEntry, StorageError};
 pub use core_tabs::{Lifecycle, TabError, TabId};
 pub use engine_api::{BrowserEngine, EngineError, EventSink, Url};
-pub use input::resolve_input;
+pub use input::{resolve_input, resolve_input_for};
+pub use search::{SearchChoice, SearchEngine, builtin_engines, default_engine, find, search_url};
 
 use actor::Request;
 
@@ -36,6 +38,9 @@ pub enum AppError {
     /// The engine rejected a command.
     #[error("engine: {0}")]
     Engine(#[from] EngineError),
+    /// A custom search engine (or unknown built-in id) is not usable.
+    #[error("invalid search engine: {0}")]
+    InvalidSearchTemplate(String),
     /// The browser was shut down.
     #[error("browser is closed")]
     Closed,
@@ -48,7 +53,12 @@ pub struct BrowserConfig {
     pub profile_dir: PathBuf,
     /// URL of the tab opened when there is no saved session.
     pub home_url: Url,
-    /// Search URL template; `{}` is replaced by the encoded query.
+    /// Explicit search URL template; `{}` is replaced by the encoded query.
+    /// Leave it at the default (DuckDuckGo) to use the stored engine choice
+    /// (settings key `search.engine`, changed with
+    /// [`BrowserHandle::set_search_engine`]). Any other value is an explicit
+    /// caller choice and wins over the stored setting at start; it is not
+    /// written to storage. An invalid template falls back to the default engine.
     pub search_template: String,
     /// Clock returning Unix milliseconds.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -275,6 +285,32 @@ impl BrowserHandle {
         let title = title.to_owned();
         let url = url.clone();
         self.call(|reply| Request::AddBookmark { title, url, reply })
+            .await
+    }
+
+    /// All built-in search engines.
+    #[must_use]
+    pub fn search_engines(&self) -> Vec<SearchEngine> {
+        builtin_engines().to_vec()
+    }
+
+    /// The current search engine.
+    ///
+    /// # Errors
+    /// [`AppError::Closed`] after shutdown.
+    pub async fn search_engine(&self) -> Result<SearchChoice, AppError> {
+        self.call(|reply| Request::SearchEngine { reply }).await
+    }
+
+    /// Choose the search engine. It is validated, stored (key `search.engine`:
+    /// a built-in id, or `custom:<name>|<template>`) and used at once by
+    /// `open_tab` and `navigate`. On error the previous choice stays.
+    ///
+    /// # Errors
+    /// [`AppError::InvalidSearchTemplate`] for an invalid choice,
+    /// [`AppError::Storage`] if saving fails, or [`AppError::Closed`].
+    pub async fn set_search_engine(&self, choice: SearchChoice) -> Result<(), AppError> {
+        self.call(|reply| Request::SetSearchEngine { choice, reply })
             .await
     }
 
