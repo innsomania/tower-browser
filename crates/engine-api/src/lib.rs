@@ -1,1 +1,359 @@
-//! engine-independent BrowserEngine trait and types.
+//! Engine-independent contract between the Oxira core and any web engine package.
+
+use std::sync::Arc;
+
+use thiserror::Error;
+pub use url::Url;
+
+/// Identifies one web view (one tab's page); allocated by the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ViewId(pub u64);
+
+/// A command from the core to the engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EngineCommand {
+    /// Create a view and start loading `url`.
+    CreateView {
+        /// The new view.
+        view: ViewId,
+        /// Initial page.
+        url: Url,
+        /// Whether the view starts visible.
+        visible: bool,
+    },
+    /// Navigate the view to `url`.
+    Navigate {
+        /// Target view.
+        view: ViewId,
+        /// Destination.
+        url: Url,
+    },
+    /// Reload the current page.
+    Reload {
+        /// Target view.
+        view: ViewId,
+    },
+    /// Stop loading.
+    Stop {
+        /// Target view.
+        view: ViewId,
+    },
+    /// Go one entry back in history.
+    GoBack {
+        /// Target view.
+        view: ViewId,
+    },
+    /// Go one entry forward in history.
+    GoForward {
+        /// Target view.
+        view: ViewId,
+    },
+    /// Show or hide the view.
+    SetVisible {
+        /// Target view.
+        view: ViewId,
+        /// New visibility.
+        visible: bool,
+    },
+    /// Stop scripts and timers, keep the page in memory with a reduced footprint.
+    Freeze {
+        /// Target view.
+        view: ViewId,
+    },
+    /// Resume a frozen view.
+    Unfreeze {
+        /// Target view.
+        view: ViewId,
+    },
+    /// Kill the renderer and free its memory; a later `Navigate` or `Reload` revives the view.
+    Discard {
+        /// Target view.
+        view: ViewId,
+    },
+    /// Destroy the view.
+    CloseView {
+        /// Target view.
+        view: ViewId,
+    },
+    /// Ask the engine for a per-process memory report.
+    RequestMemoryReport,
+}
+
+/// An event from the engine to the core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EngineEvent {
+    /// A view was created.
+    ViewCreated {
+        /// The view.
+        view: ViewId,
+    },
+    /// A load began.
+    LoadStarted {
+        /// The view.
+        view: ViewId,
+        /// Requested URL.
+        url: Url,
+    },
+    /// Load progress changed.
+    LoadProgress {
+        /// The view.
+        view: ViewId,
+        /// Progress from 0 to 100.
+        percent: u8,
+    },
+    /// A load completed.
+    LoadFinished {
+        /// The view.
+        view: ViewId,
+        /// Loaded URL.
+        url: Url,
+    },
+    /// A load failed.
+    LoadFailed {
+        /// The view.
+        view: ViewId,
+        /// URL that failed.
+        url: Url,
+        /// Human-readable error.
+        error: String,
+    },
+    /// The view's URL changed.
+    UrlChanged {
+        /// The view.
+        view: ViewId,
+        /// New URL.
+        url: Url,
+    },
+    /// The page title changed.
+    TitleChanged {
+        /// The view.
+        view: ViewId,
+        /// New title.
+        title: String,
+    },
+    /// Back/forward availability changed.
+    NavigationStateChanged {
+        /// The view.
+        view: ViewId,
+        /// Whether back is possible.
+        can_go_back: bool,
+        /// Whether forward is possible.
+        can_go_forward: bool,
+    },
+    /// The page asked to open a new view (popup, target=_blank).
+    NewViewRequested {
+        /// View that asked.
+        opener: ViewId,
+        /// Requested URL.
+        url: Url,
+    },
+    /// A subresource was blocked by the request policy.
+    ResourceBlocked {
+        /// The view.
+        view: ViewId,
+        /// Blocked URL.
+        url: Url,
+    },
+    /// The view's renderer crashed.
+    ViewCrashed {
+        /// The view.
+        view: ViewId,
+    },
+    /// The view was closed.
+    ViewClosed {
+        /// The view.
+        view: ViewId,
+    },
+    /// Answer to `RequestMemoryReport`.
+    MemoryReport(MemoryReport),
+}
+
+/// Kind of engine process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ProcessKind {
+    /// Main browser process.
+    Browser,
+    /// Page renderer process.
+    Renderer,
+    /// GPU process.
+    Gpu,
+    /// Other helper process.
+    Utility,
+}
+
+/// Memory used by one engine process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessMemory {
+    /// Process kind.
+    pub kind: ProcessKind,
+    /// Resident bytes.
+    pub bytes: u64,
+    /// Views hosted by this process.
+    pub views: Vec<ViewId>,
+}
+
+/// Per-process memory snapshot (a renderer may host several views).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MemoryReport {
+    /// All engine processes.
+    pub processes: Vec<ProcessMemory>,
+}
+
+impl MemoryReport {
+    /// Sum of all process bytes, saturating on overflow.
+    #[must_use]
+    pub fn total_bytes(&self) -> u64 {
+        self.processes
+            .iter()
+            .fold(0u64, |acc, p| acc.saturating_add(p.bytes))
+    }
+}
+
+/// Type of a subresource request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ResourceType {
+    /// Top-level or frame document.
+    Document,
+    /// Script.
+    Script,
+    /// Stylesheet.
+    Stylesheet,
+    /// Image.
+    Image,
+    /// Font.
+    Font,
+    /// Audio or video.
+    Media,
+    /// XHR or fetch.
+    Xhr,
+    /// Anything else.
+    Other,
+}
+
+/// A subresource request the engine is about to make.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceRequest {
+    /// Requesting view.
+    pub view: ViewId,
+    /// Requested URL.
+    pub url: Url,
+    /// Resource type.
+    pub resource_type: ResourceType,
+    /// URL of the top-level page, if known.
+    pub first_party: Option<Url>,
+}
+
+/// Outcome of a request policy check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RequestDecision {
+    /// Let the request proceed.
+    Allow,
+    /// Cancel the request.
+    Block,
+}
+
+/// Decides whether a subresource request may proceed.
+pub trait RequestPolicy: Send + Sync {
+    /// Called synchronously for every subresource; must be fast.
+    fn decide(&self, request: &ResourceRequest) -> RequestDecision;
+}
+
+/// Receives engine events; the engine may call it from any thread.
+pub trait EventSink: Send + Sync {
+    /// Deliver one event.
+    fn emit(&self, event: EngineEvent);
+}
+
+/// Optional features an engine supports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EngineCapabilities {
+    /// Supports `Freeze`/`Unfreeze`.
+    pub freeze: bool,
+    /// Supports `Discard`.
+    pub discard: bool,
+    /// Supports request interception via `RequestPolicy`.
+    pub request_interception: bool,
+    /// Supports memory reports.
+    pub memory_report: bool,
+}
+
+/// Errors returned by an engine.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EngineError {
+    /// The view does not exist or was closed.
+    #[error("unknown view {0:?}")]
+    UnknownView(ViewId),
+    /// A view with this id already exists.
+    #[error("view {0:?} already exists")]
+    ViewExists(ViewId),
+    /// The engine does not support this operation.
+    #[error("unsupported: {0}")]
+    Unsupported(&'static str),
+    /// Engine-specific failure.
+    #[error("engine error: {0}")]
+    Engine(String),
+}
+
+/// A web engine package; the event sink is supplied at construction.
+pub trait BrowserEngine: Send + Sync {
+    /// Engine name, e.g. "cef".
+    fn name(&self) -> &str;
+    /// Features this engine supports.
+    fn capabilities(&self) -> EngineCapabilities;
+    /// Execute a command.
+    ///
+    /// # Errors
+    /// Returns an [`EngineError`] if the command cannot be carried out.
+    fn execute(&self, command: EngineCommand) -> Result<(), EngineError>;
+    /// Set or clear the subresource request policy (default: allow all).
+    fn set_request_policy(&self, policy: Option<Arc<dyn RequestPolicy>>);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn total_bytes_sums_processes() {
+        let report = MemoryReport {
+            processes: vec![
+                ProcessMemory {
+                    kind: ProcessKind::Browser,
+                    bytes: 10,
+                    views: vec![],
+                },
+                ProcessMemory {
+                    kind: ProcessKind::Renderer,
+                    bytes: 5,
+                    views: vec![ViewId(1)],
+                },
+            ],
+        };
+        assert_eq!(report.total_bytes(), 15);
+        assert_eq!(MemoryReport::default().total_bytes(), 0);
+    }
+
+    #[test]
+    fn total_bytes_saturates() {
+        let p = |bytes| ProcessMemory {
+            kind: ProcessKind::Utility,
+            bytes,
+            views: vec![],
+        };
+        let report = MemoryReport {
+            processes: vec![p(u64::MAX), p(1)],
+        };
+        assert_eq!(report.total_bytes(), u64::MAX);
+    }
+
+    #[test]
+    fn view_id_orders() {
+        assert!(ViewId(1) < ViewId(2));
+    }
+}
