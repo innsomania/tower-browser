@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M2a done (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
+Stage: M2b Coding 13 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -39,6 +39,14 @@ Stack: sysinfo 0.40.1 (MIT, checked 2026-11-01 at crates.io).
 - [x] 10. System memory source trait + sysinfo implementation + fixed test source (check: unit tests) — worker: focused
 - [x] 11. app-core: periodic tick, memory report, apply actions, mode in settings; CLI `resource-mode`, `memory`, `stress` (check: 20 tabs, 1 GB budget, total under budget) — worker: heavy
 
+## M2b: privacy engine (approved 2026-11-01, user: "Evet")
+Rule (user, 2026-11-01): no telemetry or data collection of any kind; counters stay on the device.
+Done when: a mock page loading ad/tracker URLs gets them blocked and the counter rises; with the site set to Off the same requests pass.
+Stack: adblock 0.13.5 (MPL-2.0), reqwest 0.13.5 (checked 2026-11-01 at crates.io). Filter lists (EasyList, EasyPrivacy) are downloaded at runtime, not bundled.
+- [x] 12. `core-privacy`: adblock engine, per-site Strict/Balanced/Off, tracking-parameter cleanup, local counters (check: rule-based tests) — worker: focused
+- [ ] 13. Filter lists: download, cache on disk, daily update with ETag, offline fallback (check: local test server) — worker: focused
+- [ ] 14. app-core wiring: RequestPolicy on the engine, site modes in storage, counters per tab; CLI `privacy-mode`, `blocked`, `filters update` (check: end-to-end mock page) — worker: heavy
+
 ## Log
 - 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
 - 2026-11-01 (correction): Task 3 and 5 descriptions updated to match what was built (sync TabManager in task 3; async actor in task 5; move/pin, event mirroring, snapshot + lazy restore added to task 3), pending user confirmation. The user approved "commit + push at the end of each task"; the earlier log wording "after each task approved" misstated it.
@@ -52,3 +60,5 @@ Stack: sysinfo 0.40.1 (MIT, checked 2026-11-01 at crates.io).
 - 2026-11-01: Tasks 9-10 done: core-resource pure policy (modes, pressure, idle freeze/discard, LRU budget discards, critical sweep) with 512-case proptests and the 20x150 MiB / 1 GiB scenario; SysinfoSource (sysinfo 0.40.1, feature "system") + FixedSource. 121 tests pass. Next: task 11.
 - 2026-11-01 (correction): the tasks 9-10 entry said 121 tests; the real total then was 118.
 - 2026-11-01: Task 11 done: actor runs resource ticks (timer or on demand), applies plan() actions, mode persisted under resource.mode; CLI resource-mode, memory, stress. 124 tests pass. Done-when verified: stress 20 1024 -> 3230 MiB before, 530 MiB after, active 1, frozen 5, discarded 15, ok. Known: stress restores the previous mode by saving it, so a profile that never set a mode now stores "balanced". M2a complete. Next: M2b privacy engine (awaiting user).
+- 2026-11-01: User: no telemetry or data collection ("Zaten telemetri yada diger seyleri toplamayacagiz"); M2b plan approved ("Evet"). Next: task 12.
+- 2026-11-01: Task 12 done: core-privacy (adblock 0.13.5 without single-thread so the engine is Send+Sync; per-site Strict/Balanced/Off with longest-suffix match; Strict uses adblock's public-suffix third-party check; clean_url; in-memory counters). Planner fix: empty query segments dropped so no bare '?'. 138 tests pass. Next: task 13 (filter list download/cache).

@@ -1,0 +1,679 @@
+//! Privacy engine: filter-list request blocking, per-site privacy modes,
+//! tracking-parameter cleanup and local block counters.
+//!
+//! Nothing here touches the network or sends data anywhere. Filter lists come
+//! in as text, counters live in memory on this device only.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
+
+use adblock::Engine;
+use adblock::lists::{FilterSet, ParseOptions};
+use adblock::request::Request;
+use engine_api::{RequestDecision, RequestPolicy, ResourceRequest, ResourceType, ViewId};
+use thiserror::Error;
+use url::Url;
+
+/// Errors returned by the privacy engine.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PrivacyError {
+    /// The string is not a privacy mode (`strict`, `balanced`, `off`).
+    #[error("invalid privacy mode: {0:?}")]
+    InvalidMode(String),
+    /// The serialized filter engine could not be loaded.
+    #[error("cannot load serialized filter engine: {0}")]
+    Deserialize(String),
+}
+
+/// How aggressively a site is protected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PrivacyMode {
+    /// Filter lists plus blocking of third-party scripts, XHR and other requests.
+    Strict,
+    /// Filter lists only.
+    #[default]
+    Balanced,
+    /// No blocking.
+    Off,
+}
+
+impl PrivacyMode {
+    /// The settings string for this mode.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Balanced => "balanced",
+            Self::Off => "off",
+        }
+    }
+}
+
+impl fmt::Display for PrivacyMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for PrivacyMode {
+    type Err = PrivacyError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "strict" => Ok(Self::Strict),
+            "balanced" => Ok(Self::Balanced),
+            "off" => Ok(Self::Off),
+            other => Err(PrivacyError::InvalidMode(other.to_owned())),
+        }
+    }
+}
+
+/// Why a request was blocked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BlockReason {
+    /// A filter-list rule matched.
+    FilterList,
+    /// Strict mode: third-party script, XHR or other request.
+    ThirdPartyStrict,
+}
+
+/// Result of checking one request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    /// Allow or block.
+    pub decision: RequestDecision,
+    /// Set when `decision` is `Block`.
+    pub reason: Option<BlockReason>,
+}
+
+impl Verdict {
+    const ALLOW: Self = Self {
+        decision: RequestDecision::Allow,
+        reason: None,
+    };
+
+    fn block(reason: BlockReason) -> Self {
+        Self {
+            decision: RequestDecision::Block,
+            reason: Some(reason),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Modes {
+    default: PrivacyMode,
+    sites: HashMap<String, PrivacyMode>,
+}
+
+/// Request blocker with per-site modes and local counters.
+pub struct PrivacyEngine {
+    engine: Engine,
+    modes: RwLock<Modes>,
+    total: AtomicU64,
+    per_view: Mutex<HashMap<ViewId, u64>>,
+}
+
+fn normalize_host(host: &str) -> String {
+    host.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn adblock_type(t: ResourceType) -> &'static str {
+    match t {
+        ResourceType::Document => "document",
+        ResourceType::Script => "script",
+        ResourceType::Stylesheet => "stylesheet",
+        ResourceType::Image => "image",
+        ResourceType::Font => "font",
+        ResourceType::Media => "media",
+        ResourceType::Xhr => "xmlhttprequest",
+        _ => "other",
+    }
+}
+
+impl PrivacyEngine {
+    fn with_engine(engine: Engine) -> Self {
+        Self {
+            engine,
+            modes: RwLock::new(Modes::default()),
+            total: AtomicU64::new(0),
+            per_view: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Build an engine from the text of Adblock-Plus-syntax filter lists.
+    #[must_use]
+    pub fn from_lists(lists: &[&str]) -> Self {
+        let mut set = FilterSet::new(false);
+        for list in lists {
+            set.add_filter_list((*list).to_owned(), ParseOptions::default());
+        }
+        Self::with_engine(Engine::new_with_filter_set(set))
+    }
+
+    /// An engine without any filter rules (only Strict third-party blocking applies).
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::from_lists(&[])
+    }
+
+    /// Serialize the compiled filter engine (modes and counters are not included).
+    #[must_use]
+    pub fn serialize(&self) -> Vec<u8> {
+        self.engine.serialize()
+    }
+
+    /// Load an engine produced by [`PrivacyEngine::serialize`].
+    ///
+    /// # Errors
+    /// Returns [`PrivacyError::Deserialize`] for corrupt or incompatible data.
+    pub fn deserialize(bytes: &[u8]) -> Result<Self, PrivacyError> {
+        let mut engine = Engine::default();
+        engine
+            .deserialize(bytes)
+            .map_err(|e| PrivacyError::Deserialize(e.to_string()))?;
+        Ok(Self::with_engine(engine))
+    }
+
+    /// Set the mode used for sites without an override.
+    pub fn set_default_mode(&self, mode: PrivacyMode) {
+        self.modes_write().default = mode;
+    }
+
+    /// Override the mode for `host` and its subdomains.
+    pub fn set_site_mode(&self, host: &str, mode: PrivacyMode) {
+        self.modes_write().sites.insert(normalize_host(host), mode);
+    }
+
+    /// Remove the override for exactly `host`.
+    pub fn clear_site_mode(&self, host: &str) {
+        self.modes_write().sites.remove(&normalize_host(host));
+    }
+
+    /// Effective mode for `host`: the override with the longest matching
+    /// suffix (on dot boundaries), else the default.
+    #[must_use]
+    pub fn site_mode(&self, host: &str) -> PrivacyMode {
+        let host = normalize_host(host);
+        let modes = self.modes.read().unwrap_or_else(|e| e.into_inner());
+        let mut candidate = host.as_str();
+        loop {
+            if let Some(mode) = modes.sites.get(candidate) {
+                return *mode;
+            }
+            match candidate.split_once('.') {
+                Some((_, rest)) if !rest.is_empty() => candidate = rest,
+                _ => return modes.default,
+            }
+        }
+    }
+
+    fn modes_write(&self) -> std::sync::RwLockWriteGuard<'_, Modes> {
+        self.modes.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Decide about one request without touching the counters.
+    #[must_use]
+    pub fn check(&self, request: &ResourceRequest) -> Verdict {
+        let site_url = request.first_party.as_ref().unwrap_or(&request.url);
+        let site = site_url.host_str().unwrap_or("");
+        let mode = self.site_mode(site);
+        if mode == PrivacyMode::Off {
+            return Verdict::ALLOW;
+        }
+        let Ok(req) = Request::new(
+            request.url.as_str(),
+            site_url.as_str(),
+            adblock_type(request.resource_type),
+            "GET",
+        ) else {
+            return Verdict::ALLOW;
+        };
+        if self.engine.check_network_request(&req).should_block() {
+            return Verdict::block(BlockReason::FilterList);
+        }
+        // Third-party means a different registrable domain (public suffix list).
+        if mode == PrivacyMode::Strict
+            && req.is_third_party
+            && matches!(
+                request.resource_type,
+                ResourceType::Script | ResourceType::Xhr | ResourceType::Other
+            )
+        {
+            return Verdict::block(BlockReason::ThirdPartyStrict);
+        }
+        Verdict::ALLOW
+    }
+
+    /// Total requests blocked since start.
+    #[must_use]
+    pub fn blocked_total(&self) -> u64 {
+        self.total.load(Ordering::Relaxed)
+    }
+
+    /// Requests blocked for `view` since start or its last reset.
+    #[must_use]
+    pub fn blocked_for(&self, view: ViewId) -> u64 {
+        let map = self.per_view.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&view).copied().unwrap_or(0)
+    }
+
+    /// Reset the counter of `view` (the total is kept).
+    pub fn reset_view(&self, view: ViewId) {
+        let mut map = self.per_view.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&view);
+    }
+}
+
+impl RequestPolicy for PrivacyEngine {
+    fn decide(&self, request: &ResourceRequest) -> RequestDecision {
+        let verdict = self.check(request);
+        if verdict.decision == RequestDecision::Block {
+            self.total.fetch_add(1, Ordering::Relaxed);
+            let mut map = self.per_view.lock().unwrap_or_else(|e| e.into_inner());
+            *map.entry(request.view).or_insert(0) += 1;
+        }
+        verdict.decision
+    }
+}
+
+const TRACKING_PARAMS: &[&str] = &[
+    "fbclid",
+    "gclid",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "msclkid",
+    "mc_cid",
+    "mc_eid",
+    "yclid",
+    "igshid",
+    "twclid",
+    "ttclid",
+    "li_fat_id",
+    "_hsenc",
+    "_hsmi",
+    "oly_enc_id",
+    "oly_anon_id",
+    "vero_id",
+    "s_cid",
+];
+
+fn is_tracking_param(raw_name: &str) -> bool {
+    let name = String::from_utf8_lossy(&percent_decode(raw_name)).to_ascii_lowercase();
+    name.starts_with("utm_") || TRACKING_PARAMS.contains(&name.as_str())
+}
+
+fn percent_decode(s: &str) -> Vec<u8> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (
+                char::from(bytes[i + 1]).to_digit(16),
+                char::from(bytes[i + 2]).to_digit(16),
+            )
+        {
+            out.push(u8::try_from(h * 16 + l).unwrap_or(b'?'));
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Remove tracking query parameters from an http(s) URL.
+///
+/// Removes every `utm_*` parameter and a fixed list of click-id parameters
+/// (names compared case-insensitively). Other parameters keep their order and
+/// raw encoding, empty `&&` segments are dropped, the fragment is kept, and an
+/// empty query is dropped.
+/// Non-http(s) URLs are returned unchanged.
+#[must_use]
+pub fn clean_url(url: &Url) -> Url {
+    if !matches!(url.scheme(), "http" | "https") {
+        return url.clone();
+    }
+    let Some(query) = url.query() else {
+        return url.clone();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|part| {
+            if part.is_empty() {
+                return false;
+            }
+            let name = part.split_once('=').map_or(*part, |(n, _)| n);
+            !is_tracking_param(name)
+        })
+        .collect();
+    let mut out = url.clone();
+    if kept.is_empty() {
+        out.set_query(None);
+    } else {
+        out.set_query(Some(&kept.join("&")));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    fn req(view: u64, url: &str, t: ResourceType, page: &str) -> ResourceRequest {
+        ResourceRequest {
+            view: ViewId(view),
+            url: u(url),
+            resource_type: t,
+            first_party: Some(u(page)),
+        }
+    }
+
+    fn decide(e: &PrivacyEngine, url: &str, t: ResourceType, page: &str) -> RequestDecision {
+        e.check(&req(1, url, t, page)).decision
+    }
+
+    const PAGE: &str = "https://news.test/";
+
+    #[test]
+    fn filter_list_blocks_and_allows() {
+        let e = PrivacyEngine::from_lists(&["||ads.example^"]);
+        let v = e.check(&req(
+            1,
+            "https://ads.example/x.js",
+            ResourceType::Script,
+            PAGE,
+        ));
+        assert_eq!(v.decision, RequestDecision::Block);
+        assert_eq!(v.reason, Some(BlockReason::FilterList));
+        let v = e.check(&req(
+            1,
+            "https://news.test/app.js",
+            ResourceType::Script,
+            PAGE,
+        ));
+        assert_eq!(v, Verdict::ALLOW);
+    }
+
+    #[test]
+    fn exception_rule_allows() {
+        let e = PrivacyEngine::from_lists(&["||ads.example^\n@@||ads.example/allowed.js"]);
+        assert_eq!(
+            decide(
+                &e,
+                "https://ads.example/allowed.js",
+                ResourceType::Script,
+                PAGE
+            ),
+            RequestDecision::Allow
+        );
+        assert_eq!(
+            decide(
+                &e,
+                "https://ads.example/other.js",
+                ResourceType::Script,
+                PAGE
+            ),
+            RequestDecision::Block
+        );
+    }
+
+    #[test]
+    fn resource_type_option() {
+        let e = PrivacyEngine::from_lists(&["||pix.example^$image"]);
+        assert_eq!(
+            decide(&e, "https://pix.example/a.png", ResourceType::Image, PAGE),
+            RequestDecision::Block
+        );
+        assert_eq!(
+            decide(&e, "https://pix.example/a.js", ResourceType::Script, PAGE),
+            RequestDecision::Allow
+        );
+    }
+
+    #[test]
+    fn multiple_lists_combine() {
+        let e = PrivacyEngine::from_lists(&["||a.example^", "||b.example^"]);
+        assert_eq!(
+            decide(&e, "https://b.example/x", ResourceType::Image, PAGE),
+            RequestDecision::Block
+        );
+    }
+
+    #[test]
+    fn off_site_and_subdomains() {
+        let e = PrivacyEngine::from_lists(&["||ads.example^"]);
+        e.set_site_mode("News.Test", PrivacyMode::Off);
+        assert_eq!(
+            decide(&e, "https://ads.example/x.js", ResourceType::Script, PAGE),
+            RequestDecision::Allow
+        );
+        assert_eq!(
+            decide(
+                &e,
+                "https://ads.example/x.js",
+                ResourceType::Script,
+                "https://www.news.test/"
+            ),
+            RequestDecision::Allow
+        );
+        // A different site is still protected.
+        assert_eq!(
+            decide(
+                &e,
+                "https://ads.example/x.js",
+                ResourceType::Script,
+                "https://other.test/"
+            ),
+            RequestDecision::Block
+        );
+        e.clear_site_mode("news.test");
+        assert_eq!(
+            decide(&e, "https://ads.example/x.js", ResourceType::Script, PAGE),
+            RequestDecision::Block
+        );
+    }
+
+    #[test]
+    fn suffix_match_is_on_dot_boundaries_and_longest_wins() {
+        let e = PrivacyEngine::empty();
+        e.set_site_mode("example.com", PrivacyMode::Off);
+        e.set_site_mode("shop.example.com", PrivacyMode::Strict);
+        assert_eq!(e.site_mode("www.example.com"), PrivacyMode::Off);
+        assert_eq!(e.site_mode("a.shop.example.com"), PrivacyMode::Strict);
+        assert_eq!(e.site_mode("shop.example.com"), PrivacyMode::Strict);
+        assert_eq!(e.site_mode("notexample.com"), PrivacyMode::Balanced);
+        e.set_default_mode(PrivacyMode::Strict);
+        assert_eq!(e.site_mode("other.org"), PrivacyMode::Strict);
+    }
+
+    #[test]
+    fn strict_blocks_third_party_only() {
+        let e = PrivacyEngine::empty();
+        e.set_default_mode(PrivacyMode::Strict);
+        let v = e.check(&req(
+            1,
+            "https://cdn.other.test/a.js",
+            ResourceType::Script,
+            PAGE,
+        ));
+        assert_eq!(v.decision, RequestDecision::Block);
+        assert_eq!(v.reason, Some(BlockReason::ThirdPartyStrict));
+        assert_eq!(
+            decide(&e, "https://cdn.other.test/d", ResourceType::Xhr, PAGE),
+            RequestDecision::Block
+        );
+        assert_eq!(
+            decide(
+                &e,
+                "https://static.news.test/a.js",
+                ResourceType::Script,
+                PAGE
+            ),
+            RequestDecision::Allow
+        );
+        assert_eq!(
+            decide(&e, "https://cdn.other.test/", ResourceType::Document, PAGE),
+            RequestDecision::Allow
+        );
+        assert_eq!(
+            decide(
+                &e,
+                "https://cdn.other.test/i.png",
+                ResourceType::Image,
+                PAGE
+            ),
+            RequestDecision::Allow
+        );
+    }
+
+    #[test]
+    fn balanced_does_not_block_third_party() {
+        let e = PrivacyEngine::empty();
+        assert_eq!(
+            decide(
+                &e,
+                "https://cdn.other.test/a.js",
+                ResourceType::Script,
+                PAGE
+            ),
+            RequestDecision::Allow
+        );
+    }
+
+    #[test]
+    fn counters_only_count_blocks() {
+        let e = PrivacyEngine::from_lists(&["||ads.example^"]);
+        let block = req(1, "https://ads.example/x.js", ResourceType::Script, PAGE);
+        let pass = req(1, "https://news.test/a.js", ResourceType::Script, PAGE);
+        let other = req(2, "https://ads.example/y.js", ResourceType::Script, PAGE);
+        assert_eq!(e.decide(&pass), RequestDecision::Allow);
+        assert_eq!(e.blocked_total(), 0);
+        assert_eq!(e.check(&block).decision, RequestDecision::Block);
+        assert_eq!(e.blocked_total(), 0, "check does not count");
+        e.decide(&block);
+        e.decide(&block);
+        e.decide(&other);
+        assert_eq!(e.blocked_total(), 3);
+        assert_eq!(e.blocked_for(ViewId(1)), 2);
+        assert_eq!(e.blocked_for(ViewId(2)), 1);
+        assert_eq!(e.blocked_for(ViewId(9)), 0);
+        e.reset_view(ViewId(1));
+        assert_eq!(e.blocked_for(ViewId(1)), 0);
+        assert_eq!(e.blocked_total(), 3);
+    }
+
+    #[test]
+    fn counters_exact_across_threads() {
+        let e = Arc::new(PrivacyEngine::from_lists(&["||ads.example^"]));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let e = Arc::clone(&e);
+                std::thread::spawn(move || {
+                    let r = req(1, "https://ads.example/x.js", ResourceType::Script, PAGE);
+                    for _ in 0..500 {
+                        e.decide(&r);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(e.blocked_total(), 4000);
+        assert_eq!(e.blocked_for(ViewId(1)), 4000);
+    }
+
+    #[test]
+    fn works_as_dyn_policy() {
+        let e: Arc<dyn RequestPolicy> = Arc::new(PrivacyEngine::from_lists(&["||ads.example^"]));
+        let r = req(1, "https://ads.example/x.js", ResourceType::Script, PAGE);
+        assert_eq!(e.decide(&r), RequestDecision::Block);
+    }
+
+    #[test]
+    fn serialize_roundtrip_and_garbage() {
+        let e = PrivacyEngine::from_lists(&["||ads.example^\n@@||ads.example/allowed.js"]);
+        let bytes = e.serialize();
+        let d = PrivacyEngine::deserialize(&bytes).unwrap();
+        for (url, t) in [
+            ("https://ads.example/x.js", ResourceType::Script),
+            ("https://ads.example/allowed.js", ResourceType::Script),
+            ("https://news.test/app.js", ResourceType::Script),
+        ] {
+            assert_eq!(decide(&e, url, t, PAGE), decide(&d, url, t, PAGE));
+        }
+        assert!(PrivacyEngine::deserialize(b"garbage bytes").is_err());
+        assert!(PrivacyEngine::deserialize(&[]).is_err());
+        let mut truncated = bytes.clone();
+        truncated.truncate(bytes.len() / 2);
+        assert!(PrivacyEngine::deserialize(&truncated).is_err());
+    }
+
+    fn clean(s: &str) -> String {
+        clean_url(&u(s)).to_string()
+    }
+
+    #[test]
+    fn clean_url_cases() {
+        assert_eq!(
+            clean("https://a.test/p?utm_source=x&id=7&utm_medium=y&q=a%20b#frag"),
+            "https://a.test/p?id=7&q=a%20b#frag"
+        );
+        assert_eq!(
+            clean("https://a.test/p?b=1&a=2&c=3"),
+            "https://a.test/p?b=1&a=2&c=3"
+        );
+        assert_eq!(
+            clean("https://a.test/p?utm_source=x&fbclid=y#f"),
+            "https://a.test/p#f"
+        );
+        assert_eq!(
+            clean("https://a.test/p?UTM_Source=x&GCLID=1&k=v"),
+            "https://a.test/p?k=v"
+        );
+        assert_eq!(
+            clean("https://a.test/p?_hsenc=1&li_fat_id=2&s_cid=3&utm=keep"),
+            "https://a.test/p?utm=keep"
+        );
+        assert_eq!(clean("https://a.test/p"), "https://a.test/p");
+        assert_eq!(clean("https://a.test/p?utm_source=x&"), "https://a.test/p");
+        assert_eq!(
+            clean("https://a.test/p?&a=1&&b=2"),
+            "https://a.test/p?a=1&b=2"
+        );
+        assert_eq!(
+            clean("mailto:a@b.test?utm_source=x"),
+            "mailto:a@b.test?utm_source=x"
+        );
+        assert_eq!(
+            clean("file:///tmp/a?utm_source=x"),
+            "file:///tmp/a?utm_source=x"
+        );
+    }
+
+    #[test]
+    fn mode_strings_roundtrip() {
+        for m in [PrivacyMode::Strict, PrivacyMode::Balanced, PrivacyMode::Off] {
+            assert_eq!(m.to_string().parse::<PrivacyMode>().unwrap(), m);
+        }
+        assert_eq!(PrivacyMode::default(), PrivacyMode::Balanced);
+        assert!("Strict".parse::<PrivacyMode>().is_err());
+        assert!("".parse::<PrivacyMode>().is_err());
+    }
+}

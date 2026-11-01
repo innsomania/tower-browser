@@ -26,3 +26,5 @@ engine-mock = { path = "crates/engine-mock" }
 core-storage = { path = "crates/core-storage" }
 core-resource = { path = "crates/core-resource" }
 sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
+core-privacy = { path = "crates/core-privacy" }
+adblock = { version = "0.13.5", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
