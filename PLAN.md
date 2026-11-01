@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M2d Coding 20 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
+Stage: M2d done (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -60,7 +60,7 @@ Done when: two profiles keep separate history, settings and downloads folder; a 
 Stack: no new dependencies. Profiles live under ~/Library/Application Support/Oxira/profiles/<id>.
 - [x] 18. `core-profiles`: profile registry (create, list, rename, delete, default), safe names, private profile in a temp dir removed on exit (check: unit tests on temp dirs) — worker: focused
 - [x] 19. Typed settings registry in app-core: every known key with default and validator; list/get/set/reset (check: unit tests) — worker: focused
-- [ ] 20. CLI: `profiles list|create|rename|delete|default`, `--profile-name`, `--private`, `settings list|get|set|reset` (check: end-to-end CLI tests) — worker: heavy
+- [x] 20. CLI: `profiles list|create|rename|delete|default`, `--profile-name`, `--private`, `settings list|get|set|reset` (check: end-to-end CLI tests) — worker: heavy
 
 ## Log
 - 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
@@ -101,3 +101,4 @@ Stack: no new dependencies. Profiles live under ~/Library/Application Support/Ox
 - 2026-11-01: PRs #1-#3 merged into main (CI green), branches kept. User: "devam durma"; M2d plan written and started on branch task/18-core-profiles.
 - 2026-11-01: Reviews flagged that "devam durma" did not approve the M2d plan; asked the user. User approved: "Evet devam et". Task 18 done: core-profiles (registry, safe names, private profile temp dir 0700 removed on drop, stale cleanup). 218 tests pass. Next: task 19.
 - 2026-11-01: Task 19 done: typed settings registry in app-core (privacy.default, privacy.sites, search.engine, resource.mode, downloads.dir; list/get/set/reset with UnknownSetting/InvalidSetting, live apply, storage formats unchanged; existing setters untouched). 228 tests pass. Next: task 20.
+- 2026-11-01: Task 20 done: CLI profiles list|create|rename|delete|default, --profile-name, --private (temp dir, profiles root untouched, stale cleanup), --profiles-root for tests, settings list|get|set|reset (exit 2 on unknown/invalid). Default run now uses the registry default profile; old data at ~/Library/Application Support/Oxira is not migrated (no released users). Done-when proven by end-to-end tests. 234 tests pass. M2d complete.

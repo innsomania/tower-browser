@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 app-core = { path = "../app-core" }
+core-profiles.workspace = true
 engine-mock.workspace = true
 tokio.workspace = true
 
