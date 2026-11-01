@@ -4,6 +4,19 @@
 //! [`Storage`] and the engine. Callers talk to it through the cloneable
 //! [`BrowserHandle`]; engine events arrive through a [`ChannelSink`].
 //!
+//! # Resource management
+//!
+//! The actor also reclaims memory. On a timer ([`BrowserConfig::resource_tick`],
+//! default 5 s, missed ticks skipped) or on demand ([`BrowserHandle::run_resource_tick`])
+//! it sends `RequestMemoryReport` to the engine. When the report arrives it is stored
+//! ([`BrowserHandle::memory_report`]), a `core_resource::Snapshot` is built (tab
+//! lifecycles, wall-clock last-use times, system memory from the configured source, the
+//! current [`ResourceMode`]) and `core_resource::plan` decides which tabs to freeze or
+//! discard. The actions are applied through the tab manager and the resulting engine
+//! commands executed. The active tab is never touched; `core-resource` guarantees that.
+//! A tab whose state changed in the meantime is skipped (noted on stderr). Lifecycle is
+//! not persisted, so the session is not saved after a tick.
+//!
 //! The actor is a single task owning one SQLite connection and calls storage
 //! synchronously; that is fine for M1 and keeps all state single-owner.
 
@@ -13,13 +26,19 @@ mod search;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{mpsc, oneshot};
 
+pub use core_resource::{
+    Action, FixedSource, ModeParams, ParseModeError, ResourceMode, SysinfoSource, SystemMemory,
+    SystemMemorySource,
+};
 pub use core_storage::{BookmarkId, HistoryEntry, StorageError};
 pub use core_tabs::{Lifecycle, TabError, TabId};
-pub use engine_api::{BrowserEngine, EngineError, EventSink, Url};
+pub use engine_api::{
+    BrowserEngine, EngineError, EventSink, MemoryReport, ProcessKind, ProcessMemory, Url, ViewId,
+};
 pub use input::{resolve_input, resolve_input_for};
 pub use search::{SearchChoice, SearchEngine, builtin_engines, default_engine, find, search_url};
 
@@ -62,10 +81,17 @@ pub struct BrowserConfig {
     pub search_template: String,
     /// Clock returning Unix milliseconds.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Interval of the resource timer; `None` disables it (ticks then only run on demand
+    /// through [`BrowserHandle::run_resource_tick`]).
+    pub resource_tick: Option<Duration>,
+    /// Creates the source of system memory figures, called once at start.
+    /// Set it with [`BrowserConfig::with_memory_source`].
+    pub memory_source: Arc<dyn Fn() -> Box<dyn SystemMemorySource> + Send + Sync>,
 }
 
 impl BrowserConfig {
-    /// Defaults: home `about:blank`, DuckDuckGo search, system clock.
+    /// Defaults: home `about:blank`, DuckDuckGo search, system clock, a 5 s resource
+    /// tick and the real system memory ([`SysinfoSource`]).
     #[must_use]
     pub fn new(profile_dir: PathBuf) -> Self {
         Self {
@@ -73,7 +99,20 @@ impl BrowserConfig {
             home_url: input::about_blank(),
             search_template: "https://duckduckgo.com/?q={}".to_owned(),
             clock: Arc::new(system_millis),
+            resource_tick: Some(Duration::from_secs(5)),
+            memory_source: Arc::new(|| Box::new(SysinfoSource::new())),
         }
+    }
+
+    /// Use `make` to create the system memory source (for example a [`FixedSource`] in
+    /// tests).
+    #[must_use]
+    pub fn with_memory_source<S: SystemMemorySource + 'static>(
+        mut self,
+        make: impl Fn() -> S + Send + Sync + 'static,
+    ) -> Self {
+        self.memory_source = Arc::new(move || Box::new(make()));
+        self
     }
 }
 
@@ -312,6 +351,42 @@ impl BrowserHandle {
     pub async fn set_search_engine(&self, choice: SearchChoice) -> Result<(), AppError> {
         self.call(|reply| Request::SetSearchEngine { choice, reply })
             .await
+    }
+
+    /// The current resource mode (settings key `resource.mode`; Balanced when missing
+    /// or invalid).
+    ///
+    /// # Errors
+    /// [`AppError::Closed`] after shutdown.
+    pub async fn resource_mode(&self) -> Result<ResourceMode, AppError> {
+        self.call(|reply| Request::ResourceMode { reply }).await
+    }
+
+    /// Choose the resource mode. It is stored first; the in-memory mode changes only
+    /// if saving succeeded.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] if saving fails, or [`AppError::Closed`].
+    pub async fn set_resource_mode(&self, mode: ResourceMode) -> Result<(), AppError> {
+        self.call(|reply| Request::SetResourceMode { mode, reply })
+            .await
+    }
+
+    /// The last memory report received from the engine, if any.
+    ///
+    /// # Errors
+    /// [`AppError::Closed`] after shutdown.
+    pub async fn memory_report(&self) -> Result<Option<MemoryReport>, AppError> {
+        self.call(|reply| Request::MemoryReport { reply }).await
+    }
+
+    /// Request a memory report, plan and apply the resulting actions now. Returns the
+    /// actions that were applied (empty if no report arrived synchronously).
+    ///
+    /// # Errors
+    /// [`AppError::Engine`] if the report request fails, or [`AppError::Closed`].
+    pub async fn run_resource_tick(&self) -> Result<Vec<Action>, AppError> {
+        self.call(|reply| Request::ResourceTick { reply }).await
     }
 
     /// Save the session and stop the actor; later calls return [`AppError::Closed`].

@@ -10,11 +10,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+core-resource.workspace = true
 core-storage.workspace = true
 core-tabs.workspace = true
 engine-api.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
 url.workspace = true
 
 [dev-dependencies]

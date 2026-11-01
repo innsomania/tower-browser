@@ -6,6 +6,7 @@ version = 4
 name = "app-core"
 version = "0.1.0"
 dependencies = [
+ "core-resource",
  "core-storage",
  "core-tabs",
  "engine-api",

@@ -6,14 +6,21 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use app_core::{AppError, Browser, BrowserConfig, BrowserHandle, SearchChoice, TabInfo};
+use app_core::{
+    AppError, Browser, BrowserConfig, BrowserHandle, Lifecycle, ResourceMode, SearchChoice, TabInfo,
+};
 use engine_mock::MockEngine;
 
 const USAGE: &str = "usage: oxira-cli [--profile <dir>] <command>\n\
 commands:\n  demo              open three sites, print the tabs\n  \
 tabs              print the restored tabs\n  \
 open <input>      open a URL, domain or search words\n  \
-history <query>   search the history";
+history <query>   search the history\n  \
+resource-mode [m] print or set the resource mode (performance|balanced|aggressive|custom:...)\n  \
+memory            print engine memory per process\n  \
+stress <n> <mb>   open n tabs and reclaim memory down to a budget of mb MiB";
+
+const MIB: u64 = 1024 * 1024;
 
 /// A parsed command line.
 enum Command {
@@ -23,6 +30,10 @@ enum Command {
     History(String),
     SearchEngines,
     SetSearchEngine(SearchChoice),
+    ShowResourceMode,
+    SetResourceMode(ResourceMode),
+    Memory,
+    Stress { tabs: usize, budget_mb: u64 },
 }
 
 /// Parse the arguments after the program name: `(profile, command)`.
@@ -51,6 +62,19 @@ fn parse(args: &[String]) -> Option<(PathBuf, Command)> {
                 template: template.clone(),
             })
         }
+        ("resource-mode", []) => Command::ShowResourceMode,
+        ("resource-mode", [mode]) => match mode.parse() {
+            Ok(mode) => Command::SetResourceMode(mode),
+            Err(err) => {
+                eprintln!("oxira: {err}");
+                return None;
+            }
+        },
+        ("memory", []) => Command::Memory,
+        ("stress", [n, budget]) => Command::Stress {
+            tabs: n.parse().ok().filter(|n| *n > 0)?,
+            budget_mb: budget.parse().ok()?,
+        },
         _ => return None,
     };
     Some((profile.unwrap_or_else(default_profile), command))
@@ -111,6 +135,30 @@ async fn run(handle: &BrowserHandle, command: Command) -> Result<(), AppError> {
             handle.set_search_engine(choice.clone()).await?;
             println!("search engine: {}", choice.name());
         }
+        Command::ShowResourceMode => println!("{}", handle.resource_mode().await?),
+        Command::SetResourceMode(mode) => {
+            handle.set_resource_mode(mode).await?;
+            println!("resource mode: {mode}");
+        }
+        Command::Memory => {
+            handle.run_resource_tick().await?;
+            match handle.memory_report().await? {
+                Some(report) => {
+                    for p in &report.processes {
+                        let views: Vec<String> = p.views.iter().map(|v| v.0.to_string()).collect();
+                        println!(
+                            "{:?} {} MiB views [{}]",
+                            p.kind,
+                            p.bytes / MIB,
+                            views.join(",")
+                        );
+                    }
+                    println!("total {} MiB", report.total_bytes() / MIB);
+                }
+                None => println!("no memory report"),
+            }
+        }
+        Command::Stress { tabs, budget_mb } => stress(handle, tabs, budget_mb).await?,
         Command::History(query) => {
             for entry in handle.search_history(&query, 20).await? {
                 println!(
@@ -123,6 +171,65 @@ async fn run(handle: &BrowserHandle, command: Command) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Total of the last memory report in MiB (0 when there is none).
+async fn total_mib(handle: &BrowserHandle) -> Result<u64, AppError> {
+    Ok(handle
+        .memory_report()
+        .await?
+        .map_or(0, |r| r.total_bytes() / MIB))
+}
+
+/// Open `tabs` tabs and reclaim memory down to `budget_mb`; the previous mode is restored
+/// afterwards, also when a step fails.
+async fn stress(handle: &BrowserHandle, tabs: usize, budget_mb: u64) -> Result<(), AppError> {
+    let previous = handle.resource_mode().await?;
+    let result = stress_run(handle, tabs, budget_mb).await;
+    let restored = handle.set_resource_mode(previous).await;
+    result.and(restored)
+}
+
+async fn stress_run(handle: &BrowserHandle, tabs: usize, budget_mb: u64) -> Result<(), AppError> {
+    for i in 1..=tabs {
+        handle
+            .open_tab(&format!("https://example.com/{i}"), true)
+            .await?;
+    }
+    let mode: ResourceMode = format!("custom:{budget_mb}:0:none:0")
+        .parse()
+        .map_err(|_| AppError::InvalidSearchTemplate("bad budget".to_owned()))?;
+    handle.set_resource_mode(mode).await?;
+    handle.run_resource_tick().await?;
+    let before = total_mib(handle).await?;
+    let mut after = before;
+    for _ in 0..10 {
+        if after <= budget_mb {
+            break;
+        }
+        handle.run_resource_tick().await?;
+        after = total_mib(handle).await?;
+    }
+    let all = handle.tabs().await?;
+    let count = |l: Lifecycle| all.iter().filter(|t| t.lifecycle == l).count();
+    println!("total before: {before} MiB");
+    println!("total after: {after} MiB");
+    println!(
+        "tabs: active {} background {} frozen {} discarded {}",
+        count(Lifecycle::Active),
+        count(Lifecycle::Background),
+        count(Lifecycle::Frozen),
+        count(Lifecycle::Discarded)
+    );
+    println!(
+        "{}",
+        if after <= budget_mb {
+            "ok"
+        } else {
+            "over budget"
+        }
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -130,10 +237,9 @@ async fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    let started = Browser::start(BrowserConfig::new(profile), |sink| {
-        Arc::new(MockEngine::new(sink))
-    })
-    .await;
+    let mut config = BrowserConfig::new(profile);
+    config.resource_tick = None;
+    let started = Browser::start(config, |sink| Arc::new(MockEngine::new(sink))).await;
     let (handle, report) = match started {
         Ok(started) => started,
         Err(err) => {

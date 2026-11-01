@@ -1,11 +1,16 @@
 //! The actor task: sole owner of the tab manager, storage and engine.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use core_resource::{Action, ResourceMode, Snapshot, SystemMemorySource, TabState, plan};
 use core_storage::{BookmarkId, HistoryEntry, Storage};
-use core_tabs::{TabError, TabId, TabManager};
-use engine_api::{BrowserEngine, EngineCommand, EngineError, EngineEvent, Url, ViewId};
+use core_tabs::{Lifecycle, TabError, TabId, TabManager};
+use engine_api::{
+    BrowserEngine, EngineCommand, EngineError, EngineEvent, MemoryReport, Url, ViewId,
+};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Interval, MissedTickBehavior};
 
 use crate::input::resolve_input_for;
 use crate::search::{DEFAULT_TEMPLATE, SearchChoice, builtin_engines};
@@ -13,6 +18,9 @@ use crate::{AppError, BrowserConfig, TabInfo};
 
 /// Settings key holding the chosen search engine.
 pub(crate) const SEARCH_KEY: &str = "search.engine";
+
+/// Settings key holding the resource mode.
+pub(crate) const RESOURCE_KEY: &str = "resource.mode";
 
 type Reply<T> = oneshot::Sender<Result<T, AppError>>;
 
@@ -76,9 +84,41 @@ pub(crate) enum Request {
         choice: SearchChoice,
         reply: Reply<()>,
     },
+    ResourceMode {
+        reply: Reply<ResourceMode>,
+    },
+    SetResourceMode {
+        mode: ResourceMode,
+        reply: Reply<()>,
+    },
+    MemoryReport {
+        reply: Reply<Option<MemoryReport>>,
+    },
+    ResourceTick {
+        reply: Reply<Vec<Action>>,
+    },
     Shutdown {
         reply: Reply<()>,
     },
+}
+
+/// Read the stored resource mode; missing or invalid means Balanced.
+fn initial_mode(storage: &Storage) -> ResourceMode {
+    match storage.get_setting(RESOURCE_KEY) {
+        Ok(None) => ResourceMode::Balanced,
+        Ok(Some(value)) => value.parse().unwrap_or_else(|err| {
+            eprintln!("oxira: invalid stored resource mode `{value}` ({err}); using balanced");
+            ResourceMode::Balanced
+        }),
+        Err(err) => {
+            eprintln!("oxira: reading resource mode setting failed: {err}");
+            ResourceMode::Balanced
+        }
+    }
+}
+
+fn to_ms(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
 }
 
 /// Pick the search engine at start. A `search_template` in the config that
@@ -123,6 +163,14 @@ pub(crate) struct Actor {
     engine: Arc<dyn BrowserEngine>,
     events: mpsc::UnboundedReceiver<EngineEvent>,
     requests: mpsc::Receiver<Request>,
+    mode: ResourceMode,
+    source: Box<dyn SystemMemorySource>,
+    /// Wall-clock ms of the last use of each tab.
+    last_use: HashMap<TabId, u64>,
+    started_ms: u64,
+    report: Option<MemoryReport>,
+    /// Actions applied since the last time this was taken (see `run_resource_tick`).
+    applied: Vec<Action>,
 }
 
 impl Actor {
@@ -134,7 +182,16 @@ impl Actor {
         requests: mpsc::Receiver<Request>,
     ) -> Self {
         let search = initial_search(&config, &storage);
+        let mode = initial_mode(&storage);
+        let source = (config.memory_source)();
+        let started_ms = to_ms((config.clock)());
         Self {
+            mode,
+            source,
+            last_use: HashMap::new(),
+            started_ms,
+            report: None,
+            applied: Vec::new(),
             config,
             search,
             tabs: TabManager::new(),
@@ -167,8 +224,26 @@ impl Actor {
 
     pub(crate) async fn run(mut self) {
         let mut events_open = true;
+        let mut timer: Option<Interval> = self.config.resource_tick.map(|period| {
+            let period = period.max(std::time::Duration::from_millis(1));
+            let mut interval =
+                tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            interval
+        });
         loop {
             tokio::select! {
+                () = async {
+                    match timer.as_mut() {
+                        Some(interval) => { interval.tick().await; }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    self.drain_events();
+                    if let Err(err) = self.request_report() {
+                        eprintln!("oxira: requesting memory report failed: {err}");
+                    }
+                }
                 request = self.requests.recv() => match request {
                     // Every handle was dropped: persist and stop.
                     None => {
@@ -189,6 +264,62 @@ impl Actor {
                     Some(event) => self.on_event(event),
                     None => events_open = false,
                 },
+            }
+        }
+    }
+
+    fn touch(&mut self, id: TabId) {
+        let now = to_ms((self.config.clock)());
+        self.last_use.insert(id, now);
+    }
+
+    fn active_id(&self) -> Option<TabId> {
+        self.tabs
+            .tabs()
+            .iter()
+            .find(|t| t.lifecycle == Lifecycle::Active)
+            .map(|t| t.id)
+    }
+
+    fn request_report(&self) -> Result<(), AppError> {
+        self.exec(vec![EngineCommand::RequestMemoryReport])
+    }
+
+    /// Plan from a fresh report and apply the actions. A tab that changed meanwhile
+    /// is skipped.
+    fn on_memory_report(&mut self, report: MemoryReport) {
+        self.report = Some(report.clone());
+        self.applied.clear();
+        let now_ms = to_ms((self.config.clock)());
+        let tabs = self
+            .tabs
+            .tabs()
+            .iter()
+            .map(|t| {
+                let last = self.last_use.get(&t.id).copied().unwrap_or(self.started_ms);
+                TabState::from_tab(t, last)
+            })
+            .collect();
+        let snapshot = Snapshot {
+            now_ms,
+            mode: self.mode,
+            system: self.source.sample(),
+            tabs,
+            memory: Some(report),
+        };
+        for action in plan(&snapshot) {
+            let result = match action {
+                Action::Freeze(id) => self.tabs.freeze(id),
+                Action::Discard(id) => self.tabs.discard(id),
+            };
+            match result {
+                Ok(cmds) => {
+                    if let Err(err) = self.exec(cmds) {
+                        eprintln!("oxira: applying {action:?} failed in the engine: {err}");
+                    }
+                    self.applied.push(action);
+                }
+                Err(err) => eprintln!("oxira: skipping {action:?}: {err}"),
             }
         }
     }
@@ -247,20 +378,39 @@ impl Actor {
                 reply,
             } => {
                 let url = resolve_input_for(&input, &self.search);
+                let previous = if activate { self.active_id() } else { None };
                 let (id, cmds) = self.tabs.open(url, activate);
+                self.touch(id);
+                if let Some(previous) = previous {
+                    self.touch(previous);
+                }
                 let executed = self.exec(cmds);
                 let saved = self.save();
                 let _ = reply.send(executed.and(saved).map(|()| id));
             }
             Request::Close { id, reply } => {
-                let _ = reply.send(self.tab_op(true, |t| t.close(id)));
+                let result = self.tab_op(true, |t| t.close(id));
+                self.last_use.remove(&id);
+                let _ = reply.send(result);
             }
             Request::Activate { id, reply } => {
-                let _ = reply.send(self.tab_op(true, |t| t.activate(id)));
+                let previous = self.active_id();
+                let result = self.tab_op(true, |t| t.activate(id));
+                if self.tabs.tabs().iter().any(|t| t.id == id) {
+                    self.touch(id);
+                    if let Some(previous) = previous {
+                        self.touch(previous);
+                    }
+                }
+                let _ = reply.send(result);
             }
             Request::Navigate { id, input, reply } => {
                 let url = resolve_input_for(&input, &self.search);
-                let _ = reply.send(self.tab_op(true, |t| t.navigate(id, url)));
+                let result = self.tab_op(true, |t| t.navigate(id, url));
+                if self.tabs.tabs().iter().any(|t| t.id == id) {
+                    self.touch(id);
+                }
+                let _ = reply.send(result);
             }
             Request::GoBack { id, reply } => {
                 let _ = reply.send(self.tab_op(false, |t| t.go_back(id)));
@@ -305,6 +455,30 @@ impl Actor {
                 if result.is_ok() {
                     self.search = choice;
                 }
+                let _ = reply.send(result);
+            }
+            Request::ResourceMode { reply } => {
+                let _ = reply.send(Ok(self.mode));
+            }
+            Request::SetResourceMode { mode, reply } => {
+                let result = self
+                    .storage
+                    .set_setting(RESOURCE_KEY, &mode.to_string())
+                    .map_err(AppError::from);
+                if result.is_ok() {
+                    self.mode = mode;
+                }
+                let _ = reply.send(result);
+            }
+            Request::MemoryReport { reply } => {
+                let _ = reply.send(Ok(self.report.clone()));
+            }
+            Request::ResourceTick { reply } => {
+                self.applied.clear();
+                let result = self.request_report().map(|()| {
+                    self.drain_events();
+                    std::mem::take(&mut self.applied)
+                });
                 let _ = reply.send(result);
             }
             Request::Shutdown { reply } => {
@@ -358,8 +532,10 @@ impl Actor {
                 }
             }
             EngineEvent::UrlChanged { .. } => self.log_save(),
+            EngineEvent::MemoryReport(report) => self.on_memory_report(report.clone()),
             EngineEvent::NewViewRequested { url, .. } => {
-                let (_, cmds) = self.tabs.open(url.clone(), false);
+                let (id, cmds) = self.tabs.open(url.clone(), false);
+                self.touch(id);
                 if let Err(err) = self.exec(cmds) {
                     eprintln!("oxira: opening requested view failed: {err}");
                 }

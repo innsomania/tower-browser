@@ -116,3 +116,41 @@ fn search_engine_choice_is_listed_and_unknown_exits_2() {
         "{text}"
     );
 }
+
+#[test]
+fn stress_reclaims_memory_within_budget() {
+    let profile = TempDir::new();
+    let out = run(&profile, &["stress", "20", "1024"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.lines().any(|l| l == "ok"), "{text}");
+    let after: u64 = text
+        .lines()
+        .find_map(|l| l.strip_prefix("total after: "))
+        .and_then(|l| l.strip_suffix(" MiB"))
+        .expect("after total")
+        .parse()
+        .unwrap();
+    assert!(after <= 1024, "{text}");
+    // The mode used for the run is not left behind.
+    let mode = String::from_utf8(run(&profile, &["resource-mode"]).stdout).unwrap();
+    assert_eq!(mode.trim(), "balanced");
+}
+
+#[test]
+fn resource_mode_is_set_and_bogus_exits_2() {
+    let profile = TempDir::new();
+    assert!(
+        run(&profile, &["resource-mode", "aggressive"])
+            .status
+            .success()
+    );
+    let mode = String::from_utf8(run(&profile, &["resource-mode"]).stdout).unwrap();
+    assert_eq!(mode.trim(), "aggressive");
+    let bad = run(&profile, &["resource-mode", "bogus"]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(!bad.stderr.is_empty());
+    let memory = run(&profile, &["memory"]);
+    assert!(memory.status.success());
+    assert!(String::from_utf8(memory.stdout).unwrap().contains("total "));
+}

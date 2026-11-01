@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M2a Coding 11 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
+Stage: M2a done (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -37,7 +37,7 @@ Done when: mock engine, 20 tabs x 150 MB, 1 GB budget -> total drops under 1 GB 
 Stack: sysinfo 0.40.1 (MIT, checked 2026-11-01 at crates.io).
 - [x] 9. `core-resource`: modes (Performance/Balanced/Aggressive/Custom), pressure levels, pure `plan(snapshot) -> actions` (check: proptests: active never touched, budget met when possible, pinned only discarded under critical pressure) — worker: focused
 - [x] 10. System memory source trait + sysinfo implementation + fixed test source (check: unit tests) — worker: focused
-- [ ] 11. app-core: periodic tick, memory report, apply actions, mode in settings; CLI `resource-mode`, `memory`, `stress` (check: 20 tabs, 1 GB budget, total under budget) — worker: heavy
+- [x] 11. app-core: periodic tick, memory report, apply actions, mode in settings; CLI `resource-mode`, `memory`, `stress` (check: 20 tabs, 1 GB budget, total under budget) — worker: heavy
 
 ## Log
 - 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
@@ -50,3 +50,5 @@ Stack: sysinfo 0.40.1 (MIT, checked 2026-11-01 at crates.io).
 - 2026-11-01: User: "devam" to keeping the reviewed extras: Task 5 handle/CLI extras, core-storage update_title, search-engine custom CLI command, exit code 2, delete_setting, resolve_input_for + config template override. Next: M2 plan.
 - 2026-11-01: User approved M2a plan ("evet"). Next: tasks 9-10.
 - 2026-11-01: Tasks 9-10 done: core-resource pure policy (modes, pressure, idle freeze/discard, LRU budget discards, critical sweep) with 512-case proptests and the 20x150 MiB / 1 GiB scenario; SysinfoSource (sysinfo 0.40.1, feature "system") + FixedSource. 121 tests pass. Next: task 11.
+- 2026-11-01 (correction): the tasks 9-10 entry said 121 tests; the real total then was 118.
+- 2026-11-01: Task 11 done: actor runs resource ticks (timer or on demand), applies plan() actions, mode persisted under resource.mode; CLI resource-mode, memory, stress. 124 tests pass. Done-when verified: stress 20 1024 -> 3230 MiB before, 530 MiB after, active 1, frozen 5, discarded 15, ok. Known: stress restores the previous mode by saving it, so a profile that never set a mode now stores "balanced". M2a complete. Next: M2b privacy engine (awaiting user).
