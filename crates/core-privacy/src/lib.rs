@@ -114,7 +114,7 @@ struct Modes {
 
 /// Request blocker with per-site modes and local counters.
 pub struct PrivacyEngine {
-    engine: Engine,
+    engine: RwLock<Engine>,
     modes: RwLock<Modes>,
     total: AtomicU64,
     per_view: Mutex<HashMap<ViewId, u64>>,
@@ -140,7 +140,7 @@ fn adblock_type(t: ResourceType) -> &'static str {
 impl PrivacyEngine {
     fn with_engine(engine: Engine) -> Self {
         Self {
-            engine,
+            engine: RwLock::new(engine),
             modes: RwLock::new(Modes::default()),
             total: AtomicU64::new(0),
             per_view: Mutex::new(HashMap::new()),
@@ -166,7 +166,18 @@ impl PrivacyEngine {
     /// Serialize the compiled filter engine (modes and counters are not included).
     #[must_use]
     pub fn serialize(&self) -> Vec<u8> {
-        self.engine.serialize()
+        self.engine_read().serialize()
+    }
+
+    /// Swap in the compiled filters of `other`, keeping this engine's site
+    /// modes and counters (those of `other` are dropped).
+    pub fn replace_filters(&self, other: PrivacyEngine) {
+        let new = other.engine.into_inner().unwrap_or_else(|e| e.into_inner());
+        *self.engine.write().unwrap_or_else(|e| e.into_inner()) = new;
+    }
+
+    fn engine_read(&self) -> std::sync::RwLockReadGuard<'_, Engine> {
+        self.engine.read().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Load an engine produced by [`PrivacyEngine::serialize`].
@@ -235,7 +246,11 @@ impl PrivacyEngine {
         ) else {
             return Verdict::ALLOW;
         };
-        if self.engine.check_network_request(&req).should_block() {
+        if self
+            .engine_read()
+            .check_network_request(&req)
+            .should_block()
+        {
             return Verdict::block(BlockReason::FilterList);
         }
         // Third-party means a different registrable domain (public suffix list).
@@ -665,6 +680,23 @@ mod tests {
             clean("file:///tmp/a?utm_source=x"),
             "file:///tmp/a?utm_source=x"
         );
+    }
+
+    #[test]
+    fn replace_filters_keeps_modes_and_counters() {
+        let e = PrivacyEngine::empty();
+        e.set_site_mode("quiet.test", PrivacyMode::Off);
+        let r = req(1, "https://ads.example/x.js", ResourceType::Script, PAGE);
+        assert_eq!(e.decide(&r), RequestDecision::Allow);
+        e.replace_filters(PrivacyEngine::from_lists(&["||ads.example^"]));
+        assert_eq!(e.decide(&r), RequestDecision::Block);
+        assert_eq!(e.blocked_total(), 1);
+        assert_eq!(e.blocked_for(ViewId(1)), 1);
+        assert_eq!(e.site_mode("quiet.test"), PrivacyMode::Off);
+        // Replacing again keeps the counters of `self`, not those of `other`.
+        e.replace_filters(PrivacyEngine::empty());
+        assert_eq!(e.decide(&r), RequestDecision::Allow);
+        assert_eq!(e.blocked_total(), 1);
     }
 
     #[test]

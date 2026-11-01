@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M2b Coding 14 (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
+Stage: M2b done (M1 and search-engine feature done; reviewed extras kept on the assistant's reading of "devam", see log)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -45,7 +45,7 @@ Done when: a mock page loading ad/tracker URLs gets them blocked and the counter
 Stack: adblock 0.13.5 (MPL-2.0), reqwest 0.13.5 (checked 2026-11-01 at crates.io). Filter lists (EasyList, EasyPrivacy) are downloaded at runtime, not bundled.
 - [x] 12. `core-privacy`: adblock engine, per-site Strict/Balanced/Off, tracking-parameter cleanup, local counters (check: rule-based tests) — worker: focused
 - [x] 13. Filter lists: download, cache on disk, daily update with ETag, offline fallback (check: local test server) — worker: focused
-- [ ] 14. app-core wiring: RequestPolicy on the engine, site modes in storage, counters per tab; CLI `privacy-mode`, `blocked`, `filters update` (check: end-to-end mock page) — worker: heavy
+- [x] 14. app-core wiring: RequestPolicy on the engine, site modes in storage, counters per tab; CLI `privacy-mode`, `blocked`, `filters update` (check: end-to-end mock page) — worker: heavy
 
 ## Log
 - 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
@@ -67,3 +67,4 @@ Stack: adblock 0.13.5 (MPL-2.0), reqwest 0.13.5 (checked 2026-11-01 at crates.io
 - 2026-11-01: User approved keeping the compiled-engine disk cache (serialize/deserialize, engine.bin): "bu arada evet soruna cevap vereyim evet".
 - 2026-11-01: User resource rule: disk may be used generously (even ~2 GB on SSD is fine), but RAM, GPU and CPU use must stay low ("ornegin ssd de 2 gb bile tuketebilir ama diger ram , gpu , cpu gibi gibi kaynaklari az tuketmesi gerekiyor"). Prefer disk caches over recomputing or holding data in memory.
 - 2026-11-01: Task 13 done: core-filters (reqwest 0.13.5 with only the rustls feature; no cookies, no referer, no proxy detection, UA "Oxira-FilterUpdater"); <id>.txt + <id>.meta + engine.bin, atomic writes, 24 h skip, ETag/If-Modified-Since, 20 MiB cap while streaming, old copy kept on any failure, load_engine works offline. 153 tests pass. Next: task 14 (app-core wiring + CLI).
+- 2026-11-01: Task 14 done: app-core sets PrivacyEngine as the engine's RequestPolicy (loaded from <profile>/filters off the actor thread), site modes in settings privacy.default / privacy.sites, per-tab counters reset on navigation and close, clean_url on open/navigate unless the site is Off, filter updates on a spawned task with live replace_filters; CLI privacy-mode, blocked, filters update (only command that uses the network; CLI never auto-updates). Done-when verified by app-core test: ads.example + tracker.example blocked on news.test, counter 2; news.test Off -> 0 blocked. Manual CLI run: utm_source removed, modes persist, bad mode exits 2. 162 tests pass. M2b complete. Next: M2c downloads (needs plan approval).

@@ -1,8 +1,10 @@
 //! The actor task: sole owner of the tab manager, storage and engine.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use core_filters::{FilterCache, UpdateReport};
+use core_privacy::{PrivacyEngine, PrivacyMode, clean_url};
 use core_resource::{Action, ResourceMode, Snapshot, SystemMemorySource, TabState, plan};
 use core_storage::{BookmarkId, HistoryEntry, Storage};
 use core_tabs::{Lifecycle, TabError, TabId, TabManager};
@@ -13,6 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Interval, MissedTickBehavior};
 
 use crate::input::resolve_input_for;
+use crate::privacy::{self, DEFAULT_KEY, SITES_KEY};
 use crate::search::{DEFAULT_TEMPLATE, SearchChoice, builtin_engines};
 use crate::{AppError, BrowserConfig, TabInfo};
 
@@ -97,9 +100,57 @@ pub(crate) enum Request {
     ResourceTick {
         reply: Reply<Vec<Action>>,
     },
+    PrivacyMode {
+        host: Option<String>,
+        reply: Reply<PrivacyMode>,
+    },
+    SetPrivacyMode {
+        host: Option<String>,
+        mode: PrivacyMode,
+        reply: Reply<()>,
+    },
+    ClearPrivacyMode {
+        host: String,
+        reply: Reply<()>,
+    },
+    PrivacyOverrides {
+        reply: Reply<Vec<(String, PrivacyMode)>>,
+    },
+    BlockedCounts {
+        reply: Reply<(u64, Vec<(TabId, u64)>)>,
+    },
+    UpdateFilters {
+        force: bool,
+        reply: Reply<UpdateReport>,
+    },
     Shutdown {
         reply: Reply<()>,
     },
+}
+
+/// Read the stored privacy default and site overrides. Missing or invalid values fall
+/// back (balanced / no overrides); this never fails startup.
+fn initial_privacy(storage: &Storage) -> (PrivacyMode, BTreeMap<String, PrivacyMode>) {
+    let default = match storage.get_setting(DEFAULT_KEY) {
+        Ok(None) => PrivacyMode::Balanced,
+        Ok(Some(value)) => value.parse().unwrap_or_else(|err| {
+            eprintln!("oxira: invalid stored privacy default `{value}` ({err}); using balanced");
+            PrivacyMode::Balanced
+        }),
+        Err(err) => {
+            eprintln!("oxira: reading privacy default failed: {err}");
+            PrivacyMode::Balanced
+        }
+    };
+    let sites = match storage.get_setting(SITES_KEY) {
+        Ok(None) => BTreeMap::new(),
+        Ok(Some(value)) => privacy::parse_sites(&value),
+        Err(err) => {
+            eprintln!("oxira: reading privacy sites failed: {err}");
+            BTreeMap::new()
+        }
+    };
+    (default, sites)
 }
 
 /// Read the stored resource mode; missing or invalid means Balanced.
@@ -171,6 +222,11 @@ pub(crate) struct Actor {
     report: Option<MemoryReport>,
     /// Actions applied since the last time this was taken (see `run_resource_tick`).
     applied: Vec<Action>,
+    privacy: Arc<PrivacyEngine>,
+    privacy_default: PrivacyMode,
+    privacy_sites: BTreeMap<String, PrivacyMode>,
+    /// Serializes filter updates so two runs never write the cache at once.
+    update_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Actor {
@@ -178,9 +234,16 @@ impl Actor {
         config: BrowserConfig,
         storage: Storage,
         engine: Arc<dyn BrowserEngine>,
+        privacy: Arc<PrivacyEngine>,
         events: mpsc::UnboundedReceiver<EngineEvent>,
         requests: mpsc::Receiver<Request>,
     ) -> Self {
+        let (privacy_default, privacy_sites) = initial_privacy(&storage);
+        privacy.set_default_mode(privacy_default);
+        for (host, mode) in &privacy_sites {
+            privacy.set_site_mode(host, *mode);
+        }
+        engine.set_request_policy(Some(privacy.clone()));
         let search = initial_search(&config, &storage);
         let mode = initial_mode(&storage);
         let source = (config.memory_source)();
@@ -192,6 +255,10 @@ impl Actor {
             started_ms,
             report: None,
             applied: Vec::new(),
+            privacy,
+            privacy_default,
+            privacy_sites,
+            update_lock: Arc::default(),
             config,
             search,
             tabs: TabManager::new(),
@@ -222,7 +289,44 @@ impl Actor {
         Ok(restored)
     }
 
+    /// Start one update on its own task. With `reply` the caller gets the report;
+    /// without it (auto-update) the outcome goes to stderr.
+    fn spawn_update(&self, force: bool, reply: Option<Reply<UpdateReport>>) {
+        let cache = FilterCache::new(self.config.profile_dir.join("filters"));
+        let lists = self.config.filter_lists.clone();
+        let privacy = Arc::clone(&self.privacy);
+        let lock = Arc::clone(&self.update_lock);
+        let now_ms = (self.config.clock)();
+        tokio::spawn(async move {
+            let _guard = lock.lock().await;
+            let result = privacy::run_update(cache, lists, privacy, now_ms, force).await;
+            match reply {
+                Some(reply) => {
+                    let _ = reply.send(result);
+                }
+                None => {
+                    if let Err(err) = result {
+                        eprintln!("oxira: filter update failed: {err}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// Clean tracking parameters from a URL the user opens, unless its site is Off.
+    fn clean(&self, url: Url) -> Url {
+        let site = url.host_str().unwrap_or("");
+        if self.privacy.site_mode(site) == PrivacyMode::Off {
+            url
+        } else {
+            clean_url(&url)
+        }
+    }
+
     pub(crate) async fn run(mut self) {
+        if self.config.filter_auto_update {
+            self.spawn_update(false, None);
+        }
         let mut events_open = true;
         let mut timer: Option<Interval> = self.config.resource_tick.map(|period| {
             let period = period.max(std::time::Duration::from_millis(1));
@@ -377,7 +481,7 @@ impl Actor {
                 activate,
                 reply,
             } => {
-                let url = resolve_input_for(&input, &self.search);
+                let url = self.clean(resolve_input_for(&input, &self.search));
                 let previous = if activate { self.active_id() } else { None };
                 let (id, cmds) = self.tabs.open(url, activate);
                 self.touch(id);
@@ -391,6 +495,7 @@ impl Actor {
             Request::Close { id, reply } => {
                 let result = self.tab_op(true, |t| t.close(id));
                 self.last_use.remove(&id);
+                self.privacy.reset_view(id.view());
                 let _ = reply.send(result);
             }
             Request::Activate { id, reply } => {
@@ -405,7 +510,9 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Request::Navigate { id, input, reply } => {
-                let url = resolve_input_for(&input, &self.search);
+                let url = self.clean(resolve_input_for(&input, &self.search));
+                // Reset first: the engine may decide on subresources inside `execute`.
+                self.privacy.reset_view(id.view());
                 let result = self.tab_op(true, |t| t.navigate(id, url));
                 if self.tabs.tabs().iter().any(|t| t.id == id) {
                     self.touch(id);
@@ -413,12 +520,15 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Request::GoBack { id, reply } => {
+                self.privacy.reset_view(id.view());
                 let _ = reply.send(self.tab_op(false, |t| t.go_back(id)));
             }
             Request::GoForward { id, reply } => {
+                self.privacy.reset_view(id.view());
                 let _ = reply.send(self.tab_op(false, |t| t.go_forward(id)));
             }
             Request::Reload { id, reply } => {
+                self.privacy.reset_view(id.view());
                 let _ = reply.send(self.tab_op(false, |t| t.reload(id)));
             }
             Request::Freeze { id, reply } => {
@@ -481,6 +591,35 @@ impl Actor {
                 });
                 let _ = reply.send(result);
             }
+            Request::PrivacyMode { host, reply } => {
+                let result = match host {
+                    None => Ok(self.privacy_default),
+                    Some(host) => {
+                        privacy::normalize_host(&host).map(|h| self.privacy.site_mode(&h))
+                    }
+                };
+                let _ = reply.send(result);
+            }
+            Request::SetPrivacyMode { host, mode, reply } => {
+                let _ = reply.send(self.set_privacy(host.as_deref(), mode));
+            }
+            Request::ClearPrivacyMode { host, reply } => {
+                let _ = reply.send(self.clear_privacy(&host));
+            }
+            Request::PrivacyOverrides { reply } => {
+                let all = self.privacy_sites.iter().map(|(h, m)| (h.clone(), *m));
+                let _ = reply.send(Ok(all.collect()));
+            }
+            Request::BlockedCounts { reply } => {
+                let per_tab = self
+                    .tabs
+                    .tabs()
+                    .iter()
+                    .map(|t| (t.id, self.privacy.blocked_for(t.id.view())))
+                    .collect();
+                let _ = reply.send(Ok((self.privacy.blocked_total(), per_tab)));
+            }
+            Request::UpdateFilters { force, reply } => self.spawn_update(force, Some(reply)),
             Request::Shutdown { reply } => {
                 self.drain_events();
                 let _ = reply.send(self.save());
@@ -488,6 +627,44 @@ impl Actor {
             }
         }
         false
+    }
+
+    /// Store first, then change the live engine; on a storage error nothing changes.
+    fn set_privacy(&mut self, host: Option<&str>, mode: PrivacyMode) -> Result<(), AppError> {
+        match host {
+            None => {
+                self.storage.set_setting(DEFAULT_KEY, mode.as_str())?;
+                self.privacy_default = mode;
+                self.privacy.set_default_mode(mode);
+            }
+            Some(host) => {
+                let host = privacy::normalize_host(host)?;
+                let mut sites = self.privacy_sites.clone();
+                sites.insert(host.clone(), mode);
+                self.storage
+                    .set_setting(SITES_KEY, &privacy::format_sites(&sites))?;
+                self.privacy_sites = sites;
+                self.privacy.set_site_mode(&host, mode);
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_privacy(&mut self, host: &str) -> Result<(), AppError> {
+        let host = privacy::normalize_host(host)?;
+        let mut sites = self.privacy_sites.clone();
+        if sites.remove(&host).is_none() {
+            return Ok(());
+        }
+        if sites.is_empty() {
+            self.storage.delete_setting(SITES_KEY)?;
+        } else {
+            self.storage
+                .set_setting(SITES_KEY, &privacy::format_sites(&sites))?;
+        }
+        self.privacy_sites = sites;
+        self.privacy.clear_site_mode(&host);
+        Ok(())
     }
 
     fn tab_infos(&self) -> Vec<TabInfo> {
@@ -501,6 +678,7 @@ impl Actor {
                 lifecycle: t.lifecycle,
                 pinned: t.pinned,
                 loading: t.loading,
+                blocked: self.privacy.blocked_for(t.id.view()),
             })
             .collect()
     }

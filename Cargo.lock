@@ -48,6 +48,8 @@ dependencies = [
 name = "app-core"
 version = "0.1.0"
 dependencies = [
+ "core-filters",
+ "core-privacy",
  "core-resource",
  "core-storage",
  "core-tabs",

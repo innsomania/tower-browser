@@ -22,6 +22,7 @@
 
 mod actor;
 mod input;
+mod privacy;
 mod search;
 
 use std::path::PathBuf;
@@ -30,6 +31,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{mpsc, oneshot};
 
+pub use core_filters::{FilterList, ListOutcome, UpdateReport, default_lists};
+pub use core_privacy::PrivacyMode;
 pub use core_resource::{
     Action, FixedSource, ModeParams, ParseModeError, ResourceMode, SysinfoSource, SystemMemory,
     SystemMemorySource,
@@ -60,6 +63,12 @@ pub enum AppError {
     /// A custom search engine (or unknown built-in id) is not usable.
     #[error("invalid search engine: {0}")]
     InvalidSearchTemplate(String),
+    /// A privacy setting (for example a host name) is not usable.
+    #[error("invalid privacy setting: {0}")]
+    InvalidPrivacy(String),
+    /// Updating the filter lists could not even start.
+    #[error("filters: {0}")]
+    Filters(String),
     /// The browser was shut down.
     #[error("browser is closed")]
     Closed,
@@ -87,6 +96,13 @@ pub struct BrowserConfig {
     /// Creates the source of system memory figures, called once at start.
     /// Set it with [`BrowserConfig::with_memory_source`].
     pub memory_source: Arc<dyn Fn() -> Box<dyn SystemMemorySource> + Send + Sync>,
+    /// Filter lists kept up to date in `<profile>/filters` (default: `EasyList` and
+    /// `EasyPrivacy`).
+    pub filter_lists: Vec<FilterList>,
+    /// Start one background `update_filters(false)` after startup (default `true`; the
+    /// 24 h skip in the filter cache keeps it cheap). Startup itself never waits for the
+    /// network.
+    pub filter_auto_update: bool,
 }
 
 impl BrowserConfig {
@@ -101,6 +117,8 @@ impl BrowserConfig {
             clock: Arc::new(system_millis),
             resource_tick: Some(Duration::from_secs(5)),
             memory_source: Arc::new(|| Box::new(SysinfoSource::new())),
+            filter_lists: default_lists(),
+            filter_auto_update: true,
         }
     }
 
@@ -146,6 +164,8 @@ pub struct TabInfo {
     pub pinned: bool,
     /// Whether a load is in progress.
     pub loading: bool,
+    /// Requests blocked since the tab's last top-level navigation (in memory only).
+    pub blocked: u64,
 }
 
 /// [`EventSink`] that forwards engine events into the actor's channel.
@@ -181,7 +201,14 @@ impl Browser {
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let engine = engine_factory(Arc::new(ChannelSink { tx: ev_tx }));
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
-        let mut actor = actor::Actor::new(config, storage, engine, ev_rx, cmd_rx);
+        // Offline: only the compiled engine already on disk is read.
+        let cache = core_filters::FilterCache::new(config.profile_dir.join("filters"));
+        let loaded = tokio::task::spawn_blocking(move || cache.load_engine())
+            .await
+            .ok()
+            .flatten();
+        let privacy = Arc::new(loaded.unwrap_or_else(core_privacy::PrivacyEngine::empty));
+        let mut actor = actor::Actor::new(config, storage, engine, privacy, ev_rx, cmd_rx);
         let restored_tabs = actor.init()?;
         tokio::spawn(actor.run());
         Ok((
@@ -387,6 +414,72 @@ impl BrowserHandle {
     /// [`AppError::Engine`] if the report request fails, or [`AppError::Closed`].
     pub async fn run_resource_tick(&self) -> Result<Vec<Action>, AppError> {
         self.call(|reply| Request::ResourceTick { reply }).await
+    }
+
+    /// The privacy mode of `host` (the default mode for `None`). For a host this is the
+    /// effective mode: the override with the longest matching suffix, else the default.
+    ///
+    /// # Errors
+    /// [`AppError::Closed`] after shutdown.
+    pub async fn privacy_mode(&self, host: Option<&str>) -> Result<PrivacyMode, AppError> {
+        let host = host.map(str::to_owned);
+        self.call(|reply| Request::PrivacyMode { host, reply })
+            .await
+    }
+
+    /// Set the default mode (`None`) or the override of `host`. It is stored first
+    /// (`privacy.default` / `privacy.sites`), then applied to the live engine.
+    ///
+    /// # Errors
+    /// [`AppError::InvalidPrivacy`] for an unusable host, [`AppError::Storage`] if saving
+    /// fails (nothing changes then), or [`AppError::Closed`].
+    pub async fn set_privacy_mode(
+        &self,
+        host: Option<&str>,
+        mode: PrivacyMode,
+    ) -> Result<(), AppError> {
+        let host = host.map(str::to_owned);
+        self.call(|reply| Request::SetPrivacyMode { host, mode, reply })
+            .await
+    }
+
+    /// Remove the override of exactly `host` (no error if there is none).
+    ///
+    /// # Errors
+    /// [`AppError::InvalidPrivacy`], [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn clear_privacy_mode(&self, host: &str) -> Result<(), AppError> {
+        let host = host.to_owned();
+        self.call(|reply| Request::ClearPrivacyMode { host, reply })
+            .await
+    }
+
+    /// Every per-site override, sorted by host.
+    ///
+    /// # Errors
+    /// [`AppError::Closed`] after shutdown.
+    pub async fn privacy_overrides(&self) -> Result<Vec<(String, PrivacyMode)>, AppError> {
+        self.call(|reply| Request::PrivacyOverrides { reply }).await
+    }
+
+    /// Blocked requests: the total since start and the count of each tab in strip order.
+    /// In memory only; never stored or sent anywhere.
+    ///
+    /// # Errors
+    /// [`AppError::Closed`] after shutdown.
+    pub async fn blocked_counts(&self) -> Result<(u64, Vec<(TabId, u64)>), AppError> {
+        self.call(|reply| Request::BlockedCounts { reply }).await
+    }
+
+    /// Update the configured filter lists ([`BrowserConfig::filter_lists`]) and, when the
+    /// compiled engine was rebuilt, swap it into the live engine (site modes and counters
+    /// are kept). The download runs in its own task; the actor keeps serving requests.
+    /// `force` ignores the 24 h skip.
+    ///
+    /// # Errors
+    /// [`AppError::Filters`] if the HTTP client cannot be built, or [`AppError::Closed`].
+    pub async fn update_filters(&self, force: bool) -> Result<UpdateReport, AppError> {
+        self.call(|reply| Request::UpdateFilters { force, reply })
+            .await
     }
 
     /// Save the session and stop the actor; later calls return [`AppError::Closed`].

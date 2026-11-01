@@ -14,7 +14,7 @@ const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 
 fn config(dir: &TempDir, available: u64) -> BrowserConfig {
-    let mut config = BrowserConfig::new(dir.path().to_path_buf()).with_memory_source(move || {
+    let mut config = common::offline(dir.path().to_path_buf()).with_memory_source(move || {
         FixedSource::new(SystemMemory {
             total: 16 * GIB,
             available,

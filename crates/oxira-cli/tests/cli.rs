@@ -154,3 +154,75 @@ fn resource_mode_is_set_and_bogus_exits_2() {
     assert!(memory.status.success());
     assert!(String::from_utf8(memory.stdout).unwrap().contains("total "));
 }
+
+#[test]
+fn privacy_mode_round_trip() {
+    let profile = TempDir::new();
+    let out = run(&profile, &["privacy-mode"]);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "default balanced\n");
+
+    assert!(
+        run(&profile, &["privacy-mode", "default", "strict"])
+            .status
+            .success()
+    );
+    assert!(
+        run(&profile, &["privacy-mode", "News.Test", "off"])
+            .status
+            .success()
+    );
+    assert!(
+        run(&profile, &["privacy-mode", "a.test", "strict"])
+            .status
+            .success()
+    );
+    let out = run(&profile, &["privacy-mode"]);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "default strict\na.test strict\nnews.test off\n"
+    );
+
+    assert!(
+        run(&profile, &["privacy-mode", "a.test", "clear"])
+            .status
+            .success()
+    );
+    let out = run(&profile, &["privacy-mode"]);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "default strict\nnews.test off\n"
+    );
+}
+
+#[test]
+fn blocked_prints_total_and_per_tab() {
+    let profile = TempDir::new();
+    assert!(run(&profile, &["demo"]).status.success());
+    let out = run(&profile, &["blocked"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    assert_eq!(lines[0], "total 0");
+    assert!(lines[1].starts_with("0 0 https://example.com/"), "{text}");
+}
+
+#[test]
+fn privacy_usage_errors_exit_2() {
+    let profile = TempDir::new();
+    for args in [
+        &["privacy-mode", "default"][..],
+        &["privacy-mode", "default", "clear"],
+        &["privacy-mode", "a.test", "bogus"],
+        &["privacy-mode", "a.test", "off", "extra"],
+        &["privacy-mode", "bad;host", "off"],
+        &["blocked", "extra"],
+        &["filters"],
+        &["filters", "update", "--bogus"],
+    ] {
+        let out = run(&profile, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(!out.stderr.is_empty(), "{args:?}");
+    }
+}

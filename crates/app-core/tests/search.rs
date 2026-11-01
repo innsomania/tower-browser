@@ -6,7 +6,7 @@ use app_core::{AppError, Browser, BrowserConfig, SearchChoice};
 use common::{TempDir, factory};
 
 async fn start(dir: &TempDir, config: impl FnOnce(&mut BrowserConfig)) -> app_core::BrowserHandle {
-    let mut cfg = BrowserConfig::new(dir.path().to_path_buf());
+    let mut cfg = common::offline(dir.path().to_path_buf());
     config(&mut cfg);
     Browser::start(cfg, factory(Arc::default(), Arc::default()))
         .await

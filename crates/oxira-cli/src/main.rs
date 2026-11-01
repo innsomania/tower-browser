@@ -1,13 +1,14 @@
 //! Headless demo driving app-core with the mock engine.
 //!
-//! Usage: `oxira-cli [--profile <dir>] <demo|tabs|open <input>|history <query>|search-engines|search-engine ...>`.
+//! Usage: `oxira-cli [--profile <dir>] <demo|tabs|open <input>|history <query>|search-engines|search-engine ...|privacy-mode ...|blocked|filters update>`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use app_core::{
-    AppError, Browser, BrowserConfig, BrowserHandle, Lifecycle, ResourceMode, SearchChoice, TabInfo,
+    AppError, Browser, BrowserConfig, BrowserHandle, Lifecycle, ListOutcome, PrivacyMode,
+    ResourceMode, SearchChoice, TabInfo,
 };
 use engine_mock::MockEngine;
 
@@ -18,7 +19,12 @@ open <input>      open a URL, domain or search words\n  \
 history <query>   search the history\n  \
 resource-mode [m] print or set the resource mode (performance|balanced|aggressive|custom:...)\n  \
 memory            print engine memory per process\n  \
-stress <n> <mb>   open n tabs and reclaim memory down to a budget of mb MiB";
+stress <n> <mb>   open n tabs and reclaim memory down to a budget of mb MiB\n  \
+privacy-mode      print the default privacy mode and every site override\n  \
+privacy-mode default <strict|balanced|off>   set the default mode\n  \
+privacy-mode <host> <strict|balanced|off|clear>   set or remove a site override\n  \
+blocked           print blocked requests: the total and per tab\n  \
+filters update [--force]   download the filter lists now (the only command that uses the network)";
 
 const MIB: u64 = 1024 * 1024;
 
@@ -34,6 +40,11 @@ enum Command {
     SetResourceMode(ResourceMode),
     Memory,
     Stress { tabs: usize, budget_mb: u64 },
+    ShowPrivacy,
+    SetPrivacy(Option<String>, PrivacyMode),
+    ClearPrivacy(String),
+    Blocked,
+    UpdateFilters { force: bool },
 }
 
 /// Parse the arguments after the program name: `(profile, command)`.
@@ -75,9 +86,32 @@ fn parse(args: &[String]) -> Option<(PathBuf, Command)> {
             tabs: n.parse().ok().filter(|n| *n > 0)?,
             budget_mb: budget.parse().ok()?,
         },
+        ("privacy-mode", []) => Command::ShowPrivacy,
+        ("privacy-mode", [target, mode]) if target == "default" => {
+            Command::SetPrivacy(None, parse_privacy_mode(mode)?)
+        }
+        ("privacy-mode", [host, clear]) if clear == "clear" => Command::ClearPrivacy(host.clone()),
+        ("privacy-mode", [host, mode]) => {
+            Command::SetPrivacy(Some(host.clone()), parse_privacy_mode(mode)?)
+        }
+        ("blocked", []) => Command::Blocked,
+        ("filters", [update]) if update == "update" => Command::UpdateFilters { force: false },
+        ("filters", [update, force]) if update == "update" && force == "--force" => {
+            Command::UpdateFilters { force: true }
+        }
         _ => return None,
     };
     Some((profile.unwrap_or_else(default_profile), command))
+}
+
+fn parse_privacy_mode(text: &str) -> Option<PrivacyMode> {
+    match text.parse() {
+        Ok(mode) => Some(mode),
+        Err(err) => {
+            eprintln!("oxira: {err}");
+            None
+        }
+    }
 }
 
 fn default_profile() -> PathBuf {
@@ -159,6 +193,54 @@ async fn run(handle: &BrowserHandle, command: Command) -> Result<(), AppError> {
             }
         }
         Command::Stress { tabs, budget_mb } => stress(handle, tabs, budget_mb).await?,
+        Command::ShowPrivacy => {
+            println!("default {}", handle.privacy_mode(None).await?);
+            for (host, mode) in handle.privacy_overrides().await? {
+                println!("{host} {mode}");
+            }
+        }
+        Command::SetPrivacy(host, mode) => {
+            handle.set_privacy_mode(host.as_deref(), mode).await?;
+            println!(
+                "privacy mode {}: {mode}",
+                host.as_deref().unwrap_or("default")
+            );
+        }
+        Command::ClearPrivacy(host) => {
+            handle.clear_privacy_mode(&host).await?;
+            println!("privacy mode {host}: cleared");
+        }
+        Command::Blocked => {
+            let (total, per_tab) = handle.blocked_counts().await?;
+            println!("total {total}");
+            let tabs = handle.tabs().await?;
+            for (index, tab) in tabs.iter().enumerate() {
+                let count = per_tab
+                    .iter()
+                    .find(|(id, _)| *id == tab.id)
+                    .map_or(0, |(_, n)| *n);
+                println!("{index} {count} {}", tab.url);
+            }
+        }
+        Command::UpdateFilters { force } => {
+            let report = handle.update_filters(force).await?;
+            for (id, outcome) in &report.lists {
+                match outcome {
+                    ListOutcome::Updated => println!("{id}: updated"),
+                    ListOutcome::NotModified => println!("{id}: not modified"),
+                    ListOutcome::Skipped => println!("{id}: skipped (fetched less than 24 h ago)"),
+                    ListOutcome::Failed(why) => println!("{id}: failed: {why}"),
+                    other => println!("{id}: {other:?}"),
+                }
+            }
+            println!(
+                "engine rebuilt: {}",
+                if report.engine_rebuilt { "yes" } else { "no" }
+            );
+            if let Some(why) = &report.engine_error {
+                println!("engine error: {why}");
+            }
+        }
         Command::History(query) => {
             for entry in handle.search_history(&query, 20).await? {
                 println!(
@@ -239,6 +321,8 @@ async fn main() -> ExitCode {
     };
     let mut config = BrowserConfig::new(profile);
     config.resource_tick = None;
+    // A one-shot command touches the network only for `filters update`.
+    config.filter_auto_update = false;
     let started = Browser::start(config, |sink| Arc::new(MockEngine::new(sink))).await;
     let (handle, report) = match started {
         Ok(started) => started,
@@ -259,7 +343,10 @@ async fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("oxira: {err}");
-            if matches!(err, AppError::InvalidSearchTemplate(_)) {
+            if matches!(
+                err,
+                AppError::InvalidSearchTemplate(_) | AppError::InvalidPrivacy(_)
+            ) {
                 ExitCode::from(2)
             } else {
                 ExitCode::FAILURE

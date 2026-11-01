@@ -4,7 +4,7 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use app_core::{Browser, BrowserConfig, Lifecycle};
+use app_core::{Browser, Lifecycle};
 use common::{TempDir, factory};
 use engine_api::EngineCommand;
 
@@ -20,7 +20,7 @@ async fn session_restores_lazily_and_history_is_searchable() {
 
     let log = Arc::new(Mutex::new(Vec::new()));
     let (handle, report) = Browser::start(
-        BrowserConfig::new(dir.path().to_path_buf()),
+        common::offline(dir.path().to_path_buf()),
         factory(log, Arc::default()),
     )
     .await
@@ -41,7 +41,7 @@ async fn session_restores_lazily_and_history_is_searchable() {
 
     let log = Arc::new(Mutex::new(Vec::new()));
     let (handle, report) = Browser::start(
-        BrowserConfig::new(dir.path().to_path_buf()),
+        common::offline(dir.path().to_path_buf()),
         factory(Arc::clone(&log), Arc::default()),
     )
     .await

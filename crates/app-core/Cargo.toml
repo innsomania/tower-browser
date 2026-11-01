@@ -10,6 +10,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+core-filters.workspace = true
+core-privacy.workspace = true
 core-resource.workspace = true
 core-storage.workspace = true
 core-tabs.workspace = true
@@ -20,3 +22,4 @@ url.workspace = true
 
 [dev-dependencies]
 engine-mock.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time"] }

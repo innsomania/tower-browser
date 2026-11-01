@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use app_core::{BrowserEngine, EventSink};
+use app_core::{BrowserConfig, BrowserEngine, EventSink};
 use engine_api::{EngineCapabilities, EngineCommand, EngineError, RequestPolicy};
 use engine_mock::MockEngine;
 
@@ -74,4 +74,11 @@ pub fn factory(
             log,
         })
     }
+}
+
+/// Config for a profile directory with the filter auto-update off (no network).
+pub fn offline(profile: PathBuf) -> BrowserConfig {
+    let mut config = BrowserConfig::new(profile);
+    config.filter_auto_update = false;
+    config
 }

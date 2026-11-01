@@ -4,7 +4,7 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use app_core::{Browser, BrowserConfig, Lifecycle, Url};
+use app_core::{Browser, Lifecycle, Url};
 use common::{TempDir, factory};
 use engine_api::{EngineCommand, EngineEvent};
 
@@ -13,7 +13,7 @@ async fn activating_a_discarded_tab_sends_reload() {
     let dir = TempDir::new();
     let log = Arc::new(Mutex::new(Vec::new()));
     let (handle, _) = Browser::start(
-        BrowserConfig::new(dir.path().to_path_buf()),
+        common::offline(dir.path().to_path_buf()),
         factory(Arc::clone(&log), Arc::default()),
     )
     .await
@@ -49,7 +49,7 @@ async fn new_view_request_opens_background_tab() {
     let dir = TempDir::new();
     let slot = Arc::new(Mutex::new(None));
     let (handle, _) = Browser::start(
-        BrowserConfig::new(dir.path().to_path_buf()),
+        common::offline(dir.path().to_path_buf()),
         factory(Arc::default(), Arc::clone(&slot)),
     )
     .await
