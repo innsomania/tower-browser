@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: Coding 1/5
+Stage: Coding 2/5
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -21,11 +21,11 @@ Stage: Coding 1/5
 
 ## Tasks
 - [x] 0. Install Rust 1.99.1 via rustup (check: `rustc --version`)
-- [ ] 1. Workspace skeleton, rust-toolchain.toml, .gitignore, GitHub Actions on macOS (check: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`) — worker: light
+- [x] 1. Workspace skeleton, rust-toolchain.toml, .gitignore, GitHub Actions on macOS (check: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`) — worker: light
 - [ ] 2. `engine-api` (ids, EngineCommand/EngineEvent, BrowserEngine trait, memory report) + `engine-mock` (check: unit tests) — worker: focused
 - [ ] 3. `core-tabs`: tab actor, open/close/activate/navigate, per-tab back/forward, Active→Background→Frozen→Discarded with invalid transitions rejected (check: proptest) — worker: focused
 - [ ] 4. `core-storage`: SQLite schema + migrations, history (FTS5), bookmarks (folders), session snapshot, corrupt-DB recovery (check: temp-dir tests) — worker: focused
 - [ ] 5. `app-core` + `oxira-cli` demo + session restore (check: integration test 3 tabs → exit → restart → 3 tabs restored) — worker: heavy
 
 ## Log
-- 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Next: task 1.
+- 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2.
