@@ -8,3 +8,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+core-tabs.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+url.workspace = true
