@@ -81,6 +81,19 @@ impl Storage {
         Ok(())
     }
 
+    /// Replaces the stored title of an already visited `url` without counting a visit.
+    ///
+    /// Does nothing when the url was never visited or `title` is empty.
+    pub fn update_title(&mut self, url: &Url, title: &str) -> Result<(), StorageError> {
+        if !title.is_empty() {
+            self.conn.execute(
+                "UPDATE urls SET title = ?2 WHERE url = ?1",
+                params![url.as_str(), title],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Prefix-searches url and title; every whitespace-separated token must match.
     ///
     /// User text is quoted per token and never reaches FTS5 as syntax.
@@ -184,6 +197,22 @@ mod tests {
         assert_eq!(all[0].visit_count, 3);
         assert_eq!(all[0].last_visit, 300);
         assert_eq!(s.visit_rows(&url), 3);
+    }
+
+    #[test]
+    fn update_title_does_not_count_a_visit() {
+        let mut s = Storage::open_in_memory().unwrap();
+        let url = u("https://example.com/a");
+        s.record_visit(&url, "Loading", 100).unwrap();
+        s.update_title(&url, "Real title").unwrap();
+        s.update_title(&url, "").unwrap();
+        s.update_title(&u("https://never.example/"), "x").unwrap();
+        let all = s.recent_history(10, None).unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].title, "Real title");
+        assert_eq!(all[0].visit_count, 1);
+        assert_eq!(s.visit_rows(&url), 1);
+        assert_eq!(s.search_history("real", 10).unwrap().len(), 1);
     }
 
     #[test]

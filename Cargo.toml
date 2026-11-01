@@ -21,3 +21,6 @@ engine-api = { path = "crates/engine-api" }
 core-tabs = { path = "crates/core-tabs" }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 proptest = "1.12.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync"] }
+engine-mock = { path = "crates/engine-mock" }
+core-storage = { path = "crates/core-storage" }

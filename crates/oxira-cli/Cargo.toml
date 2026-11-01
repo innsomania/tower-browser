@@ -8,3 +8,10 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+app-core = { path = "../app-core" }
+engine-mock.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]

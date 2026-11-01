@@ -1,0 +1,85 @@
+//! Turning address-bar text into a URL.
+
+use engine_api::Url;
+
+/// The `about:blank` URL.
+pub(crate) fn about_blank() -> Url {
+    Url::parse("about:blank").expect("about:blank is a valid URL")
+}
+
+/// Turn address-bar input into a URL.
+///
+/// A full `http`, `https`, `about` or `file` URL is kept as is; a whitespace-free
+/// input containing a `.` becomes `https://<input>`; anything else is a web
+/// search through `search_template` (`{}` replaced by the form-urlencoded
+/// query). Empty input gives `about:blank`.
+#[must_use]
+pub fn resolve_input(input: &str, search_template: &str) -> Url {
+    let input = input.trim();
+    if input.is_empty() {
+        return about_blank();
+    }
+    if let Ok(url) = Url::parse(input)
+        && matches!(url.scheme(), "http" | "https" | "about" | "file")
+    {
+        return url;
+    }
+    if !input.chars().any(char::is_whitespace)
+        && input.contains('.')
+        && let Ok(url) = Url::parse(&format!("https://{input}"))
+    {
+        return url;
+    }
+    let query: String = url::form_urlencoded::byte_serialize(input.as_bytes()).collect();
+    Url::parse(&search_template.replace("{}", &query)).unwrap_or_else(|_| about_blank())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_input;
+
+    const T: &str = "https://duckduckgo.com/?q={}";
+
+    fn r(s: &str) -> String {
+        resolve_input(s, T).to_string()
+    }
+
+    #[test]
+    fn full_url_kept() {
+        assert_eq!(r("https://example.com/a?b=1"), "https://example.com/a?b=1");
+        assert_eq!(r("  http://example.com  "), "http://example.com/");
+    }
+
+    #[test]
+    fn about_blank_kept() {
+        assert_eq!(r("about:blank"), "about:blank");
+    }
+
+    #[test]
+    fn bare_domain_gets_https() {
+        assert_eq!(r("example.com"), "https://example.com/");
+    }
+
+    #[test]
+    fn domain_with_path() {
+        assert_eq!(r("example.com/path"), "https://example.com/path");
+        assert_eq!(r("example.com:8080"), "https://example.com:8080/");
+    }
+
+    #[test]
+    fn words_become_search() {
+        assert_eq!(r("rust lang"), "https://duckduckgo.com/?q=rust+lang");
+        assert_eq!(r("a&b #c"), "https://duckduckgo.com/?q=a%26b+%23c");
+        assert_eq!(r("localhost"), "https://duckduckgo.com/?q=localhost");
+        assert_eq!(
+            r("see example.com"),
+            "https://duckduckgo.com/?q=see+example.com"
+        );
+    }
+
+    #[test]
+    fn empty_is_blank() {
+        assert_eq!(r(""), "about:blank");
+        assert_eq!(r("   "), "about:blank");
+    }
+}
