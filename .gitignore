@@ -3,3 +3,5 @@
 .idea/
 .codex/
 .claude/settings.local.json
+Icon?
+/crates/engine-cef/target
