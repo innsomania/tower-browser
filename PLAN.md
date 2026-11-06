@@ -121,7 +121,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 
 - 2026-11-06: Claude took over from Nemotron. User approved M4 before tasks 24-25, in four steps: isolate engine-cef, CEF foundation, first real page (34-36), navigation (37). Step 1 done: engine-cef excluded from the workspace because it failed clippy, fmt and its test run; empty cef.tar.bz2 removed. fmt and clippy clean, 261 tests pass. Creative Assets left untracked pending a user decision. Next: CEF foundation.
 
-## M4: Real CEF Integration (approved 2026-11-06)
+## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [ ] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
 - [ ] 35. UI thread message loop: integrate `cef_do_message_loop_work()` at ~60 FPS; external message pump.
 - [ ] 36. Native window handle: pass `NSView*` from ui-shell to engine-cef via `EngineCommand::CreateView`.
