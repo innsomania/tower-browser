@@ -1,45 +1,29 @@
 //! Command handling for CEF engine (stub).
 
 use std::sync::Arc;
-use std::path::PathBuf;
 
-use engine_api::{
-    EngineCommand, EngineError, EngineEvent, ViewId, DownloadId, Url,
-    ResourceRequest, ResourceType, RequestDecision,
-};
+use engine_api::{DownloadId, EngineCommand, EngineError, EngineEvent, Url};
 use tokio::sync::mpsc;
-use tracing::{debug, error, info, warn};
 
 use crate::view_map::ViewMap;
 use cef::{ImplBrowser, ImplDownloadItemCallback, ImplFrame};
 
-use crate::NativeWindowHandle;
-
 /// Handles commands from the core to the engine.
 pub struct CommandHandler {
     view_map: Arc<ViewMap>,
-    request_policy: Arc<std::sync::Mutex<Option<Arc<dyn engine_api::RequestPolicy>>>>,
     event_sink: Arc<dyn engine_api::EventSink>,
     download_sender: mpsc::UnboundedSender<DownloadCommand>,
-    /// Native window handle for CEF browser creation (macOS: NSView*)
-    native_window_handle: Arc<std::sync::Mutex<Option<Arc<NativeWindowHandle>>>>,
 }
 
 #[derive(Debug)]
 enum DownloadCommand {
-    SetPath { id: DownloadId, path: PathBuf },
     Pause { id: DownloadId },
     Resume { id: DownloadId },
     Cancel { id: DownloadId },
 }
 
 impl CommandHandler {
-    pub fn new(
-        view_map: Arc<ViewMap>,
-        request_policy: Arc<std::sync::Mutex<Option<Arc<dyn engine_api::RequestPolicy>>>>,
-        event_sink: Arc<dyn engine_api::EventSink>,
-        native_window_handle: Arc<std::sync::Mutex<Option<Arc<NativeWindowHandle>>>>,
-    ) -> Self {
+    pub fn new(view_map: Arc<ViewMap>, event_sink: Arc<dyn engine_api::EventSink>) -> Self {
         let (download_sender, mut download_receiver) = mpsc::unbounded_channel();
 
         // Spawn download command processor
@@ -48,10 +32,6 @@ impl CommandHandler {
         tokio::spawn(async move {
             while let Some(cmd) = download_receiver.recv().await {
                 match cmd {
-                    DownloadCommand::SetPath { id, path } => {
-                        view_map_clone.set_download_path(id, path);
-                        // CEF will call on_before_download again with the path set
-                    }
                     DownloadCommand::Pause { id } => {
                         if let Some(callback) = view_map_clone.get_download_callback(id) {
                             callback.pause();
@@ -73,19 +53,24 @@ impl CommandHandler {
 
         Self {
             view_map,
-            request_policy,
             event_sink,
             download_sender,
-            native_window_handle,
         }
     }
 
     pub fn execute(&self, command: EngineCommand) -> Result<(), EngineError> {
         match command {
-            EngineCommand::CreateView { view, url, visible: _visible } => {
+            EngineCommand::CreateView {
+                view,
+                url,
+                visible: _visible,
+            } => {
                 self.view_map.insert(view, url.clone(), None);
                 self.emit(EngineEvent::ViewCreated { view });
-                self.emit(EngineEvent::LoadStarted { view, url: url.clone() });
+                self.emit(EngineEvent::LoadStarted {
+                    view,
+                    url: url.clone(),
+                });
                 Ok(())
             }
             EngineCommand::Navigate { view, url } => {
@@ -104,7 +89,11 @@ impl CommandHandler {
             EngineCommand::Reload { view } => {
                 if let Some(browser) = self.view_map.get_browser(view) {
                     browser.reload();
-                    let url = self.view_map.get(view).map(|v| v.url).unwrap_or_else(|| Url::parse("about:blank").unwrap());
+                    let url = self
+                        .view_map
+                        .get(view)
+                        .map(|v| v.url)
+                        .unwrap_or_else(|| Url::parse("about:blank").unwrap());
                     self.emit(EngineEvent::LoadStarted { view, url });
                 } else {
                     return Err(EngineError::UnknownView(view));
@@ -139,15 +128,9 @@ impl CommandHandler {
                 self.view_map.set_visible(view, visible);
                 Ok(())
             }
-            EngineCommand::Freeze { view } => {
-                self.view_map.freeze(view)
-            }
-            EngineCommand::Unfreeze { view } => {
-                self.view_map.unfreeze(view)
-            }
-            EngineCommand::Discard { view } => {
-                self.view_map.discard(view)
-            }
+            EngineCommand::Freeze { view } => self.view_map.freeze(view),
+            EngineCommand::Unfreeze { view } => self.view_map.unfreeze(view),
+            EngineCommand::Discard { view } => self.view_map.discard(view),
             EngineCommand::CloseView { view } => {
                 self.view_map.remove(view);
                 self.emit(EngineEvent::ViewClosed { view });
@@ -167,7 +150,9 @@ impl CommandHandler {
                         views: vec![],
                     },
                 ];
-                self.emit(EngineEvent::MemoryReport(engine_api::MemoryReport { processes }));
+                self.emit(EngineEvent::MemoryReport(engine_api::MemoryReport {
+                    processes,
+                }));
                 Ok(())
             }
             EngineCommand::StartDownload { view: _, url } => {
@@ -188,15 +173,21 @@ impl CommandHandler {
                 Ok(())
             }
             EngineCommand::PauseDownload { id } => {
-                self.download_sender.send(DownloadCommand::Pause { id }).ok();
+                self.download_sender
+                    .send(DownloadCommand::Pause { id })
+                    .ok();
                 Ok(())
             }
             EngineCommand::ResumeDownload { id } => {
-                self.download_sender.send(DownloadCommand::Resume { id }).ok();
+                self.download_sender
+                    .send(DownloadCommand::Resume { id })
+                    .ok();
                 Ok(())
             }
             EngineCommand::CancelDownload { id } => {
-                self.download_sender.send(DownloadCommand::Cancel { id }).ok();
+                self.download_sender
+                    .send(DownloadCommand::Cancel { id })
+                    .ok();
                 Ok(())
             }
             _ => {
