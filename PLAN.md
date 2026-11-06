@@ -134,5 +134,5 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 
 ## Notes
 - The cef crate 156.2.0 uses a macro-based API (`wrap_load_handler!`, `wrap_life_span_handler!`, `wrap_client!`, etc.) for handler implementations. Task 34 requires rewriting handlers using these macros.
-- Current codebase uses a stub implementation that compiles and passes all 191 library tests. App bundle and DMG work correctly with mock engine.
+- crates/engine-cef is a stub excluded from the workspace. On 2026-11-06 it failed clippy and fmt and its test binary could not load the CEF framework. The workspace without it passes 261 tests. The app bundle and DMG in target/release were not tested by Claude.
 - Real CEF integration blocked on macro-based handler rewrite (Task 34).
