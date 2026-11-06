@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M4 Coding 1/4 (approved order: CEF first, then tasks 24-25)
+Stage: M4 Coding 2/4 (approved order: CEF first, then tasks 24-25)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -120,6 +120,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-01: User paused work ("Suan degil projenin guncel durumu githuba pushla daha sonra devam edecegiz"). Open proposal, not yet approved: hold tasks 24-25 and start M4 (CEF) first, because the browser still cannot open real pages. Next session: ask the user to approve or reject that order, then plan M4.
 
 - 2026-11-06: Claude took over from Nemotron. User approved M4 before tasks 24-25, in four steps: isolate engine-cef, CEF foundation, first real page (34-36), navigation (37). Step 1 done: engine-cef excluded from the workspace because it failed clippy, fmt and its test run; empty cef.tar.bz2 removed. fmt and clippy clean, 261 tests pass. Creative Assets left untracked pending a user decision. Next: CEF foundation.
+- 2026-11-07: Step 2 done: cef crate downloads and links CEF into crates/engine-cef/cef-sdk (ignored); build.rs, reqwest and tar removed with user approval; framework load test added. engine-cef: fmt and clippy clean, 2 tests pass. Workspace: 261 pass. CI does not cover engine-cef yet. User: the shipped product is a small installer that downloads everything from a server, so do not hardcode the CEF location. Next: first real page (34-36).
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [ ] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.

@@ -1,20 +1,13 @@
-//! CEF implementation of the Oxira engine API - real CEF integration (compilable version).
+//! CEF implementation of the Oxira engine API (stub: the CEF runtime is not started yet;
+//! the framework is only linked and loadable, see `tests/framework_load.rs`).
 
-#![allow(unsafe_code)]
-
-use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use engine_api::{
-    BrowserEngine, EngineCommand, EngineEvent, EngineError, EngineCapabilities,
-    ViewId, DownloadId, Url, ResourceRequest, ResourceType, RequestDecision,
-    RequestPolicy, EventSink, ProcessKind, ProcessMemory, MemoryReport,
+    BrowserEngine, EngineCapabilities, EngineCommand, EngineError, EventSink, RequestPolicy,
 };
 use tokio::sync::mpsc;
-use tracing::{debug, error, info, warn};
-use url::Url as UrlParse;
+use tracing::info;
 
 mod command_handler;
 mod view_map;
@@ -36,7 +29,7 @@ impl NativeWindowHandle {
     pub fn new(ptr: *mut std::ffi::c_void) -> Self {
         Self { ptr }
     }
-    
+
     pub fn as_ptr(&self) -> *mut std::ffi::c_void {
         self.ptr
     }
@@ -45,36 +38,25 @@ impl NativeWindowHandle {
 /// The CEF engine implementation.
 pub struct CefEngine {
     command_handler: Arc<CommandHandler>,
-    view_map: Arc<ViewMap>,
     request_policy: Arc<Mutex<Option<Arc<dyn RequestPolicy>>>>,
-    event_sink: Arc<dyn EventSink>,
     shutdown_tx: mpsc::Sender<()>,
-    /// Native window handle for CEF browser creation (macOS: NSView*)
-    native_window_handle: Arc<Mutex<Option<Arc<NativeWindowHandle>>>>,
 }
 
 impl CefEngine {
     /// Create a new CEF engine.
-    pub fn new(event_sink: Arc<dyn EventSink>) -> Result<(Self, impl std::future::Future<Output = ()> + Send), EngineError> {
+    pub fn new(
+        event_sink: Arc<dyn EventSink>,
+    ) -> Result<(Self, impl std::future::Future<Output = ()> + Send), EngineError> {
         let (shutdown_tx, mut shutdown_rx) = mpsc::channel(1);
         let view_map = Arc::new(ViewMap::new());
         let request_policy = Arc::new(Mutex::new(None));
-        let native_window_handle = Arc::new(Mutex::new(None));
 
-        let command_handler = Arc::new(CommandHandler::new(
-            view_map.clone(),
-            request_policy.clone(),
-            event_sink.clone(),
-            native_window_handle.clone(),
-        ));
+        let command_handler = Arc::new(CommandHandler::new(view_map, event_sink));
 
         let engine = Self {
             command_handler: command_handler.clone(),
-            view_map: view_map.clone(),
             request_policy: request_policy.clone(),
-            event_sink: event_sink.clone(),
             shutdown_tx: shutdown_tx.clone(),
-            native_window_handle: native_window_handle.clone(),
         };
 
         let run_future = async move {
@@ -119,7 +101,13 @@ impl Drop for CefEngine {
 /// Create a CEF engine with the given event sink.
 pub fn create_engine(
     event_sink: Arc<dyn EventSink>,
-) -> Result<(impl BrowserEngine, impl std::future::Future<Output = ()> + Send), EngineError> {
+) -> Result<
+    (
+        impl BrowserEngine,
+        impl std::future::Future<Output = ()> + Send,
+    ),
+    EngineError,
+> {
     CefEngine::new(event_sink)
 }
 
