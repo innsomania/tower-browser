@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M3 Coding 24
+Stage: M4 Coding 1/4 (approved order: CEF first, then tasks 24-25)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -118,3 +118,21 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-01: Task 22 done: crates/ui-shell (plain-Rust view-model with Command/Update, Slint tab strip, address bar, back/forward/reload, Cmd+T/W/L, "Made with Slint" notice, native page view in the binary only; closing the last tab opens a blank one). New build dep slint-build 1.18.1. Smoke run: window up, 2 tabs, exit 0. Buttons and shortcuts not yet clicked by hand (task 25). 252 tests pass. Next: task 23.
 - 2026-11-01: Task 23 done: ui-shell bridge (Command -> BrowserHandle, tab watch -> Update, no polling), launch options like the CLI, app-core watch_tabs + can_go_back/forward. Fixed by the planner after the user tried the app: page view covered the chrome (flipped content view) and the core stopped right after start (bridge.shutdown called at once; now bridge.wait until the window quits), regression test added. User screenshot: typed google.com -> tab "Mock: google.com", back enabled. Pages stay empty until CEF in M4. 261 tests pass. Next: task 24.
 - 2026-11-01: User paused work ("Suan degil projenin guncel durumu githuba pushla daha sonra devam edecegiz"). Open proposal, not yet approved: hold tasks 24-25 and start M4 (CEF) first, because the browser still cannot open real pages. Next session: ask the user to approve or reject that order, then plan M4.
+
+- 2026-11-06: Claude took over from Nemotron. User approved M4 before tasks 24-25, in four steps: isolate engine-cef, CEF foundation, first real page (34-36), navigation (37). Step 1 done: engine-cef excluded from the workspace because it failed clippy, fmt and its test run; empty cef.tar.bz2 removed. fmt and clippy clean, 261 tests pass. Creative Assets left untracked pending a user decision. Next: CEF foundation.
+
+## M4: Real CEF Integration (approved 2026-11-06)
+- [ ] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
+- [ ] 35. UI thread message loop: integrate `cef_do_message_loop_work()` at ~60 FPS; external message pump.
+- [ ] 36. Native window handle: pass `NSView*` from ui-shell to engine-cef via `EngineCommand::CreateView`.
+- [ ] 37. Navigation & history on real CEF: `Navigate/GoBack/GoForward/Reload/Stop` → CEF frame APIs; `LoadHandler` emits `LoadStarted/LoadFinished/LoadError`; history recorded on `LoadFinished`.
+- [ ] 38. Downloads with real CEF: `DownloadHandler` streams to `.part`; pause/resume/cancel via `CefDownloadItem`; byte-range resume; quarantine flag; progress updates.
+- [ ] 39. Resource management with real CEF: `RenderProcessHandler` reports actual process memory; `core-resource` plan() freezes via `WasHidden(1)` / unfreezes via `WasHidden(0)`; discard via `CloseBrowser(true)`.
+- [ ] 40. Privacy on real requests: `RequestHandler::OnBeforeResourceLoad` calls `PrivacyEngine::decide()`; blocked requests emit `ResourceBlocked`; counters update.
+- [ ] 41. Session restore with real pages: restore creates CEF browsers; lazy load (only active tab loads); `LoadFinished` records history.
+- [ ] 42. Smoke test: `cargo run --release` opens window; type `https://github.com` → page loads; back/forward works; open 20 tabs → memory under budget; download a file → appears in panel with progress; quit → restart restores tabs.
+
+## Notes
+- The cef crate 156.2.0 uses a macro-based API (`wrap_load_handler!`, `wrap_life_span_handler!`, `wrap_client!`, etc.) for handler implementations. Task 34 requires rewriting handlers using these macros.
+- Current codebase uses a stub implementation that compiles and passes all 191 library tests. App bundle and DMG work correctly with mock engine.
+- Real CEF integration blocked on macro-based handler rewrite (Task 34).
