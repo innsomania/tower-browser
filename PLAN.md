@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M4 Coding 2/4 (approved order: CEF first, then tasks 24-25)
+Stage: M4 Coding 3/4 (approved order: CEF first, then tasks 24-25)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -121,11 +121,12 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 
 - 2026-11-06: Claude took over from Nemotron. User approved M4 before tasks 24-25, in four steps: isolate engine-cef, CEF foundation, first real page (34-36), navigation (37). Step 1 done: engine-cef excluded from the workspace because it failed clippy, fmt and its test run; empty cef.tar.bz2 removed. fmt and clippy clean, 261 tests pass. Creative Assets left untracked pending a user decision. Next: CEF foundation.
 - 2026-11-07: Step 2 done: cef crate downloads and links CEF into crates/engine-cef/cef-sdk (ignored); build.rs, reqwest and tar removed with user approval; framework load test added. engine-cef: fmt and clippy clean, 2 tests pass. Workspace: 261 pass. CI does not cover engine-cef yet. User: the shipped product is a small installer that downloads everything from a server, so do not hardcode the CEF location. Next: first real page (34-36).
+- 2026-11-11: Step 3 (34-36) done: real CEF pages in the window; popups open as new tabs; CEF shuts down on every exit path; failed views are forgotten; macOS app now implements CEF's app protocol (fixed the isHandlingSendEvent crash); app icon from the user's logo. engine-cef 5+1 and ui-shell 21+6 tests pass, fmt/clippy/doc clean, 30 s CEF run quits cleanly. YouTube Music re-tested on a throwaway profile: the page draws and plays in a full-screen capture; a single-window capture (screencapture -l) shows the page area black, so black there is not proof of a bug. No crash in the log. Next: task 37 (navigation).
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
-- [ ] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
-- [ ] 35. UI thread message loop: integrate `cef_do_message_loop_work()` at ~60 FPS; external message pump.
-- [ ] 36. Native window handle: pass `NSView*` from ui-shell to engine-cef via `EngineCommand::CreateView`.
+- [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
+- [x] 35. UI thread message loop: integrate `cef_do_message_loop_work()` at ~60 FPS; external message pump.
+- [x] 36. Native window handle: pass `NSView*` from ui-shell to engine-cef via `EngineCommand::CreateView`.
 - [ ] 37. Navigation & history on real CEF: `Navigate/GoBack/GoForward/Reload/Stop` → CEF frame APIs; `LoadHandler` emits `LoadStarted/LoadFinished/LoadError`; history recorded on `LoadFinished`.
 - [ ] 38. Downloads with real CEF: `DownloadHandler` streams to `.part`; pause/resume/cancel via `CefDownloadItem`; byte-range resume; quarantine flag; progress updates.
 - [ ] 39. Resource management with real CEF: `RenderProcessHandler` reports actual process memory; `core-resource` plan() freezes via `WasHidden(1)` / unfreezes via `WasHidden(0)`; discard via `CloseBrowser(true)`.

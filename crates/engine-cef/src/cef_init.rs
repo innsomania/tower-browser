@@ -1,103 +1,139 @@
-//! CEF initialization and message loop.
+//! Starting and stopping the CEF runtime in the main program, and the entry
+//! point of the helper programs.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
-use cef::{App, BrowserProcessHandler, Settings, WindowInfo};
-use cef_dsys::{
-    cef_initialize, cef_execute_process, cef_shutdown, cef_do_message_loop_work, cef_settings_t, cef_main_args_t,
-    cef_string_t, cef_browser_settings_t, cef_window_info_t, cef_point_t, cef_rect_t, cef_log_severity_t,
-};
-use tokio::sync::mpsc;
-use tracing::{debug, error, info};
+use std::ffi::{CString, c_char};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use crate::cef_app::CefApp;
+use cef::args::Args;
+use cef::{CefString, LogSeverity, Settings, do_message_loop_work, execute_process, initialize};
 
-/// Manages CEF runtime lifecycle.
+use crate::location::{self, FRAMEWORK_BINARY, FRAMEWORK_DIR_NAME, Role};
+use crate::{CefShared, EngineStartError};
+
+fn load_framework(cef_dir: &Path) -> Result<(), EngineStartError> {
+    let binary = cef_dir.join(FRAMEWORK_BINARY);
+    let name = CString::new(binary.as_os_str().as_bytes())
+        .map_err(|_| EngineStartError::Load(binary.clone()))?;
+    // SAFETY: `name` is a valid NUL-terminated string that outlives the call;
+    // `c_char` and the binding's parameter type are the same C type.
+    let ok = unsafe { cef::load_library(Some(&*name.as_ptr().cast::<c_char>())) };
+    if ok == 1 {
+        // CEF requires the API version to be fixed before any other call.
+        let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
+        Ok(())
+    } else {
+        Err(EngineStartError::Load(binary))
+    }
+}
+
+/// Entry point of a helper program (renderer, GPU, ...): loads the framework
+/// and runs the subprocess. Returns the process exit code.
+#[must_use]
+pub fn run_helper() -> i32 {
+    let dir = match location::cef_dir(Role::Helper) {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("oxira helper: {err}");
+            return 1;
+        }
+    };
+    if let Err(err) = load_framework(&dir) {
+        eprintln!("oxira helper: {err}");
+        return 1;
+    }
+    let args = Args::new();
+    let code = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
+    let _ = cef::unload_library();
+    code
+}
+
+/// The running CEF runtime of the main program. Create it on the main
+/// thread; keep it alive until the app ends, then call [`CefRuntime::shutdown`].
 pub struct CefRuntime {
-    app: Arc<CefApp>,
+    shared: CefShared,
+    // CEF keeps pointers into the arguments for the life of the process.
+    _args: Args,
 }
 
 impl CefRuntime {
-    /// Initialize CEF and return a runtime handle.
-    pub fn initialize() -> Result<Arc<Self>, crate::EngineError> {
-        static INIT: std::sync::Once = std::sync::Once::new();
-        let mut init_result = Result::<(), crate::EngineError>::Ok(());
-
-        INIT.call_once(|| {
-            init_result = Self::do_initialize();
-        });
-
-        init_result?;
-
-        let app = Arc::new(CefApp::new());
-        Ok(Arc::new(Self { app }))
+    /// Loads the framework (see [`location`]), starts CEF with an external
+    /// message pump and returns the runtime. `cache_dir` holds CEF's profile data.
+    ///
+    /// # Errors
+    /// [`EngineStartError`] if the framework is missing or CEF refuses to start.
+    pub fn start(cache_dir: &Path) -> Result<Self, EngineStartError> {
+        let dir = location::cef_dir(Role::Browser)?;
+        load_framework(&dir)?;
+        let args = Args::new();
+        // A helper that was started by mistake as the main program ends here.
+        let code = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
+        if code >= 0 {
+            std::process::exit(code);
+        }
+        std::fs::create_dir_all(cache_dir).map_err(|e| EngineStartError::Cache(e.to_string()))?;
+        let settings = settings(&dir, cache_dir);
+        #[cfg(target_os = "macos")]
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            crate::native_mac::install_app_protocol(mtm);
+        }
+        if initialize(
+            Some(args.as_main_args()),
+            Some(&settings),
+            None,
+            std::ptr::null_mut(),
+        ) != 1
+        {
+            return Err(EngineStartError::Initialize);
+        }
+        Ok(Self {
+            shared: CefShared::new(),
+            _args: args,
+        })
     }
 
-    fn do_initialize() -> Result<(), crate::EngineError> {
-        let mut settings = Settings::default();
-        settings.windowless_rendering_enabled = false;
-        settings.multi_threaded_message_loop = true;
-        settings.external_message_pump = true; // We pump the message loop ourselves
-        settings.no_sandbox = true;
-        settings.log_severity = cef_log_severity_t::LOGSEVERITY_DISABLE;
-        settings.locale = cef::CefString::from("en-US").into_raw();
-
-        let args = cef_main_args_t { argc: 0, argv: std::ptr::null_mut() };
-        let result = unsafe {
-            cef_initialize(
-                &args,
-                &settings.into_raw(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-
-        if result != 0 {
-            error!("CEF initialize failed: {}", result);
-            return Err(crate::EngineError::Engine("CEF initialize failed".into()));
-        }
-
-        info!("CEF initialized successfully with external message pump");
-        Ok(())
+    /// The handle for the engine and the UI loop.
+    #[must_use]
+    pub fn shared(&self) -> CefShared {
+        self.shared.clone()
     }
 
-    /// Pump the CEF message loop once. Should be called from the UI thread regularly.
-    pub fn pump_message_loop() {
-        unsafe {
-            cef_do_message_loop_work();
+    /// Closes every browser, waits (briefly) for CEF to finish them and
+    /// shuts CEF down. Main thread only.
+    pub fn shutdown(self) {
+        self.shared.close_all();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !self.shared.is_idle() && Instant::now() < deadline {
+            do_message_loop_work();
+            std::thread::sleep(Duration::from_millis(10));
         }
-    }
-
-    /// Run the CEF runtime. This spawns a task that pumps the CEF message loop
-    /// and waits for shutdown signal.
-    pub async fn run(self: Arc<Self>, mut shutdown_rx: tokio::sync::mpsc::Receiver<()>) {
-        let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let shutdown_clone = shutdown.clone();
-
-        // Spawn shutdown watcher
-        tokio::spawn(async move {
-            shutdown_rx.recv().await;
-            info!("Shutdown signal received, terminating CEF");
-            shutdown_clone.store(true, std::sync::atomic::Ordering::Relaxed);
-            unsafe {
-                cef_shutdown();
-            }
-        });
-
-        // Pump CEF message loop on a timer
-        loop {
-            if shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            Self::pump_message_loop();
-            tokio::time::sleep(Duration::from_millis(16)).await; // ~60 FPS
-        }
+        cef::shutdown();
+        let _ = cef::unload_library();
     }
 }
 
-impl Drop for CefRuntime {
-    fn drop(&mut self) {
-        // CEF shutdown is handled in run()
+fn settings(cef_dir: &Path, cache_dir: &Path) -> Settings {
+    // `.../X.app/Contents/MacOS/X` -> `.../X.app`
+    let bundle: Option<PathBuf> = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.ancestors().nth(3).map(Path::to_path_buf));
+    let mut settings = Settings {
+        no_sandbox: 1,
+        external_message_pump: 1,
+        multi_threaded_message_loop: 0,
+        windowless_rendering_enabled: 0,
+        log_severity: LogSeverity::WARNING,
+        framework_dir_path: CefString::from(
+            cef_dir.join(FRAMEWORK_DIR_NAME).to_string_lossy().as_ref(),
+        ),
+        root_cache_path: CefString::from(cache_dir.to_string_lossy().as_ref()),
+        cache_path: CefString::from(cache_dir.to_string_lossy().as_ref()),
+        locale: CefString::from("en-US"),
+        ..Settings::default()
+    };
+    if let Some(bundle) = bundle {
+        settings.main_bundle_path = CefString::from(bundle.to_string_lossy().as_ref());
     }
+    settings
 }

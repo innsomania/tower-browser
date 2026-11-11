@@ -14,16 +14,30 @@ unsafe_code = "allow"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 
+[features]
+# Real web engine (CEF) instead of the mock. Off by default: default builds
+# and CI never touch CEF. Build and launch with `scripts/run-cef.sh`.
+cef = ["dep:engine-cef"]
+
+[[bin]]
+name = "oxira-helper"
+path = "src/bin/oxira-helper.rs"
+required-features = ["cef"]
+
+[[bin]]
+name = "oxira-bundle"
+path = "src/bin/oxira-bundle.rs"
+required-features = ["cef"]
+
 [dependencies]
 slint = { version = "1.18.1", features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6.2"
 app-core = { path = "../app-core" }
 core-profiles.workspace = true
-engine-mock.workspace = true
-tokio.workspace = true
-
-[dev-dependencies]
 engine-api.workspace = true
+engine-mock.workspace = true
+engine-cef = { path = "../engine-cef", optional = true }
+tokio.workspace = true
 
 [build-dependencies]
 slint-build = "1.18.1"
@@ -32,3 +46,4 @@ slint-build = "1.18.1"
 objc2 = "0.6.5"
 objc2-foundation = "0.3.2"
 objc2-app-kit = "0.3.2"
+block2 = "0.6.2"

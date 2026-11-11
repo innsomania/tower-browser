@@ -1,70 +1,180 @@
-//! CEF implementation of the Oxira engine API (stub: the CEF runtime is not started yet;
-//! the framework is only linked and loadable, see `tests/framework_load.rs`).
+//! CEF implementation of the Oxira engine API (macOS).
+//!
+//! What works: starting CEF with an external message pump, one real browser
+//! per `CreateView` as a native child of a parent view the app provides,
+//! `Navigate`, `SetVisible` (needed so only the active tab shows),
+//! `CloseView` (needed for shutdown), and the events `ViewCreated`, `LoadStarted`, `LoadFinished`,
+//! `LoadFailed`, `UrlChanged`, `TitleChanged`, `ViewClosed`. A popup request
+//! is cancelled in CEF and reported as `NewViewRequested`, so the app opens a
+//! new tab. A view whose browser cannot be created gets `LoadFailed`, then
+//! `ViewClosed`.
+//!
+//! Still a stub (rejected with `EngineError::Unsupported`, capabilities
+//! `false`): reload, stop, back, forward (task 37), freeze, unfreeze, discard,
+//! memory reports, downloads, request policy.
+//!
+//! The app (UI thread) owns the pump: it creates a [`CefRuntime`], hands the
+//! parent view to [`CefShared::set_page_parent`] and calls [`CefShared::pump`]
+//! about 60 times a second. Commands from the core thread are queued and run
+//! on the UI thread by `pump`.
 
-use std::sync::{Arc, Mutex};
+use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use engine_api::{
-    BrowserEngine, EngineCapabilities, EngineCommand, EngineError, EventSink, RequestPolicy,
+    BrowserEngine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, EventSink,
+    RequestPolicy, ViewId,
 };
-use tokio::sync::mpsc;
-use tracing::info;
 
+mod cef_init;
+mod client;
 mod command_handler;
+mod display_handler;
+mod life_span_handler;
+mod load_handler;
+pub mod location;
+#[cfg(target_os = "macos")]
+mod native_mac;
 mod view_map;
 
-use command_handler::CommandHandler;
+#[cfg(target_os = "macos")]
+pub mod bundle;
+
+pub use cef_init::{CefRuntime, run_helper};
+
 use view_map::ViewMap;
 
-/// Wrapper for native window handle that implements Send + Sync.
-/// On macOS, this wraps an NSView pointer.
+/// Why CEF could not start.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum EngineStartError {
+    /// The framework folder was not found.
+    #[error(transparent)]
+    Location(#[from] location::LocationError),
+    /// The framework binary could not be loaded.
+    #[error("cannot load the CEF framework at {0}")]
+    Load(std::path::PathBuf),
+    /// The cache folder could not be created.
+    #[error("cannot create the CEF cache folder: {0}")]
+    Cache(String),
+    /// `cef_initialize` failed.
+    #[error("CEF initialization failed")]
+    Initialize,
+}
+
+/// The native view the pages are placed in, and its size in points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageParent {
+    /// `NSView*` of the page area, as an integer (this crate stays free of
+    /// raw pointers in its public API).
+    pub view: usize,
+    /// Width of the page area.
+    pub width: i32,
+    /// Height of the page area.
+    pub height: i32,
+}
+
+pub(crate) struct Inner {
+    pub(crate) views: ViewMap,
+    sink: OnceLock<Arc<dyn EventSink>>,
+    queue: Mutex<VecDeque<EngineCommand>>,
+    known: Mutex<HashSet<ViewId>>,
+    parent: Mutex<Option<PageParent>>,
+    me: OnceLock<Weak<Inner>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Inner {
+    pub(crate) fn emit(&self, event: EngineEvent) {
+        if let EngineEvent::ViewClosed { view } = &event {
+            lock(&self.known).remove(view);
+        }
+        if let Some(sink) = self.sink.get() {
+            sink.emit(event);
+        }
+    }
+
+    /// An owning handle to this state, for handlers.
+    pub(crate) fn shared(&self) -> Arc<Inner> {
+        self.me
+            .get()
+            .and_then(Weak::upgrade)
+            .expect("Inner is always created inside an Arc")
+    }
+}
+
+/// Handle shared by the engine (core thread) and the app's UI loop.
 #[derive(Clone)]
-pub struct NativeWindowHandle {
-    ptr: *mut std::ffi::c_void,
-}
+pub struct CefShared(Arc<Inner>);
 
-unsafe impl Send for NativeWindowHandle {}
-unsafe impl Sync for NativeWindowHandle {}
-
-impl NativeWindowHandle {
-    pub fn new(ptr: *mut std::ffi::c_void) -> Self {
-        Self { ptr }
+impl CefShared {
+    pub(crate) fn new() -> Self {
+        let inner = Arc::new(Inner {
+            views: ViewMap::new(),
+            sink: OnceLock::new(),
+            queue: Mutex::new(VecDeque::new()),
+            known: Mutex::new(HashSet::new()),
+            parent: Mutex::new(None),
+            me: OnceLock::new(),
+        });
+        let _ = inner.me.set(Arc::downgrade(&inner));
+        Self(inner)
     }
 
-    pub fn as_ptr(&self) -> *mut std::ffi::c_void {
-        self.ptr
+    /// Tells the engine where pages go. Views requested earlier are created
+    /// on the next [`CefShared::pump`].
+    ///
+    /// # Safety
+    /// `parent.view` must be a valid `NSView*` that stays alive while any
+    /// browser exists (until [`CefRuntime::shutdown`]), because CEF later uses
+    /// it as the native parent of every browser. Must be called on the main
+    /// (UI) thread.
+    pub unsafe fn set_page_parent(&self, parent: PageParent) {
+        *lock(&self.0.parent) = Some(parent);
+    }
+
+    /// Runs queued commands and one round of CEF work. UI thread only; call
+    /// it about every 16 ms.
+    pub fn pump(&self) {
+        let parent = *lock(&self.0.parent);
+        if let Some(parent) = parent {
+            loop {
+                let Some(command) = lock(&self.0.queue).pop_front() else {
+                    break;
+                };
+                self.0.run(command, parent);
+            }
+        }
+        cef::do_message_loop_work();
+    }
+
+    pub(crate) fn close_all(&self) {
+        for (_, browser) in self.0.views.all() {
+            use cef::{ImplBrowser, ImplBrowserHost};
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+        }
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        self.0.views.is_empty()
     }
 }
 
-/// The CEF engine implementation.
+/// The CEF engine; commands are queued for the UI thread.
 pub struct CefEngine {
-    command_handler: Arc<CommandHandler>,
-    request_policy: Arc<Mutex<Option<Arc<dyn RequestPolicy>>>>,
-    shutdown_tx: mpsc::Sender<()>,
+    shared: CefShared,
 }
 
 impl CefEngine {
-    /// Create a new CEF engine.
-    pub fn new(
-        event_sink: Arc<dyn EventSink>,
-    ) -> Result<(Self, impl std::future::Future<Output = ()> + Send), EngineError> {
-        let (shutdown_tx, mut shutdown_rx) = mpsc::channel(1);
-        let view_map = Arc::new(ViewMap::new());
-        let request_policy = Arc::new(Mutex::new(None));
-
-        let command_handler = Arc::new(CommandHandler::new(view_map, event_sink));
-
-        let engine = Self {
-            command_handler: command_handler.clone(),
-            request_policy: request_policy.clone(),
-            shutdown_tx: shutdown_tx.clone(),
-        };
-
-        let run_future = async move {
-            shutdown_rx.recv().await;
-            info!("CEF engine shutdown (stub)");
-        };
-
-        Ok((engine, run_future))
+    /// An engine that reports to `sink` and shows pages through `shared`.
+    #[must_use]
+    pub fn new(shared: CefShared, sink: Arc<dyn EventSink>) -> Self {
+        let _ = shared.0.sink.set(sink);
+        Self { shared }
     }
 }
 
@@ -74,60 +184,126 @@ impl BrowserEngine for CefEngine {
     }
 
     fn capabilities(&self) -> EngineCapabilities {
-        EngineCapabilities {
-            freeze: true,
-            discard: true,
-            request_interception: true,
-            memory_report: true,
-            downloads: true,
-        }
+        // Freeze, discard, memory reports, downloads and request interception
+        // are stubs: not offered.
+        EngineCapabilities::default()
     }
 
     fn execute(&self, command: EngineCommand) -> Result<(), EngineError> {
-        self.command_handler.execute(command)
+        let inner = &self.shared.0;
+        {
+            let mut known = lock(&inner.known);
+            match &command {
+                EngineCommand::CreateView { view, .. } => {
+                    if !known.insert(*view) {
+                        return Err(EngineError::ViewExists(*view));
+                    }
+                }
+                EngineCommand::Navigate { view, .. }
+                | EngineCommand::SetVisible { view, .. }
+                | EngineCommand::CloseView { view } => {
+                    if !known.contains(view) {
+                        return Err(EngineError::UnknownView(*view));
+                    }
+                }
+                EngineCommand::Reload { .. }
+                | EngineCommand::Stop { .. }
+                | EngineCommand::GoBack { .. }
+                | EngineCommand::GoForward { .. } => {
+                    return Err(EngineError::Unsupported(
+                        "reload/stop/back/forward (stub, task 37)",
+                    ));
+                }
+                EngineCommand::Freeze { .. } => {
+                    return Err(EngineError::Unsupported("freeze (stub)"));
+                }
+                EngineCommand::Unfreeze { .. } => {
+                    return Err(EngineError::Unsupported("unfreeze (stub)"));
+                }
+                EngineCommand::Discard { .. } => {
+                    return Err(EngineError::Unsupported("discard (stub)"));
+                }
+                EngineCommand::RequestMemoryReport => {
+                    return Err(EngineError::Unsupported("memory report (stub)"));
+                }
+                _ => return Err(EngineError::Unsupported("downloads (stub)")),
+            }
+        }
+        lock(&inner.queue).push_back(command);
+        Ok(())
     }
 
-    fn set_request_policy(&self, policy: Option<Arc<dyn RequestPolicy>>) {
-        *self.request_policy.lock().unwrap() = policy;
+    fn set_request_policy(&self, _policy: Option<Arc<dyn RequestPolicy>>) {
+        // Stub: request interception is not implemented.
     }
-}
-
-impl Drop for CefEngine {
-    fn drop(&mut self) {
-        let _ = self.shutdown_tx.try_send(());
-    }
-}
-
-/// Create a CEF engine with the given event sink.
-pub fn create_engine(
-    event_sink: Arc<dyn EventSink>,
-) -> Result<
-    (
-        impl BrowserEngine,
-        impl std::future::Future<Output = ()> + Send,
-    ),
-    EngineError,
-> {
-    CefEngine::new(event_sink)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine_api::Url;
+
+    struct Null;
+    impl EventSink for Null {
+        fn emit(&self, _event: EngineEvent) {}
+    }
+
+    fn engine() -> CefEngine {
+        CefEngine::new(CefShared::new(), Arc::new(Null))
+    }
+
+    fn url() -> Url {
+        Url::parse("https://example.com/").unwrap()
+    }
 
     #[test]
-    fn capabilities_include_all_features() {
-        let caps = EngineCapabilities {
-            freeze: true,
-            discard: true,
-            request_interception: true,
-            memory_report: true,
-            downloads: true,
+    fn offers_no_stub_capability() {
+        assert_eq!(engine().capabilities(), EngineCapabilities::default());
+        assert_eq!(engine().name(), "cef");
+    }
+
+    #[test]
+    fn commands_are_validated_and_queued() {
+        let e = engine();
+        let v = ViewId(1);
+        assert_eq!(
+            e.execute(EngineCommand::CloseView { view: v }),
+            Err(EngineError::UnknownView(v))
+        );
+        let create = EngineCommand::CreateView {
+            view: v,
+            url: url(),
+            visible: true,
         };
-        assert!(caps.freeze);
-        assert!(caps.discard);
-        assert!(caps.request_interception);
-        assert!(caps.memory_report);
-        assert!(caps.downloads);
+        assert!(e.execute(create.clone()).is_ok());
+        assert_eq!(e.execute(create), Err(EngineError::ViewExists(v)));
+        assert!(
+            e.execute(EngineCommand::Navigate {
+                view: v,
+                url: url()
+            })
+            .is_ok()
+        );
+        assert_eq!(lock(&e.shared.0.queue).len(), 2);
+    }
+
+    #[test]
+    fn stubs_are_rejected_not_faked() {
+        let e = engine();
+        assert!(matches!(
+            e.execute(EngineCommand::GoBack { view: ViewId(1) }),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert!(matches!(
+            e.execute(EngineCommand::RequestMemoryReport),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert!(matches!(
+            e.execute(EngineCommand::StartDownload {
+                view: None,
+                url: url()
+            }),
+            Err(EngineError::Unsupported(_))
+        ));
     }
 }

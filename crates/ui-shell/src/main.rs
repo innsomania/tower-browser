@@ -1,5 +1,6 @@
-//! The browser window on app-core with the mock engine (pages come from the
-//! real engine in M4). Profile flags as in `oxira-cli`: `--profile-name`,
+//! The browser window on app-core. By default the mock engine (no real pages);
+//! built with `--features cef` it uses the real CEF engine and shows pages in
+//! the window's page area (`scripts/run-cef.sh`). Profile flags as in `oxira-cli`: `--profile-name`,
 //! `--private`, `--profiles-root`. `--smoke` runs for 3 s, prints what
 //! happened, then exits; on a profile with no saved tabs it first opens two.
 
@@ -11,8 +12,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_core::{Browser, BrowserConfig};
+use engine_api::{BrowserEngine, EventSink};
+#[cfg(not(feature = "cef"))]
 use engine_mock::MockEngine;
 
+#[cfg(all(feature = "cef", target_os = "macos"))]
+use objc2::rc::Retained;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, Model, Timer, TimerMode};
 use ui_shell::CHROME_HEIGHT;
@@ -25,19 +30,22 @@ mod native {
     use super::CHROME_HEIGHT;
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{
-        NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSTitlePosition, NSView,
-    };
+    use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
+    #[cfg(not(feature = "cef"))]
+    use objc2_app_kit::{NSBox, NSBoxType, NSColor, NSTitlePosition};
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use std::ptr::NonNull;
 
-    /// Adds a plain native view below the chrome in the window's content view;
-    /// it stands in for the page view until the engine provides one.
+    /// Adds a plain native view below the chrome in the window's content view.
+    /// The engine places its pages inside it (with the mock engine it stays empty;
+    /// the mock build fills it with the window background color).
     ///
     /// # Safety
     /// `ns_view` must be the live `NSView*` of the window's content view and
     /// this must run on the main thread.
-    pub unsafe fn add_page_view(ns_view: NonNull<std::ffi::c_void>) -> Option<Retained<NSView>> {
+    pub unsafe fn add_page_view(
+        ns_view: NonNull<std::ffi::c_void>,
+    ) -> Option<(Retained<NSView>, i32, i32)> {
         let mtm = MainThreadMarker::new()?;
         // SAFETY: caller guarantees a valid NSView pointer that outlives this call.
         let parent: &NSView = unsafe { ns_view.cast::<NSView>().as_ref() };
@@ -56,20 +64,53 @@ mod native {
                 (bounds.size.height - CHROME_HEIGHT).max(0.0),
             ),
         );
-        let boxed = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
-        boxed.setBoxType(NSBoxType::Custom);
-        boxed.setTitlePosition(NSTitlePosition::NoTitle);
-        boxed.setBorderWidth(0.0);
-        boxed.setFillColor(&NSColor::windowBackgroundColor());
+        #[cfg(feature = "cef")]
+        let child = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        #[cfg(not(feature = "cef"))]
+        let child = {
+            let boxed = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
+            boxed.setBoxType(NSBoxType::Custom);
+            boxed.setTitlePosition(NSTitlePosition::NoTitle);
+            boxed.setBorderWidth(0.0);
+            boxed.setFillColor(&NSColor::windowBackgroundColor());
+            let view: Retained<NSView> = Retained::into_super(boxed);
+            view
+        };
         // Width and height follow the parent; both margins stay fixed, so the
         // chrome-side gap keeps its size on resize.
-        boxed.setAutoresizingMask(
+        child.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
-        let child: Retained<NSView> = Retained::into_super(boxed);
         parent.addSubview(&child);
-        Some(child)
+        let size = frame.size;
+        #[allow(clippy::cast_possible_truncation)]
+        Some((child, size.width as i32, size.height as i32))
+    }
+}
+
+/// A repeating timer on the native run loop, outside winit's event handler.
+/// CEF's work can trigger native view callbacks that winit would reject
+/// ("another event is currently being handled") if it ran from a Slint timer.
+#[cfg(all(feature = "cef", target_os = "macos"))]
+mod native_timer {
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
+    use std::ptr::NonNull;
+
+    /// Calls `tick` every `seconds` on the main run loop until the timer is dropped
+    /// and invalidated by the caller.
+    pub fn start(seconds: f64, tick: impl Fn() + 'static) -> Retained<NSTimer> {
+        let block = RcBlock::new(move |_timer: NonNull<NSTimer>| tick());
+        // SAFETY: the block takes the timer pointer NSTimer passes it and
+        // outlives the call (the timer copies it); the mode constant is valid
+        // and the timer is added on the main thread, where `start` is called.
+        unsafe {
+            let timer = NSTimer::timerWithTimeInterval_repeats_block(seconds, true, &block);
+            NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+            timer
+        }
     }
 }
 
@@ -86,7 +127,10 @@ struct Core {
     thread: std::thread::JoinHandle<()>,
 }
 
-fn start_core(data_dir: PathBuf, smoke: bool) -> Result<Core, String> {
+/// Builds the engine on the core thread once the event sink exists.
+type EngineFactory = Box<dyn FnOnce(Arc<dyn EventSink>) -> Arc<dyn BrowserEngine> + Send>;
+
+fn start_core(data_dir: PathBuf, smoke: bool, make_engine: EngineFactory) -> Result<Core, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -97,9 +141,9 @@ fn start_core(data_dir: PathBuf, smoke: bool) -> Result<Core, String> {
         .spawn(move || {
             runtime.block_on(async move {
                 let mut config = BrowserConfig::new(data_dir);
-                // No network at start: the mock engine loads nothing real.
+                // No filter-list download at start.
                 config.filter_auto_update = false;
-                let started = Browser::start(config, |sink| Arc::new(MockEngine::new(sink))).await;
+                let started = Browser::start(config, make_engine).await;
                 let (handle, report) = match started {
                     Ok(started) => started,
                     Err(err) => {
@@ -187,14 +231,106 @@ fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::E
         .backend_name("winit".into())
         .select()?;
 
-    let core = start_core(data_dir, smoke)?;
+    // The real engine needs the main thread and the native application, so
+    // it starts after the backend is selected and before the core.
+    #[cfg(feature = "cef")]
+    let cef_runtime = engine_cef::CefRuntime::start(&data_dir.join("cef"))?;
+    #[cfg(feature = "cef")]
+    let cef_shared = cef_runtime.shared();
+    #[cfg(feature = "cef")]
+    let make_engine: EngineFactory = {
+        let shared = cef_shared.clone();
+        Box::new(move |sink| Arc::new(engine_cef::CefEngine::new(shared, sink)))
+    };
+    #[cfg(not(feature = "cef"))]
+    let make_engine: EngineFactory = Box::new(|sink| Arc::new(MockEngine::new(sink)));
+
+    // CEF must shut down on every exit path once it has started.
+    let result = run_with_core(
+        smoke,
+        data_dir,
+        make_engine,
+        #[cfg(feature = "cef")]
+        &cef_shared,
+    );
+    #[cfg(feature = "cef")]
+    cef_runtime.shutdown();
+    result
+}
+
+/// Starts the core, runs the window, and always quits and joins the core
+/// before returning, whether the window ran or failed early.
+fn run_with_core(
+    smoke: bool,
+    data_dir: PathBuf,
+    make_engine: EngineFactory,
+    #[cfg(feature = "cef")] cef_shared: &engine_cef::CefShared,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let core = start_core(data_dir, smoke, make_engine)?;
+    #[cfg(feature = "cef")]
+    let mut pump = None;
+    let result = run_window(
+        &core,
+        smoke,
+        #[cfg(feature = "cef")]
+        cef_shared,
+        #[cfg(feature = "cef")]
+        &mut pump,
+    );
+    // The UI is already dropped, so no callback can send after the quit.
+    core.sender.quit();
+    let _ = core.thread.join();
+    #[cfg(feature = "cef")]
+    if let Some(pump) = pump {
+        pump.invalidate();
+    }
+    result
+}
+
+fn run_window(
+    core: &Core,
+    smoke: bool,
+    #[cfg(feature = "cef")] cef_shared: &engine_cef::CefShared,
+    #[cfg(feature = "cef")] pump_out: &mut Option<Retained<objc2_foundation::NSTimer>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let sender = core.sender.clone();
     let shell = Rc::new(Shell::new(move |cmd| sender.send(cmd))?);
     SHELL.with(|cell| *cell.borrow_mut() = Some(shell.clone()));
+    let result = show_and_run(
+        core,
+        smoke,
+        &shell,
+        #[cfg(feature = "cef")]
+        cef_shared,
+        #[cfg(feature = "cef")]
+        pump_out,
+    );
+    // Drop the UI first so no callback can send after the quit, then save.
+    SHELL.with(|cell| cell.borrow_mut().take());
+    drop(shell);
+    result
+}
+
+fn show_and_run(
+    core: &Core,
+    smoke: bool,
+    shell: &Rc<Shell>,
+    #[cfg(feature = "cef")] cef_shared: &engine_cef::CefShared,
+    #[cfg(feature = "cef")] pump_out: &mut Option<Retained<objc2_foundation::NSTimer>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // Closing the window ends the event loop; the session is saved below.
     // (Every tab change is also saved as it happens, so Cmd+Q is safe too.)
 
     shell.window.show()?;
+
+    // CEF does its work on this thread: pump it about 60 times a second.
+    #[cfg(feature = "cef")]
+    {
+        let shared = cef_shared.clone();
+        *pump_out = Some(native_timer::start(0.016, move || shared.pump()));
+    }
+    #[cfg(feature = "cef")]
+    let page_shared = cef_shared.clone();
 
     // The native handle exists only after the event loop has run once, so
     // attach the page view from a short timer; it stops itself.
@@ -218,8 +354,22 @@ fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::E
         if let RawWindowHandle::AppKit(h) = wh.as_raw() {
             // SAFETY: handle came from the live Slint window; timer runs on the main thread.
             match unsafe { native::add_page_view(h.ns_view) } {
-                Some(c) => {
+                Some((c, width, height)) => {
                     println!("page view: added");
+                    #[cfg(feature = "cef")]
+                    // SAFETY: the view is retained by its parent (the window's
+                    // content view) and `c` is forgotten below, so it lives for
+                    // the process lifetime, beyond CEF shutdown; this timer runs
+                    // on the main thread.
+                    unsafe {
+                        page_shared.set_page_parent(engine_cef::PageParent {
+                            view: Retained::as_ptr(&c) as usize,
+                            width,
+                            height,
+                        });
+                    }
+                    #[cfg(not(feature = "cef"))]
+                    let _ = (width, height);
                     // The parent view retains it; keep our reference for the process lifetime.
                     std::mem::forget(c);
                 }
@@ -249,10 +399,5 @@ fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::E
 
     slint::run_event_loop()?;
 
-    // Drop the UI first so no callback can send after the quit, then save.
-    SHELL.with(|cell| cell.borrow_mut().take());
-    drop(shell);
-    core.sender.quit();
-    let _ = core.thread.join();
     Ok(())
 }

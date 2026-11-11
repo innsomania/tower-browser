@@ -1,7 +1,9 @@
 {
   "allow": [
-    "crates/**",
-    ".github/**",
+    "crates/",
+    ".github/",
+    "scripts/run-cef.sh",
+    ".apex/tasks/",
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",
