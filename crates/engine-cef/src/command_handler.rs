@@ -1,203 +1,90 @@
-//! Command handling for CEF engine (stub).
+//! Runs engine commands on the UI thread.
 
-use std::sync::Arc;
+use std::ffi::c_void;
 
-use engine_api::{DownloadId, EngineCommand, EngineError, EngineEvent, Url};
-use tokio::sync::mpsc;
+use cef::{
+    BrowserSettings, CefString, ImplBrowser, ImplBrowserHost, ImplFrame, Rect, RuntimeStyle,
+    WindowInfo, browser_host_create_browser_sync,
+};
+use engine_api::{EngineCommand, EngineEvent, Url, ViewId};
 
-use crate::view_map::ViewMap;
-use cef::{ImplBrowser, ImplDownloadItemCallback, ImplFrame};
+use crate::{Inner, PageParent, client};
 
-/// Handles commands from the core to the engine.
-pub struct CommandHandler {
-    view_map: Arc<ViewMap>,
-    event_sink: Arc<dyn engine_api::EventSink>,
-    download_sender: mpsc::UnboundedSender<DownloadCommand>,
-}
-
-#[derive(Debug)]
-enum DownloadCommand {
-    Pause { id: DownloadId },
-    Resume { id: DownloadId },
-    Cancel { id: DownloadId },
-}
-
-impl CommandHandler {
-    pub fn new(view_map: Arc<ViewMap>, event_sink: Arc<dyn engine_api::EventSink>) -> Self {
-        let (download_sender, mut download_receiver) = mpsc::unbounded_channel();
-
-        // Spawn download command processor
-        let view_map_clone = view_map.clone();
-        let _event_sink_clone = event_sink.clone();
-        tokio::spawn(async move {
-            while let Some(cmd) = download_receiver.recv().await {
-                match cmd {
-                    DownloadCommand::Pause { id } => {
-                        if let Some(callback) = view_map_clone.get_download_callback(id) {
-                            callback.pause();
-                        }
-                    }
-                    DownloadCommand::Resume { id } => {
-                        if let Some(callback) = view_map_clone.get_download_callback(id) {
-                            callback.resume();
-                        }
-                    }
-                    DownloadCommand::Cancel { id } => {
-                        if let Some(callback) = view_map_clone.get_download_callback(id) {
-                            callback.cancel();
-                        }
-                    }
-                }
-            }
-        });
-
-        Self {
-            view_map,
-            event_sink,
-            download_sender,
-        }
-    }
-
-    pub fn execute(&self, command: EngineCommand) -> Result<(), EngineError> {
+impl Inner {
+    /// Runs one command. Must be called on the UI thread with the page
+    /// parent set. Failures are reported to the log and, for loads, as events.
+    pub(crate) fn run(&self, command: EngineCommand, parent: PageParent) {
         match command {
-            EngineCommand::CreateView {
-                view,
-                url,
-                visible: _visible,
-            } => {
-                self.view_map.insert(view, url.clone(), None);
-                self.emit(EngineEvent::ViewCreated { view });
-                self.emit(EngineEvent::LoadStarted {
-                    view,
-                    url: url.clone(),
-                });
-                Ok(())
+            EngineCommand::CreateView { view, url, visible } => {
+                self.create_view(view, &url, visible, parent);
             }
             EngineCommand::Navigate { view, url } => {
-                if let Some(browser) = self.view_map.get_browser(view) {
-                    if let Some(frame) = browser.main_frame() {
-                        let cef_string: cef::CefStringUtf16 = url.to_string().as_str().into();
-                        frame.load_url(Some(&cef_string));
-                    }
-                    self.view_map.update_url(view, url.clone());
-                    self.emit(EngineEvent::LoadStarted { view, url });
-                } else {
-                    return Err(EngineError::UnknownView(view));
+                match self.views.browser(view).and_then(|b| b.main_frame()) {
+                    Some(frame) => frame.load_url(Some(&CefString::from(url.as_str()))),
+                    None => tracing::warn!("navigate: view {view:?} has no browser"),
                 }
-                Ok(())
-            }
-            EngineCommand::Reload { view } => {
-                if let Some(browser) = self.view_map.get_browser(view) {
-                    browser.reload();
-                    let url = self
-                        .view_map
-                        .get(view)
-                        .map(|v| v.url)
-                        .unwrap_or_else(|| Url::parse("about:blank").unwrap());
-                    self.emit(EngineEvent::LoadStarted { view, url });
-                } else {
-                    return Err(EngineError::UnknownView(view));
-                }
-                Ok(())
-            }
-            EngineCommand::Stop { view } => {
-                if let Some(browser) = self.view_map.get_browser(view) {
-                    browser.stop_load();
-                } else {
-                    return Err(EngineError::UnknownView(view));
-                }
-                Ok(())
-            }
-            EngineCommand::GoBack { view } => {
-                if let Some(browser) = self.view_map.get_browser(view) {
-                    browser.go_back();
-                } else {
-                    return Err(EngineError::UnknownView(view));
-                }
-                Ok(())
-            }
-            EngineCommand::GoForward { view } => {
-                if let Some(browser) = self.view_map.get_browser(view) {
-                    browser.go_forward();
-                } else {
-                    return Err(EngineError::UnknownView(view));
-                }
-                Ok(())
             }
             EngineCommand::SetVisible { view, visible } => {
-                self.view_map.set_visible(view, visible);
-                Ok(())
+                if let Some(host) = self.views.browser(view).and_then(|b| b.host()) {
+                    #[cfg(target_os = "macos")]
+                    // SAFETY: `host` belongs to a browser still in the view map
+                    // (not closed), so `window_handle` is its live `NSView*`;
+                    // commands run on the main (CEF UI) thread from `pump`.
+                    unsafe {
+                        crate::native_mac::set_hidden(host.window_handle(), !visible);
+                    }
+                    host.was_hidden(i32::from(!visible));
+                }
             }
-            EngineCommand::Freeze { view } => self.view_map.freeze(view),
-            EngineCommand::Unfreeze { view } => self.view_map.unfreeze(view),
-            EngineCommand::Discard { view } => self.view_map.discard(view),
             EngineCommand::CloseView { view } => {
-                self.view_map.remove(view);
-                self.emit(EngineEvent::ViewClosed { view });
-                Ok(())
+                match self.views.browser(view).and_then(|b| b.host()) {
+                    Some(host) => host.close_browser(1),
+                    // No browser (failed or never created): forget the view here.
+                    None => self.emit(EngineEvent::ViewClosed { view }),
+                }
             }
-            EngineCommand::RequestMemoryReport => {
-                // Stub memory report
-                let processes = vec![
-                    engine_api::ProcessMemory {
-                        kind: engine_api::ProcessKind::Browser,
-                        bytes: 100_000_000,
-                        views: vec![],
-                    },
-                    engine_api::ProcessMemory {
-                        kind: engine_api::ProcessKind::Renderer,
-                        bytes: 50_000_000,
-                        views: vec![],
-                    },
-                ];
-                self.emit(EngineEvent::MemoryReport(engine_api::MemoryReport {
-                    processes,
-                }));
-                Ok(())
-            }
-            EngineCommand::StartDownload { view: _, url } => {
-                let download_id = self.view_map.allocate_download_id();
-                self.emit(EngineEvent::DownloadRequested {
-                    id: download_id,
-                    view: None,
-                    url: url.clone(),
-                    suggested_name: "download".to_string(),
-                    mime: None,
-                    total_bytes: None,
-                });
-                Ok(())
-            }
-            EngineCommand::SetDownloadPath { id, path } => {
-                self.view_map.set_download_path(id, path);
-                // The path will be used when CEF calls on_before_download again
-                Ok(())
-            }
-            EngineCommand::PauseDownload { id } => {
-                self.download_sender
-                    .send(DownloadCommand::Pause { id })
-                    .ok();
-                Ok(())
-            }
-            EngineCommand::ResumeDownload { id } => {
-                self.download_sender
-                    .send(DownloadCommand::Resume { id })
-                    .ok();
-                Ok(())
-            }
-            EngineCommand::CancelDownload { id } => {
-                self.download_sender
-                    .send(DownloadCommand::Cancel { id })
-                    .ok();
-                Ok(())
-            }
-            _ => {
-                // Non-exhaustive enum - handle future variants
-                Ok(())
-            }
+            // Everything else is rejected in `execute` before it is queued.
+            _ => {}
         }
     }
 
-    fn emit(&self, event: EngineEvent) {
-        self.event_sink.emit(event);
+    fn create_view(&self, view: ViewId, url: &Url, visible: bool, parent: PageParent) {
+        let mut window_info = WindowInfo {
+            runtime_style: RuntimeStyle::ALLOY,
+            ..WindowInfo::default()
+        }
+        .set_as_child(
+            parent.view as *mut c_void,
+            &Rect {
+                x: 0,
+                y: 0,
+                width: parent.width,
+                height: parent.height,
+            },
+        );
+        window_info.hidden = i32::from(!visible);
+        let mut client = client::new_client(view, &self.shared());
+        let created = browser_host_create_browser_sync(
+            Some(&window_info),
+            Some(&mut client),
+            Some(&CefString::from(url.as_str())),
+            Some(&BrowserSettings::default()),
+            None,
+            None,
+        );
+        match created {
+            // `on_after_created` normally stored it already; this makes it certain.
+            Some(browser) => self.views.set_browser(view, browser),
+            None => {
+                tracing::error!("CEF could not create a browser for {view:?}");
+                self.emit(EngineEvent::LoadFailed {
+                    view,
+                    url: url.clone(),
+                    error: "the engine could not create a browser".to_owned(),
+                });
+                // Nothing will ever close this view, so forget it now.
+                self.emit(EngineEvent::ViewClosed { view });
+            }
+        }
     }
 }

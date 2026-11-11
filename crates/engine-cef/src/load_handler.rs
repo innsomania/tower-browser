@@ -1,41 +1,73 @@
-//! Load handler for CEF events.
+//! Load start, end and failure of a view's main frame.
 
-use engine_api::{EngineEvent, ViewId, Url};
-use cef::{LoadHandler, Browser, Frame, Request, Response, Callback};
-use tracing::{debug, info, warn};
+use std::sync::Arc;
 
-use crate::view_map::ViewMap;
+use cef::{Browser, CefString, Errorcode, Frame, ImplFrame, LoadHandler, TransitionType, *};
+use engine_api::{EngineEvent, Url, ViewId};
 
-pub struct LoadHandlerImpl {
-    view_id: ViewId,
-    event_sink: Arc<dyn Fn(EngineEvent) + Send + Sync>,
-    view_map: Arc<ViewMap>,
+use crate::Inner;
+
+fn main_frame_url(frame: &Frame) -> Option<Url> {
+    Url::parse(&CefString::from(&frame.url()).to_string()).ok()
 }
 
-impl LoadHandlerImpl {
-    pub fn new(
-        view_id: ViewId,
-        event_sink: Arc<dyn Fn(EngineEvent) + Send + Sync>,
-        view_map: Arc<ViewMap>,
-    ) -> Self {
-        Self { view_id, event_sink, view_map }
+wrap_load_handler! {
+    pub struct OxiraLoadHandler {
+        view: ViewId,
+        inner: Arc<Inner>,
     }
 
-    fn emit(&self, event: EngineEvent) {
-        (self.event_sink)(event);
-    }
-}
+    impl LoadHandler {
+        fn on_load_start(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _transition_type: TransitionType,
+        ) {
+            if let Some(frame) = frame
+                && frame.is_main() == 1
+                && let Some(url) = main_frame_url(frame)
+            {
+                self.inner.emit(EngineEvent::LoadStarted { view: self.view, url });
+            }
+        }
 
-impl cef::LoadHandler for LoadHandlerImpl {
-    fn on_loading_state_change(&self, _browser: &cef::Browser, _is_loading: bool, _can_go_back: bool, _can_go_forward: bool) {
-    }
+        fn on_load_end(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: ::std::os::raw::c_int,
+        ) {
+            if let Some(frame) = frame
+                && frame.is_main() == 1
+                && let Some(url) = main_frame_url(frame)
+            {
+                self.inner.emit(EngineEvent::LoadFinished { view: self.view, url });
+            }
+        }
 
-    fn on_load_start(&self, _browser: &cef::Browser, _frame: &cef::Frame, _transition_type: cef::TransitionType) {
-    }
-
-    fn on_load_end(&self, _browser: &cef::Browser, _frame: &cef::Frame, _http_status_code: i32) {
-    }
-
-    fn on_load_error(&self, _browser: &cef::Browser, _frame: &cef::Frame, _error_code: cef::Errorcode, _error_text: &str, _failed_url: &str) {
+        fn on_load_error(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            error_code: Errorcode,
+            error_text: Option<&CefString>,
+            failed_url: Option<&CefString>,
+        ) {
+            // A navigation replaced by a newer one is not an error.
+            if error_code == Errorcode::ABORTED {
+                return;
+            }
+            if frame.is_some_and(|f| f.is_main() == 1)
+                && let Some(url) = failed_url.and_then(|u| Url::parse(&u.to_string()).ok())
+            {
+                let text = error_text.map(ToString::to_string).unwrap_or_default();
+                self.inner.emit(EngineEvent::LoadFailed {
+                    view: self.view,
+                    url,
+                    error: format!("{text} ({})", error_code.get_raw()),
+                });
+            }
+        }
     }
 }
