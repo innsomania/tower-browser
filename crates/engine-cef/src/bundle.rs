@@ -2,6 +2,7 @@
 //! `Contents/Frameworks` and the helper apps next to it (CEF's own
 //! `build_util`). The framework is copied from the folder named by
 //! [`location::CEF_DIR_ENV`](crate::location::CEF_DIR_ENV) when set, else from `CEF_PATH`.
+//! The app icon comes from `resources/mac/Oxira.icns`.
 
 use std::path::{Path, PathBuf};
 
@@ -32,5 +33,6 @@ pub fn build(stage: &Path, out: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let version = semver::Version::new(0, 1, 0);
     let info = BundleInfo::new(APP_NAME, "app.oxira.browser", APP_NAME, "English", version);
-    bundle(out, stage, APP_NAME, HELPER_FILE, None, info).map_err(|e| e.to_string())
+    let resources = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
+    bundle(out, stage, APP_NAME, HELPER_FILE, resources, info).map_err(|e| e.to_string())
 }

@@ -74,6 +74,10 @@ impl CefRuntime {
         }
         std::fs::create_dir_all(cache_dir).map_err(|e| EngineStartError::Cache(e.to_string()))?;
         let settings = settings(&dir, cache_dir);
+        #[cfg(target_os = "macos")]
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            crate::native_mac::install_app_protocol(mtm);
+        }
         if initialize(
             Some(args.as_main_args()),
             Some(&settings),

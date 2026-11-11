@@ -4,10 +4,10 @@ CEF (Chromium Embedded Framework 156) engine for Oxira. Real: starts CEF, create
 per view inside a native parent view, navigates, reports load/URL/title events, and turns popups into new tabs
 (`NewViewRequested`; CEF's own popup is cancelled). A view whose browser cannot be created gets `LoadFailed`,
 then `ViewClosed`. **Stub** (rejected as unsupported): reload, stop, back, forward (task 37), freeze, unfreeze,
-discard, memory report, downloads.
+discard, memory report, downloads; request policy (ignored, not rejected).
 
 - **Run it:** `scripts/run-cef.sh` from the repo root builds `ui-shell --features cef`, bundles `target/cef-app/Oxira.app`
-  (framework + helper apps) and launches it. Default builds never use CEF.
+  (framework + helper apps; icon from `resources/mac/Oxira.icns`) and launches it. Default builds never use CEF.
 - **Where CEF is found at run time:** one place, `src/location.rs`: `OXIRA_CEF_DIR` if set, else the bundle's
   `Contents/Frameworks`.
 
