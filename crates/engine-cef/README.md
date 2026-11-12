@@ -3,8 +3,8 @@
 CEF (Chromium Embedded Framework 156) engine for Oxira. Real: starts CEF, creates one browser
 per view inside a native parent view, navigates, reloads, stops, goes back and forward, reports load/URL/title events and back/forward availability (`NavigationStateChanged`), and turns popups into new tabs
 (`NewViewRequested`; CEF's own popup is cancelled). A view whose browser cannot be created gets `LoadFailed`,
-then `ViewClosed`. **Stub** (rejected as unsupported): freeze, unfreeze,
-discard, memory report, downloads; request policy (ignored, not rejected).
+then `ViewClosed`. **Downloads:** page downloads and `StartDownload` (CEF `start_download`; any open view if none is given, else `DownloadFailed`) emit `DownloadRequested`; CEF writes nothing until `SetDownloadPath`, then streams exactly to that path (no rename). Progress, pause, resume, cancel (deletes the partial file), finish and failure (network errors are resumable) are reported as `Download*` events; ids are CEF's download ids. A pause sent before CEF's first update for a download is ignored. **Stub** (rejected as unsupported): freeze, unfreeze,
+discard, memory report; request policy (ignored, not rejected).
 
 - **Closing:** closing a tab closes only its browser (`do_close` detaches the view; the Oxira window stays open).
 - **Run it:** `scripts/run-cef.sh` from the repo root builds `ui-shell --features cef`, bundles `target/cef-app/Oxira.app`

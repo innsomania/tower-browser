@@ -12,9 +12,10 @@
 //! new tab. A view whose browser cannot be created gets `LoadFailed`, then
 //! `ViewClosed`.
 //!
+//! Downloads work: see `download_handler`.
+//!
 //! Still a stub (rejected with `EngineError::Unsupported`, capabilities
-//! `false`): freeze, unfreeze, discard, memory reports, downloads, request
-//! policy.
+//! `false`): freeze, unfreeze, discard, memory reports, request policy.
 //!
 //! The app (UI thread) owns the pump: it creates a [`CefRuntime`], hands the
 //! parent view to [`CefShared::set_page_parent`] and calls [`CefShared::pump`]
@@ -33,6 +34,7 @@ mod cef_init;
 mod client;
 mod command_handler;
 mod display_handler;
+mod download_handler;
 mod life_span_handler;
 mod load_handler;
 pub mod location;
@@ -83,6 +85,7 @@ pub(crate) struct Inner {
     queue: Mutex<VecDeque<EngineCommand>>,
     known: Mutex<HashSet<ViewId>>,
     parent: Mutex<Option<PageParent>>,
+    downloads: Mutex<download_handler::Downloads>,
     me: OnceLock<Weak<Inner>>,
 }
 
@@ -121,6 +124,7 @@ impl CefShared {
             queue: Mutex::new(VecDeque::new()),
             known: Mutex::new(HashSet::new()),
             parent: Mutex::new(None),
+            downloads: Mutex::new(download_handler::Downloads::default()),
             me: OnceLock::new(),
         });
         let _ = inner.me.set(Arc::downgrade(&inner));
@@ -188,9 +192,12 @@ impl BrowserEngine for CefEngine {
     }
 
     fn capabilities(&self) -> EngineCapabilities {
-        // Freeze, discard, memory reports, downloads and request interception
-        // are stubs: not offered.
-        EngineCapabilities::default()
+        // Freeze, discard, memory reports and request interception are
+        // stubs: not offered.
+        EngineCapabilities {
+            downloads: true,
+            ..EngineCapabilities::default()
+        }
     }
 
     fn execute(&self, command: EngineCommand) -> Result<(), EngineError> {
@@ -226,7 +233,20 @@ impl BrowserEngine for CefEngine {
                 EngineCommand::RequestMemoryReport => {
                     return Err(EngineError::Unsupported("memory report (stub)"));
                 }
-                _ => return Err(EngineError::Unsupported("downloads (stub)")),
+                EngineCommand::StartDownload {
+                    view: Some(view), ..
+                } => {
+                    if !known.contains(view) {
+                        return Err(EngineError::UnknownView(*view));
+                    }
+                }
+                // Unknown ids are ignored when the command runs.
+                EngineCommand::StartDownload { view: None, .. }
+                | EngineCommand::SetDownloadPath { .. }
+                | EngineCommand::PauseDownload { .. }
+                | EngineCommand::ResumeDownload { .. }
+                | EngineCommand::CancelDownload { .. } => {}
+                _ => return Err(EngineError::Unsupported("unknown command")),
             }
         }
         lock(&inner.queue).push_back(command);
@@ -257,8 +277,14 @@ mod tests {
     }
 
     #[test]
-    fn offers_no_stub_capability() {
-        assert_eq!(engine().capabilities(), EngineCapabilities::default());
+    fn offers_only_working_capabilities() {
+        assert_eq!(
+            engine().capabilities(),
+            EngineCapabilities {
+                downloads: true,
+                ..EngineCapabilities::default()
+            }
+        );
         assert_eq!(engine().name(), "cef");
     }
 
@@ -327,12 +353,36 @@ mod tests {
             e.execute(EngineCommand::RequestMemoryReport),
             Err(EngineError::Unsupported(_))
         ));
-        assert!(matches!(
+    }
+
+    #[test]
+    fn download_commands_are_queued() {
+        let e = engine();
+        let id = engine_api::DownloadId(1);
+        assert!(
             e.execute(EngineCommand::StartDownload {
                 view: None,
                 url: url()
+            })
+            .is_ok()
+        );
+        assert_eq!(
+            e.execute(EngineCommand::StartDownload {
+                view: Some(ViewId(9)),
+                url: url()
             }),
-            Err(EngineError::Unsupported(_))
-        ));
+            Err(EngineError::UnknownView(ViewId(9)))
+        );
+        assert!(e.execute(EngineCommand::PauseDownload { id }).is_ok());
+        assert!(e.execute(EngineCommand::ResumeDownload { id }).is_ok());
+        assert!(e.execute(EngineCommand::CancelDownload { id }).is_ok());
+        assert!(
+            e.execute(EngineCommand::SetDownloadPath {
+                id,
+                path: "/tmp/x".into()
+            })
+            .is_ok()
+        );
+        assert_eq!(lock(&e.shared.0.queue).len(), 5);
     }
 }
