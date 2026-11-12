@@ -1,13 +1,16 @@
 # engine-cef
 
 CEF (Chromium Embedded Framework 156) engine for Oxira. Real: starts CEF, creates one browser
-per view inside a native parent view, navigates, reports load/URL/title events, and turns popups into new tabs
+per view inside a native parent view, navigates, reloads, stops, goes back and forward, reports load/URL/title events and back/forward availability (`NavigationStateChanged`), and turns popups into new tabs
 (`NewViewRequested`; CEF's own popup is cancelled). A view whose browser cannot be created gets `LoadFailed`,
-then `ViewClosed`. **Stub** (rejected as unsupported): reload, stop, back, forward (task 37), freeze, unfreeze,
+then `ViewClosed`. **Stub** (rejected as unsupported): freeze, unfreeze,
 discard, memory report, downloads; request policy (ignored, not rejected).
 
+- **Closing:** closing a tab closes only its browser (`do_close` detaches the view; the Oxira window stays open).
 - **Run it:** `scripts/run-cef.sh` from the repo root builds `ui-shell --features cef`, bundles `target/cef-app/Oxira.app`
   (framework + helper apps; icon from `resources/mac/Oxira.icns`) and launches it. Default builds never use CEF.
+- **Message pump:** CEF asks for work through `on_schedule_message_pump_work` (`src/message_pump.rs`); the main queue runs `do_message_loop_work` after the delay (never re-entrant, never after shutdown starts). The 33 ms UI timer is only the fallback and runs queued commands.
+- **Optimized app:** `scripts/run-cef.sh --release` (optionally with `--build-only`) builds and bundles from `target/release`.
 - **Where CEF is found at run time:** one place, `src/location.rs`: `OXIRA_CEF_DIR` if set, else the bundle's
   `Contents/Frameworks`.
 

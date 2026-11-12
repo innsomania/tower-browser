@@ -323,11 +323,12 @@ fn show_and_run(
 
     shell.window.show()?;
 
-    // CEF does its work on this thread: pump it about 60 times a second.
+    // CEF does its work on this thread: CEF schedules its own work; this timer is the
+    // fallback (CEF's maximum delay, 1/30 s) and runs queued engine commands.
     #[cfg(feature = "cef")]
     {
         let shared = cef_shared.clone();
-        *pump_out = Some(native_timer::start(0.016, move || shared.pump()));
+        *pump_out = Some(native_timer::start(0.033, move || shared.pump()));
     }
     #[cfg(feature = "cef")]
     let page_shared = cef_shared.clone();

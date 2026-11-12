@@ -24,6 +24,18 @@ impl Inner {
                     None => tracing::warn!("navigate: view {view:?} has no browser"),
                 }
             }
+            EngineCommand::Reload { view } => {
+                self.with_browser(view, "reload", |b| b.reload());
+            }
+            EngineCommand::Stop { view } => {
+                self.with_browser(view, "stop", |b| b.stop_load());
+            }
+            EngineCommand::GoBack { view } => {
+                self.with_browser(view, "go back", |b| b.go_back());
+            }
+            EngineCommand::GoForward { view } => {
+                self.with_browser(view, "go forward", |b| b.go_forward());
+            }
             EngineCommand::SetVisible { view, visible } => {
                 if let Some(host) = self.views.browser(view).and_then(|b| b.host()) {
                     #[cfg(target_os = "macos")]
@@ -45,6 +57,13 @@ impl Inner {
             }
             // Everything else is rejected in `execute` before it is queued.
             _ => {}
+        }
+    }
+
+    fn with_browser(&self, view: ViewId, what: &str, f: impl FnOnce(&mut cef::Browser)) {
+        match self.views.browser(view) {
+            Some(mut browser) => f(&mut browser),
+            None => tracing::warn!("{what}: view {view:?} has no browser"),
         }
     }
 

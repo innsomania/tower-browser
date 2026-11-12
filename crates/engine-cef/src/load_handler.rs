@@ -18,6 +18,20 @@ wrap_load_handler! {
     }
 
     impl LoadHandler {
+        fn on_loading_state_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            _is_loading: ::std::os::raw::c_int,
+            can_go_back: ::std::os::raw::c_int,
+            can_go_forward: ::std::os::raw::c_int,
+        ) {
+            self.inner.emit(EngineEvent::NavigationStateChanged {
+                view: self.view,
+                can_go_back: can_go_back == 1,
+                can_go_forward: can_go_forward == 1,
+            });
+        }
+
         fn on_load_start(
             &self,
             _browser: Option<&mut Browser>,

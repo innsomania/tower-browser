@@ -2,16 +2,19 @@
 //!
 //! What works: starting CEF with an external message pump, one real browser
 //! per `CreateView` as a native child of a parent view the app provides,
-//! `Navigate`, `SetVisible` (needed so only the active tab shows),
-//! `CloseView` (needed for shutdown), and the events `ViewCreated`, `LoadStarted`, `LoadFinished`,
-//! `LoadFailed`, `UrlChanged`, `TitleChanged`, `ViewClosed`. A popup request
+//! `Navigate`, `Reload`, `Stop`, `GoBack`, `GoForward`, `SetVisible` (needed so
+//! only the active tab shows), `CloseView` (needed for shutdown), and the events
+//! `ViewCreated`, `LoadStarted`, `LoadFinished`, `LoadFailed`, `UrlChanged`,
+//! `TitleChanged`, `NavigationStateChanged` (back/forward availability),
+//! `ViewClosed`. Closing a tab closes only its browser, never the Oxira window
+//! (`do_close` detaches the browser's view). A popup request
 //! is cancelled in CEF and reported as `NewViewRequested`, so the app opens a
 //! new tab. A view whose browser cannot be created gets `LoadFailed`, then
 //! `ViewClosed`.
 //!
 //! Still a stub (rejected with `EngineError::Unsupported`, capabilities
-//! `false`): reload, stop, back, forward (task 37), freeze, unfreeze, discard,
-//! memory reports, downloads, request policy.
+//! `false`): freeze, unfreeze, discard, memory reports, downloads, request
+//! policy.
 //!
 //! The app (UI thread) owns the pump: it creates a [`CefRuntime`], hands the
 //! parent view to [`CefShared::set_page_parent`] and calls [`CefShared::pump`]
@@ -33,6 +36,7 @@ mod display_handler;
 mod life_span_handler;
 mod load_handler;
 pub mod location;
+mod message_pump;
 #[cfg(target_os = "macos")]
 mod native_mac;
 mod view_map;
@@ -136,7 +140,7 @@ impl CefShared {
     }
 
     /// Runs queued commands and one round of CEF work. UI thread only; call
-    /// it about every 16 ms.
+    /// it about every 33 ms (CEF's own scheduled pumps run in between).
     pub fn pump(&self) {
         let parent = *lock(&self.0.parent);
         if let Some(parent) = parent {
@@ -147,7 +151,7 @@ impl CefShared {
                 self.0.run(command, parent);
             }
         }
-        cef::do_message_loop_work();
+        message_pump::do_work();
     }
 
     pub(crate) fn close_all(&self) {
@@ -200,19 +204,15 @@ impl BrowserEngine for CefEngine {
                     }
                 }
                 EngineCommand::Navigate { view, .. }
+                | EngineCommand::Reload { view }
+                | EngineCommand::Stop { view }
+                | EngineCommand::GoBack { view }
+                | EngineCommand::GoForward { view }
                 | EngineCommand::SetVisible { view, .. }
                 | EngineCommand::CloseView { view } => {
                     if !known.contains(view) {
                         return Err(EngineError::UnknownView(*view));
                     }
-                }
-                EngineCommand::Reload { .. }
-                | EngineCommand::Stop { .. }
-                | EngineCommand::GoBack { .. }
-                | EngineCommand::GoForward { .. } => {
-                    return Err(EngineError::Unsupported(
-                        "reload/stop/back/forward (stub, task 37)",
-                    ));
                 }
                 EngineCommand::Freeze { .. } => {
                     return Err(EngineError::Unsupported("freeze (stub)"));
@@ -288,10 +288,39 @@ mod tests {
     }
 
     #[test]
+    fn navigation_commands_are_queued_for_known_views_only() {
+        let e = engine();
+        let v = ViewId(1);
+        let all = |view| {
+            [
+                EngineCommand::Reload { view },
+                EngineCommand::Stop { view },
+                EngineCommand::GoBack { view },
+                EngineCommand::GoForward { view },
+            ]
+        };
+        for c in all(v) {
+            assert_eq!(e.execute(c), Err(EngineError::UnknownView(v)));
+        }
+        assert!(
+            e.execute(EngineCommand::CreateView {
+                view: v,
+                url: url(),
+                visible: true
+            })
+            .is_ok()
+        );
+        for c in all(v) {
+            assert!(e.execute(c).is_ok());
+        }
+        assert_eq!(lock(&e.shared.0.queue).len(), 5);
+    }
+
+    #[test]
     fn stubs_are_rejected_not_faked() {
         let e = engine();
         assert!(matches!(
-            e.execute(EngineCommand::GoBack { view: ViewId(1) }),
+            e.execute(EngineCommand::Freeze { view: ViewId(1) }),
             Err(EngineError::Unsupported(_))
         ));
         assert!(matches!(

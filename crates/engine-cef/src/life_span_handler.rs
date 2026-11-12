@@ -50,6 +50,27 @@ wrap_life_span_handler! {
             1
         }
 
+        /// Closing one tab must not close the Oxira window. Returning `false`
+        /// would make CEF send `performClose:` to the browser's top-level
+        /// parent window (the whole app). Returning `true` instead, and
+        /// completing the close "by proceeding with window/view hierarchy
+        /// tear-down", detaches this browser's view; CEF then calls
+        /// `on_before_close`.
+        fn do_close(&self, browser: Option<&mut Browser>) -> std::os::raw::c_int {
+            #[cfg(target_os = "macos")]
+            if let Some(browser) = browser
+                && let Some(host) = browser.host()
+            {
+                // SAFETY: CEF calls this on the UI thread (the main thread, as
+                // CEF is pumped from it); the browser is closing and its view
+                // is still alive until it is removed here.
+                unsafe { crate::native_mac::remove_from_superview(host.window_handle()) };
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = browser;
+            1
+        }
+
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
             self.inner.views.remove(self.view);
             self.inner.emit(EngineEvent::ViewClosed { view: self.view });
