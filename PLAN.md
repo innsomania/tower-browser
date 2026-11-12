@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M4 Coding 3/4 (approved order: CEF first, then tasks 24-25)
+Stage: M4 Coding (order: M4 38-42, then M3 24-25, then M5, then M6)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -17,7 +17,7 @@ Stage: M4 Coding 3/4 (approved order: CEF first, then tasks 24-25)
 - Later milestones: adblock 0.13.5 (MPL-2.0) in M2; UI choice among slint 1.18.1 / gpui 0.2.2 / iced 0.14.0 in M3; cef 156.2.0 in M4.
 
 ## Roadmap
-- M1 Foundation (this plan) · M2 Privacy + resource engine + downloads + settings · M3 UI · M4 CEF package · M5 Signing, updater, engine package download
+- M1 Foundation (this plan) · M2 Privacy + resource engine + downloads + settings · M3 UI · M4 CEF package · M5 Signing, updater, engine package download · M6 Smoothness and history (last)
 
 ## Tasks
 - [x] 0. Install Rust 1.99.1 via rustup (check: `rustc --version`)
@@ -122,17 +122,29 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-06: Claude took over from Nemotron. User approved M4 before tasks 24-25, in four steps: isolate engine-cef, CEF foundation, first real page (34-36), navigation (37). Step 1 done: engine-cef excluded from the workspace because it failed clippy, fmt and its test run; empty cef.tar.bz2 removed. fmt and clippy clean, 261 tests pass. Creative Assets left untracked pending a user decision. Next: CEF foundation.
 - 2026-11-07: Step 2 done: cef crate downloads and links CEF into crates/engine-cef/cef-sdk (ignored); build.rs, reqwest and tar removed with user approval; framework load test added. engine-cef: fmt and clippy clean, 2 tests pass. Workspace: 261 pass. CI does not cover engine-cef yet. User: the shipped product is a small installer that downloads everything from a server, so do not hardcode the CEF location. Next: first real page (34-36).
 - 2026-11-11: Step 3 (34-36) done: real CEF pages in the window; popups open as new tabs; CEF shuts down on every exit path; failed views are forgotten; macOS app now implements CEF's app protocol (fixed the isHandlingSendEvent crash); app icon from the user's logo. engine-cef 5+1 and ui-shell 21+6 tests pass, fmt/clippy/doc clean, 30 s CEF run quits cleanly. YouTube Music re-tested on a throwaway profile: the page draws and plays in a full-screen capture; a single-window capture (screencapture -l) shows the page area black, so black there is not proof of a bug. No crash in the log. Next: task 37 (navigation).
+- 2026-11-11 (later): 37a-37c done and checked (navigation, scheduled pump, tab close; idle CPU ~0.5%, quit 0.1 s); installed to /Applications. User reports stutter everywhere and YouTube video stutters; split 37d-37f approved ("basla"). Next: 37d measurement.
+- 2026-11-12: 37d measurement partial (idle only; worker's synthetic input misfired, screenshots deleted, /.apex/tasks/ git-ignored). User moved 37d-37f to new phase M6 at the end (M5 name already used by the roadmap). Next: task 38.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
 - [x] 35. UI thread message loop: integrate `cef_do_message_loop_work()` at ~60 FPS; external message pump.
 - [x] 36. Native window handle: pass `NSView*` from ui-shell to engine-cef via `EngineCommand::CreateView`.
-- [ ] 37. Navigation & history on real CEF: `Navigate/GoBack/GoForward/Reload/Stop` → CEF frame APIs; `LoadHandler` emits `LoadStarted/LoadFinished/LoadError`; history recorded on `LoadFinished`.
+- [x] 37. Navigation & history on real CEF (history part moved to M6 37f): `Navigate/GoBack/GoForward/Reload/Stop` → CEF frame APIs; `LoadHandler` emits `LoadStarted/LoadFinished/LoadError`; history recorded on `LoadFinished`.
+  - [x] 37a. Back/forward/reload/stop on CEF (check: engine-cef + ui-shell checks) — worker: heavy
+  - [x] 37b. Scheduled message pump, release build (check: idle CPU under 1%, quit under 10 s) — worker: heavy
+  - [x] 37c. Closing a tab keeps the app open (check: in-app) — worker: heavy
+  - 37d-37f moved to phase M6 at the end of the plan (user, 2026-11-12).
 - [ ] 38. Downloads with real CEF: `DownloadHandler` streams to `.part`; pause/resume/cancel via `CefDownloadItem`; byte-range resume; quarantine flag; progress updates.
 - [ ] 39. Resource management with real CEF: `RenderProcessHandler` reports actual process memory; `core-resource` plan() freezes via `WasHidden(1)` / unfreezes via `WasHidden(0)`; discard via `CloseBrowser(true)`.
 - [ ] 40. Privacy on real requests: `RequestHandler::OnBeforeResourceLoad` calls `PrivacyEngine::decide()`; blocked requests emit `ResourceBlocked`; counters update.
 - [ ] 41. Session restore with real pages: restore creates CEF browsers; lazy load (only active tab loads); `LoadFinished` records history.
 - [ ] 42. Smoke test: `cargo run --release` opens window; type `https://github.com` → page loads; back/forward works; open 20 tabs → memory under budget; download a file → appears in panel with progress; quit → restart restores tabs.
+
+
+## M6: Smoothness and history (remaining 37 work, moved to the end by the user on 2026-11-12: "geriye kalan 37 leri ayri bir faz ac ve en sona yerlestir")
+- [ ] 37d. Measure stutter: GPU status, YouTube dropped frames, main-thread load (check: ui report with numbers) — worker: ui
+- [ ] 37e. Fix the measured cause of stutter (check: video plays without dropped-frame bursts, scroll smooth) — worker: heavy
+- [ ] 37f. Record history on LoadFinished (check: unit test + in-app) — worker: focused
 
 ## Notes
 - The cef crate 156.2.0 uses a macro-based API (`wrap_load_handler!`, `wrap_life_span_handler!`, `wrap_client!`, etc.) for handler implementations. Task 34 requires rewriting handlers using these macros.

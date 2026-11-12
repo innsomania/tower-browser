@@ -22,6 +22,22 @@ pub unsafe fn set_hidden(handle: *mut c_void, hidden: bool) {
     view.setHidden(hidden);
 }
 
+/// Removes a browser's native view from its parent view (the window's
+/// view hierarchy tear-down that CEF's `DoClose` requires). A null handle is
+/// ignored.
+///
+/// # Safety
+/// `handle` must be null or the live `NSView*` of a browser whose close is in
+/// progress. Must be called on the main thread.
+pub unsafe fn remove_from_superview(handle: *mut c_void) {
+    let Some(ptr) = NonNull::new(handle) else {
+        return;
+    };
+    // SAFETY: the caller guarantees `handle` is a live `NSView*` on the main thread.
+    let view: &NSView = unsafe { ptr.cast::<NSView>().as_ref() };
+    view.removeFromSuperview();
+}
+
 // ---- CefAppProtocol -------------------------------------------------------
 //
 // CEF on macOS requires the shared application object to implement

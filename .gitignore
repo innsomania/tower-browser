@@ -5,3 +5,6 @@
 .claude/settings.local.json
 Icon?
 /crates/engine-cef/target
+
+# Apex task files, throwaway test profiles and screenshots (never commit)
+/.apex/tasks/

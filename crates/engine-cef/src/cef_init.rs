@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cef::args::Args;
-use cef::{CefString, LogSeverity, Settings, do_message_loop_work, execute_process, initialize};
+use cef::{CefString, LogSeverity, Settings, execute_process, initialize};
 
 use crate::location::{self, FRAMEWORK_BINARY, FRAMEWORK_DIR_NAME, Role};
 use crate::{CefShared, EngineStartError};
@@ -78,15 +78,17 @@ impl CefRuntime {
         if let Some(mtm) = objc2::MainThreadMarker::new() {
             crate::native_mac::install_app_protocol(mtm);
         }
+        let mut app = crate::message_pump::app();
         if initialize(
             Some(args.as_main_args()),
             Some(&settings),
-            None,
+            Some(&mut app),
             std::ptr::null_mut(),
         ) != 1
         {
             return Err(EngineStartError::Initialize);
         }
+        crate::message_pump::activate();
         Ok(Self {
             shared: CefShared::new(),
             _args: args,
@@ -105,9 +107,10 @@ impl CefRuntime {
         self.shared.close_all();
         let deadline = Instant::now() + Duration::from_secs(3);
         while !self.shared.is_idle() && Instant::now() < deadline {
-            do_message_loop_work();
+            crate::message_pump::do_work();
             std::thread::sleep(Duration::from_millis(10));
         }
+        crate::message_pump::deactivate();
         cef::shutdown();
         let _ = cef::unload_library();
     }

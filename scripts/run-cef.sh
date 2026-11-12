@@ -2,7 +2,9 @@
 # Builds Oxira with the real CEF engine, wraps it in the macOS app bundle CEF
 # needs (Oxira.app with the framework and helper apps) and launches it.
 #
-#   scripts/run-cef.sh [--build-only] [ui-shell options, e.g. --private]
+#   scripts/run-cef.sh [--release] [--build-only] [ui-shell options, e.g. --private]
+#
+# --release builds optimized binaries (target/release); without it the build is debug.
 #
 # Where CEF comes from: OXIRA_CEF_DIR if set (a folder that directly contains
 # "Chromium Embedded Framework.framework"), else crates/engine-cef/cef-sdk
@@ -15,20 +17,31 @@ cd "$root"
 
 export CEF_PATH="${CEF_PATH:-$root/crates/engine-cef/cef-sdk}"
 
-cargo build -p ui-shell --features cef --bins
+profile=debug
+release_flag=()
+build_only=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --release) profile=release; release_flag=(--release); shift ;;
+    --build-only) build_only=1; shift ;;
+    *) break ;;
+  esac
+done
+
+cargo build ${release_flag[@]+"${release_flag[@]}"} -p ui-shell --features cef --bins
 
 stage="$root/target/cef-app/stage"
 rm -rf "$stage"
 mkdir -p "$stage"
-cp target/debug/ui-shell "$stage/Oxira"
-cp target/debug/oxira-helper "$stage/oxira-helper"
+cp target/$profile/ui-shell "$stage/Oxira"
+cp target/$profile/oxira-helper "$stage/oxira-helper"
 
 rm -rf "$root/target/cef-app/Oxira.app"
-target/debug/oxira-bundle "$stage" "$root/target/cef-app" >/dev/null
+target/$profile/oxira-bundle "$stage" "$root/target/cef-app" >/dev/null
 app="$root/target/cef-app/Oxira.app"
 echo "bundle: $app"
 
-if [ "${1:-}" = "--build-only" ]; then
+if [ "$build_only" = 1 ]; then
   exit 0
 fi
 # Run the program directly (not via `open`) so options and output reach the terminal.
