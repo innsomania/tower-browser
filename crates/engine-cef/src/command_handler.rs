@@ -55,6 +55,11 @@ impl Inner {
                     None => self.emit(EngineEvent::ViewClosed { view }),
                 }
             }
+            EngineCommand::StartDownload { view, url } => self.start_download(view, &url),
+            EngineCommand::SetDownloadPath { id, path } => self.set_download_path(id, &path),
+            EngineCommand::PauseDownload { id } => self.pause_download(id),
+            EngineCommand::ResumeDownload { id } => self.resume_download(id),
+            EngineCommand::CancelDownload { id } => self.cancel_download(id),
             // Everything else is rejected in `execute` before it is queued.
             _ => {}
         }
