@@ -3,28 +3,64 @@
 use std::ffi::c_void;
 
 use cef::{
-    BrowserSettings, CefString, ImplBrowser, ImplBrowserHost, ImplFrame, Rect, RuntimeStyle,
-    WindowInfo, browser_host_create_browser_sync,
+    BrowserSettings, CefString, ImplBrowser, ImplBrowserHost, ImplFrame, ImplTaskManager, Rect,
+    RuntimeStyle, TaskInfo, TaskManager, WindowInfo, browser_host_create_browser_sync,
+    task_manager_get,
 };
 use engine_api::{EngineCommand, EngineEvent, Url, ViewId};
 
-use crate::{Inner, PageParent, client};
+use crate::resource::{self, TaskRow};
+use crate::{Inner, PageParent, client, lock};
+
+thread_local! {
+    /// The task manager refreshes process memory only while an instance is
+    /// alive, so one is kept on the UI thread from the first command until
+    /// shutdown (a fresh one per report would always read 0).
+    static TASK_MANAGER: std::cell::RefCell<Option<TaskManager>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Drops the kept task manager. UI thread; call before CEF shuts down.
+pub(crate) fn release_task_manager() {
+    TASK_MANAGER.with(|m| m.borrow_mut().take());
+}
+
+fn task_manager() -> Option<TaskManager> {
+    TASK_MANAGER.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.is_none() {
+            *m = task_manager_get();
+        }
+        m.clone()
+    })
+}
 
 impl Inner {
     /// Runs one command. Must be called on the UI thread with the page
     /// parent set. Failures are reported to the log and, for loads, as events.
     pub(crate) fn run(&self, command: EngineCommand, parent: PageParent) {
+        // Starts the memory refresh early, so the first report has numbers.
+        let _ = task_manager();
         match command {
             EngineCommand::CreateView { view, url, visible } => {
+                lock(&self.slots).create(view, &url, visible);
                 self.create_view(view, &url, visible, parent);
             }
             EngineCommand::Navigate { view, url } => {
+                lock(&self.slots).set_url(view, &url);
+                if self.revive(view, Some(&url), parent) {
+                    return;
+                }
                 match self.views.browser(view).and_then(|b| b.main_frame()) {
                     Some(frame) => frame.load_url(Some(&CefString::from(url.as_str()))),
                     None => tracing::warn!("navigate: view {view:?} has no browser"),
                 }
             }
             EngineCommand::Reload { view } => {
+                // A discarded view reloads its last committed URL in a new browser.
+                if self.revive(view, None, parent) {
+                    return;
+                }
                 self.with_browser(view, "reload", |b| b.reload());
             }
             EngineCommand::Stop { view } => {
@@ -37,6 +73,7 @@ impl Inner {
                 self.with_browser(view, "go forward", |b| b.go_forward());
             }
             EngineCommand::SetVisible { view, visible } => {
+                lock(&self.slots).set_visible(view, visible);
                 if let Some(host) = self.views.browser(view).and_then(|b| b.host()) {
                     #[cfg(target_os = "macos")]
                     // SAFETY: `host` belongs to a browser still in the view map
@@ -55,6 +92,19 @@ impl Inner {
                     None => self.emit(EngineEvent::ViewClosed { view }),
                 }
             }
+            EngineCommand::Freeze { view } => {
+                if lock(&self.slots).freeze(view) {
+                    resource::diag(|| format!("freeze {view:?}"));
+                    self.with_browser_host(view, "freeze", |h| h.was_hidden(1));
+                }
+            }
+            EngineCommand::Unfreeze { view } => {
+                if lock(&self.slots).unfreeze(view) {
+                    self.with_browser_host(view, "unfreeze", |h| h.was_hidden(0));
+                }
+            }
+            EngineCommand::Discard { view } => self.discard(view),
+            EngineCommand::RequestMemoryReport => self.memory_report(),
             EngineCommand::StartDownload { view, url } => self.start_download(view, &url),
             EngineCommand::SetDownloadPath { id, path } => self.set_download_path(id, &path),
             EngineCommand::PauseDownload { id } => self.pause_download(id),
@@ -70,6 +120,79 @@ impl Inner {
             Some(mut browser) => f(&mut browser),
             None => tracing::warn!("{what}: view {view:?} has no browser"),
         }
+    }
+
+    fn with_browser_host(&self, view: ViewId, what: &str, f: impl FnOnce(&cef::BrowserHost)) {
+        match self.views.browser(view).and_then(|b| b.host()) {
+            Some(host) => f(&host),
+            None => tracing::warn!("{what}: view {view:?} has no browser"),
+        }
+    }
+
+    /// Frees the view's renderer memory but keeps the view known: the
+    /// browser is closed (without a `ViewClosed`) and a later `Navigate` or
+    /// `Reload` creates a new one. The shared renderer process is not killed;
+    /// it exits by itself when its last browser closes.
+    fn discard(&self, view: ViewId) {
+        let Some(browser) = self.views.browser(view) else {
+            tracing::warn!("discard: view {view:?} has no browser");
+            return;
+        };
+        let committed = browser
+            .main_frame()
+            .and_then(|f| Url::parse(&CefString::from(&f.url()).to_string()).ok())
+            .filter(|u| u.as_str() != "about:blank");
+        {
+            let mut slots = lock(&self.slots);
+            if !slots.discard(view, committed) {
+                return;
+            }
+            slots.mark_discarding(browser.identifier());
+        }
+        // Out of the map first: commands and reports no longer see it.
+        self.views.remove(view);
+        resource::diag(|| format!("discard {view:?}"));
+        if let Some(host) = browser.host() {
+            host.close_browser(1);
+        }
+    }
+
+    /// If `view` is discarded, creates a new browser for it in the same
+    /// native slot and returns true. `url` overrides the remembered URL.
+    fn revive(&self, view: ViewId, url: Option<&Url>, parent: PageParent) -> bool {
+        let Some(slot) = lock(&self.slots).begin_revive(view, url.cloned()) else {
+            return false;
+        };
+        resource::diag(|| format!("revive {view:?} at {}", slot.url));
+        self.create_view(view, &slot.url, slot.visible, parent);
+        lock(&self.slots).take_reviving(view);
+        true
+    }
+
+    /// Answers `RequestMemoryReport` from CEF's task manager (UI thread).
+    fn memory_report(&self) {
+        let Some(manager) = task_manager() else {
+            tracing::warn!("memory report: no task manager");
+            self.emit(EngineEvent::MemoryReport(
+                engine_api::MemoryReport::default(),
+            ));
+            return;
+        };
+        let mut ids = vec![0_i64; manager.tasks_count()];
+        manager.task_ids_list(Some(&mut ids));
+        let tasks: Vec<TaskRow> = ids
+            .into_iter()
+            .filter_map(|id| read_task(&manager, id))
+            .collect();
+        let view_tasks: Vec<(ViewId, i64)> = self
+            .views
+            .all()
+            .into_iter()
+            .map(|(view, browser)| (view, manager.task_id_for_browser_id(browser.identifier())))
+            .collect();
+        let report = resource::build_report(&tasks, &view_tasks);
+        resource::diag(|| format!("memory report {:?}", report.processes));
+        self.emit(EngineEvent::MemoryReport(report));
     }
 
     fn create_view(&self, view: ViewId, url: &Url, visible: bool, parent: PageParent) {
@@ -111,4 +234,27 @@ impl Inner {
             }
         }
     }
+}
+
+/// Reads one task from the task manager.
+///
+/// `cef` 156's `ImplTaskManager::task_info` copies the struct it is given and
+/// never writes the answer back (every field stays zero), so the C function
+/// is called directly.
+fn read_task(manager: &TaskManager, id: i64) -> Option<TaskRow> {
+    let raw = manager.get_raw();
+    // SAFETY: `raw` is the live `cef_task_manager_t` that `manager` keeps
+    // alive; `get_task_info` is its own function pointer, called on the UI
+    // thread with a properly sized (`size` set) out struct.
+    let (ok, info) = unsafe {
+        let get = (*raw).get_task_info?;
+        let mut info: cef::sys::_cef_task_info_t = TaskInfo::default().into();
+        let ok = get(raw, id, &mut info);
+        (ok, TaskInfo::from(info))
+    };
+    (ok == 1).then(|| TaskRow {
+        id,
+        kind: resource::process_kind(info.type_),
+        memory: info.memory,
+    })
 }

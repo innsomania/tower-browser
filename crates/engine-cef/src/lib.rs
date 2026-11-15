@@ -14,8 +14,11 @@
 //!
 //! Downloads work: see `download_handler`.
 //!
+//! Resource management works: see `resource` and the README (freeze,
+//! unfreeze, discard with revive on `Navigate`/`Reload`, memory reports).
+//!
 //! Still a stub (rejected with `EngineError::Unsupported`, capabilities
-//! `false`): freeze, unfreeze, discard, memory reports, request policy.
+//! `false`): request policy.
 //!
 //! The app (UI thread) owns the pump: it creates a [`CefRuntime`], hands the
 //! parent view to [`CefShared::set_page_parent`] and calls [`CefShared::pump`]
@@ -41,6 +44,7 @@ pub mod location;
 mod message_pump;
 #[cfg(target_os = "macos")]
 mod native_mac;
+mod resource;
 mod view_map;
 
 #[cfg(target_os = "macos")]
@@ -86,6 +90,7 @@ pub(crate) struct Inner {
     known: Mutex<HashSet<ViewId>>,
     parent: Mutex<Option<PageParent>>,
     downloads: Mutex<download_handler::Downloads>,
+    pub(crate) slots: Mutex<resource::Slots>,
     me: OnceLock<Weak<Inner>>,
 }
 
@@ -97,6 +102,7 @@ impl Inner {
     pub(crate) fn emit(&self, event: EngineEvent) {
         if let EngineEvent::ViewClosed { view } = &event {
             lock(&self.known).remove(view);
+            lock(&self.slots).remove(*view);
         }
         if let Some(sink) = self.sink.get() {
             sink.emit(event);
@@ -125,6 +131,7 @@ impl CefShared {
             known: Mutex::new(HashSet::new()),
             parent: Mutex::new(None),
             downloads: Mutex::new(download_handler::Downloads::default()),
+            slots: Mutex::new(resource::Slots::default()),
             me: OnceLock::new(),
         });
         let _ = inner.me.set(Arc::downgrade(&inner));
@@ -168,7 +175,12 @@ impl CefShared {
     }
 
     pub(crate) fn is_idle(&self) -> bool {
-        self.0.views.is_empty()
+        let idle = self.0.views.is_empty() && !lock(&self.0.slots).closing_for_discard();
+        if idle {
+            // Shutdown is waiting for this; CEF must not still hold our task manager.
+            command_handler::release_task_manager();
+        }
+        idle
     }
 }
 
@@ -192,10 +204,12 @@ impl BrowserEngine for CefEngine {
     }
 
     fn capabilities(&self) -> EngineCapabilities {
-        // Freeze, discard, memory reports and request interception are
-        // stubs: not offered.
+        // Request interception is a stub: not offered.
         EngineCapabilities {
             downloads: true,
+            freeze: true,
+            discard: true,
+            memory_report: true,
             ..EngineCapabilities::default()
         }
     }
@@ -216,23 +230,15 @@ impl BrowserEngine for CefEngine {
                 | EngineCommand::GoBack { view }
                 | EngineCommand::GoForward { view }
                 | EngineCommand::SetVisible { view, .. }
+                | EngineCommand::Freeze { view }
+                | EngineCommand::Unfreeze { view }
+                | EngineCommand::Discard { view }
                 | EngineCommand::CloseView { view } => {
                     if !known.contains(view) {
                         return Err(EngineError::UnknownView(*view));
                     }
                 }
-                EngineCommand::Freeze { .. } => {
-                    return Err(EngineError::Unsupported("freeze (stub)"));
-                }
-                EngineCommand::Unfreeze { .. } => {
-                    return Err(EngineError::Unsupported("unfreeze (stub)"));
-                }
-                EngineCommand::Discard { .. } => {
-                    return Err(EngineError::Unsupported("discard (stub)"));
-                }
-                EngineCommand::RequestMemoryReport => {
-                    return Err(EngineError::Unsupported("memory report (stub)"));
-                }
+                EngineCommand::RequestMemoryReport => {}
                 EngineCommand::StartDownload {
                     view: Some(view), ..
                 } => {
@@ -282,6 +288,9 @@ mod tests {
             engine().capabilities(),
             EngineCapabilities {
                 downloads: true,
+                freeze: true,
+                discard: true,
+                memory_report: true,
                 ..EngineCapabilities::default()
             }
         );
@@ -343,16 +352,35 @@ mod tests {
     }
 
     #[test]
-    fn stubs_are_rejected_not_faked() {
+    fn resource_commands_are_queued_for_known_views_only() {
         let e = engine();
-        assert!(matches!(
-            e.execute(EngineCommand::Freeze { view: ViewId(1) }),
-            Err(EngineError::Unsupported(_))
-        ));
-        assert!(matches!(
-            e.execute(EngineCommand::RequestMemoryReport),
-            Err(EngineError::Unsupported(_))
-        ));
+        let v = ViewId(1);
+        for c in [
+            EngineCommand::Freeze { view: v },
+            EngineCommand::Unfreeze { view: v },
+            EngineCommand::Discard { view: v },
+        ] {
+            assert_eq!(e.execute(c), Err(EngineError::UnknownView(v)));
+        }
+        assert!(e.execute(EngineCommand::RequestMemoryReport).is_ok());
+        assert!(
+            e.execute(EngineCommand::CreateView {
+                view: v,
+                url: url(),
+                visible: true
+            })
+            .is_ok()
+        );
+        for c in [
+            EngineCommand::Freeze { view: v },
+            EngineCommand::Freeze { view: v },
+            EngineCommand::Unfreeze { view: v },
+            EngineCommand::Discard { view: v },
+            EngineCommand::Discard { view: v },
+        ] {
+            assert!(e.execute(c).is_ok());
+        }
+        assert_eq!(lock(&e.shared.0.queue).len(), 7);
     }
 
     #[test]

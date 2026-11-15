@@ -37,6 +37,16 @@ impl ViewMap {
         self.lock().remove(&view)
     }
 
+    /// Removes the view's browser only if it is the one with `browser_id`
+    /// (a revived view may already hold a newer browser).
+    pub fn remove_if_same(&self, view: ViewId, browser_id: i32) {
+        use cef::ImplBrowser;
+        let mut map = self.lock();
+        if map.get(&view).is_some_and(|b| b.identifier() == browser_id) {
+            map.remove(&view);
+        }
+    }
+
     pub fn all(&self) -> Vec<(ViewId, Browser)> {
         self.lock().iter().map(|(v, b)| (*v, b.clone())).collect()
     }
