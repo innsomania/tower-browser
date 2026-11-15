@@ -176,8 +176,9 @@ fn start_core(
         .spawn(move || {
             runtime.block_on(async move {
                 let mut config = BrowserConfig::new(data_dir);
-                // No filter-list download at start.
-                config.filter_auto_update = false;
+                // Keep filter lists current: app-core updates them in the background at start (never
+                // blocks the window; core-filters ETag/age rules decide). `--smoke` stays offline.
+                config.filter_auto_update = !smoke;
                 let started = Browser::start(config, make_engine).await;
                 let (handle, report) = match started {
                     Ok(started) => started,
