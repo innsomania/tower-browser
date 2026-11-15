@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M4 Coding (order: M4 38-42, then M7 Design, then M3 24-25, then M5, then M6)
+Stage: M7 Design D3 (order: M4 done, then M7 Design, then M3 24-25, then M5, then M6)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -134,6 +134,8 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-15: Task 42 smoke run (user did address, back/forward, download; 20-tab wake via new `--wake-tabs` ui-shell test option, task 42a, checked: fmt, clippy with and without cef, ui-shell 22+6 and workspace tests pass). Results in task 42 line. Not ticked: page view width bug on a large window, downloads panel waits for task 24.
 - 2026-11-15: Task 42b done: page view width bug fixed in engine-cef (current container size at create, autoresizing + was_resized). Checked by planner: engine-cef fmt/clippy/26 tests, ui-shell clippy (cef), 262 workspace tests; same large-window profile now fills the width. Task 42 closed, M4 done. Next: M7 Design (D1).
 - 2026-11-15: Task 42c done (user report "reklam cikiyor"): the app now updates filter lists in the background at start (`--smoke` stays offline). Checked by planner: fmt, ui-shell clippy (cef), workspace tests, CEF build; fresh profile got lists in 4 s, second run blocked 28 CNN ad/tracker requests. Next: M7 Design (D1).
+- 2026-11-15: M7 plan approved ("devam etsene"). D1 done with the user over several mockup rounds: top safe-area band with floating glass pills; left = window buttons only; centre island sized to its content with auto site groups, active tab title next to its group, URL hidden until click (domain on hover), search pill on its left (Spotlight-style panel), new-tab pill on its right; right pill = shield count, download ring, menu (line icons); group click expands the island as a list over the page; all three color directions ship as themes plus user colors. Next: D2 design tokens and mockups.
+- 2026-11-15: D2 done: design brief, tokens (3 themes x light/dark, motion table) and HTML mockups in `crates/ui-shell/design/` (root `design/` was outside the allowed paths). User added: no blocked count in the right pill, shield click opens a privacy popover; animations must be implemented (user: "animasyonalri da unutma"). Planner fixes: centred SVG "+", settings top-bar overflow, removed non-existent "clear history" in downloads. Approved by the user ("evet guzel"). Next: D3 apply the look to ui-shell.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -156,10 +158,10 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - [ ] 37e. Fix the measured cause of stutter (check: video plays without dropped-frame bursts, scroll smooth) — worker: heavy
 - [x] 37f. Record history on LoadFinished (check: unit test + in-app) — worker: focused (done in task 41)
 
-## M7: Design (opened by the user on 2026-11-15: "ayri bir tasarim fazi ac"; placement after M4 and before M3 24-25 approved by the user on 2026-11-15: "bu duzende ileryelim"; tasks below are a proposal, plan approval needed when we reach it)
+## M7: Design (opened by the user on 2026-11-15: "ayri bir tasarim fazi ac"; placement after M4 and before M3 24-25 approved by the user on 2026-11-15: "bu duzende ileryelim"; tasks below approved by the user on 2026-11-15: "devam etsene")
 Done when: the window, tab strip, address bar and the planned settings and downloads screens follow one approved look built from the logo in `Creative Assets/`, in light and dark mode.
-- [ ] D1. Design brief: ask the user about style, colors and references; propose 2-3 directions from the logo (check: user picks one) — planner
-- [ ] D2. Design tokens and mockups for window, tabs, address bar, settings, downloads (check: user approves mockups) — worker: ui
+- [x] D1. Design brief: ask the user about style, colors and references; propose 2-3 directions from the logo (check: user picks one) — planner. Result: all three directions ship as themes (A Obsidyen, B Grafit+Bronz, C Kutup) plus user colors; layout approved by the user ("evet boyle iyi").
+- [x] D2. Design tokens and mockups for window, tabs, address bar, settings, downloads (check: user approves mockups) — worker: ui. Result: `crates/ui-shell/design/` (README, tokens, mockups topbar/settings/downloads, 3 themes x light/dark); approved by the user ("evet guzel").
 - [ ] D3. Apply the look to `ui-shell` (check: builds, view-model tests pass) — worker: heavy
 - [ ] D4. Visual check in the running app, light and dark (check: ui worker report with window-only screenshots) — worker: ui
 
