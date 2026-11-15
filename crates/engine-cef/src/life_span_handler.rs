@@ -5,7 +5,7 @@ use std::sync::Arc;
 use cef::{Browser, CefString, Frame, LifeSpanHandler, *};
 use engine_api::{EngineEvent, Url, ViewId};
 
-use crate::Inner;
+use crate::{Inner, lock};
 
 wrap_life_span_handler! {
     pub struct OxiraLifeSpanHandler {
@@ -17,7 +17,10 @@ wrap_life_span_handler! {
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             if let Some(browser) = browser {
                 self.inner.views.set_browser(self.view, browser.clone());
-                self.inner.emit(EngineEvent::ViewCreated { view: self.view });
+                // A revive after a discard is not a new tab for the app.
+                if !lock(&self.inner.slots).take_reviving(self.view) {
+                    self.inner.emit(EngineEvent::ViewCreated { view: self.view });
+                }
             }
         }
 
@@ -71,7 +74,16 @@ wrap_life_span_handler! {
             1
         }
 
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            let id = browser.map(|b| b.identifier());
+            // A browser closed by `Discard` is not a tab close: the view
+            // lives on, possibly already with a new browser.
+            if let Some(id) = id
+                && lock(&self.inner.slots).take_discarding(id)
+            {
+                self.inner.views.remove_if_same(self.view, id);
+                return;
+            }
             self.inner.views.remove(self.view);
             self.inner.emit(EngineEvent::ViewClosed { view: self.view });
         }

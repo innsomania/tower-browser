@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M4 Coding (order: M4 38-42, then M3 24-25, then M5, then M6)
+Stage: M4 Coding (order: M4 38-42, then M7 Design, then M3 24-25, then M5, then M6)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -17,7 +17,7 @@ Stage: M4 Coding (order: M4 38-42, then M3 24-25, then M5, then M6)
 - Later milestones: adblock 0.13.5 (MPL-2.0) in M2; UI choice among slint 1.18.1 / gpui 0.2.2 / iced 0.14.0 in M3; cef 156.2.0 in M4.
 
 ## Roadmap
-- M1 Foundation (this plan) · M2 Privacy + resource engine + downloads + settings · M3 UI · M4 CEF package · M5 Signing, updater, engine package download · M6 Smoothness and history (last)
+- M1 Foundation (this plan) · M2 Privacy + resource engine + downloads + settings · M3 UI · M4 CEF package · M5 Signing, updater, engine package download · M6 Smoothness and history (last) · M7 Design (after M4, before M3 24-25)
 
 ## Tasks
 - [x] 0. Install Rust 1.99.1 via rustup (check: `rustc --version`)
@@ -125,6 +125,9 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-11 (later): 37a-37c done and checked (navigation, scheduled pump, tab close; idle CPU ~0.5%, quit 0.1 s); installed to /Applications. User reports stutter everywhere and YouTube video stutters; split 37d-37f approved ("basla"). Next: 37d measurement.
 - 2026-11-12: 37d measurement partial (idle only; worker's synthetic input misfired, screenshots deleted, /.apex/tasks/ git-ignored). User moved 37d-37f to new phase M6 at the end (M5 name already used by the roadmap). Next: task 38.
 - 2026-11-12: Task 38 code done: engine-cef download handler (request, path hand-off, progress, pause, resume, cancel, finish, failure), `downloads` capability on; old uncompiled draft replaced. Checked by planner: engine-cef fmt/clippy/13 tests/doc, workspace fmt, ui-shell clippy with and without cef, workspace tests all pass. In-app (throwaway profile): a 1 MB page download finished, file size right, row `completed`, no .part left. Pause/resume/cancel covered by unit tests only, not a live run. Next: task 39.
+- 2026-11-15: Task 39 code done: engine-cef freeze (`was_hidden(1)`), unfreeze (respects `SetVisible`), discard (browser closed silently, view kept, revived by `Navigate`/`Reload`), memory report from the CEF task manager; capabilities `freeze`, `discard`, `memory_report` on; two old uncompiled stubs deleted. Live (throwaway profile): real per-process bytes, views grouped; discarded view left the report and revived on reload; `ViewClosed` only on close. Freeze did not lower renderer memory (CEF limit, documented). Found: cef 156 `task_info` wrapper returns zeros (raw call used).
+- 2026-11-15: User opened a separate design phase ("ayri bir tasarim fazi ac"): M7 Design (D1-D4) added. Placement (after M4, before M3 24-25) is the planner's proposal; the user has not confirmed it yet.
+- 2026-11-15: User approved ("bu duzende ileryelim"): M7 Design runs after M4 and before M3 24-25; task 39 closed with its 20-tab memory check moved to task 42. Task 39 checked by planner: engine-cef fmt/clippy/20 tests/doc, workspace fmt, ui-shell clippy (cef), 261 workspace tests pass. Next: task 40.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -136,7 +139,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
   - [x] 37c. Closing a tab keeps the app open (check: in-app) — worker: heavy
   - 37d-37f moved to phase M6 at the end of the plan (user, 2026-11-12).
 - [x] 38. Downloads with real CEF: `DownloadHandler` streams to `.part`; pause/resume/cancel via `CefDownloadItem`; byte-range resume; quarantine flag; progress updates. Not done: byte-range resume after an app restart (a half-finished download still restarts from the beginning, see `app-core/src/actor/downloads.rs`); same-session resume works through CEF. Live pause/resume/cancel not yet tried in the app.
-- [ ] 39. Resource management with real CEF: `RenderProcessHandler` reports actual process memory; `core-resource` plan() freezes via `WasHidden(1)` / unfreezes via `WasHidden(0)`; discard via `CloseBrowser(true)`.
+- [x] 39. Resource management with real CEF: `RenderProcessHandler` reports actual process memory; `core-resource` plan() freezes via `WasHidden(1)` / unfreezes via `WasHidden(0)`; discard via `CloseBrowser(true)`. Not done: no live run through the app's own planner or the CLI (the CLI drives a mock engine and restored background tabs start discarded, so no live background tab existed without input); freeze, discard and revive were run live through a temporary engine-side script (since removed). `RenderProcessHandler` was not needed: memory comes from the browser-process task manager. The 20-tab memory-budget check moved to task 42 (user, 2026-11-15: "bu duzende ileryelim").
 - [ ] 40. Privacy on real requests: `RequestHandler::OnBeforeResourceLoad` calls `PrivacyEngine::decide()`; blocked requests emit `ResourceBlocked`; counters update.
 - [ ] 41. Session restore with real pages: restore creates CEF browsers; lazy load (only active tab loads); `LoadFinished` records history.
 - [ ] 42. Smoke test: `cargo run --release` opens window; type `https://github.com` → page loads; back/forward works; open 20 tabs → memory under budget; download a file → appears in panel with progress; quit → restart restores tabs.
@@ -146,6 +149,13 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - [ ] 37d. Measure stutter: GPU status, YouTube dropped frames, main-thread load (check: ui report with numbers) — worker: ui
 - [ ] 37e. Fix the measured cause of stutter (check: video plays without dropped-frame bursts, scroll smooth) — worker: heavy
 - [ ] 37f. Record history on LoadFinished (check: unit test + in-app) — worker: focused
+
+## M7: Design (opened by the user on 2026-11-15: "ayri bir tasarim fazi ac"; placement after M4 and before M3 24-25 approved by the user on 2026-11-15: "bu duzende ileryelim"; tasks below are a proposal, plan approval needed when we reach it)
+Done when: the window, tab strip, address bar and the planned settings and downloads screens follow one approved look built from the logo in `Creative Assets/`, in light and dark mode.
+- [ ] D1. Design brief: ask the user about style, colors and references; propose 2-3 directions from the logo (check: user picks one) — planner
+- [ ] D2. Design tokens and mockups for window, tabs, address bar, settings, downloads (check: user approves mockups) — worker: ui
+- [ ] D3. Apply the look to `ui-shell` (check: builds, view-model tests pass) — worker: heavy
+- [ ] D4. Visual check in the running app, light and dark (check: ui worker report with window-only screenshots) — worker: ui
 
 ## Notes
 - The cef crate 156.2.0 uses a macro-based API (`wrap_load_handler!`, `wrap_life_span_handler!`, `wrap_client!`, etc.) for handler implementations. Task 34 requires rewriting handlers using these macros.
