@@ -43,6 +43,7 @@ impl Inner {
         let _ = task_manager();
         match command {
             EngineCommand::CreateView { view, url, visible } => {
+                resource::diag(|| format!("create {view:?} {url} visible={visible}"));
                 lock(&self.slots).create(view, &url, visible);
                 self.create_view(view, &url, visible, parent);
             }
