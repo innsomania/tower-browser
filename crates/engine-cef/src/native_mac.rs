@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
-use objc2_app_kit::NSView;
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 
 /// Shows or hides a browser's native view.
 ///
@@ -36,6 +36,43 @@ pub unsafe fn remove_from_superview(handle: *mut c_void) {
     // SAFETY: the caller guarantees `handle` is a live `NSView*` on the main thread.
     let view: &NSView = unsafe { ptr.cast::<NSView>().as_ref() };
     view.removeFromSuperview();
+}
+
+/// Current size of a view's bounds in whole points.
+///
+/// A null handle gives `None`.
+///
+/// # Safety
+/// `view` must be null or a live `NSView*`. Must be called on the main thread.
+pub unsafe fn view_size(view: *mut c_void) -> Option<(i32, i32)> {
+    let ptr = NonNull::new(view)?;
+    // SAFETY: the caller guarantees `view` is a live `NSView*` on the main thread.
+    let view: &NSView = unsafe { ptr.cast::<NSView>().as_ref() };
+    let size = view.bounds().size;
+    #[allow(clippy::cast_possible_truncation)]
+    Some((size.width as i32, size.height as i32))
+}
+
+/// Makes a browser's native view fill its parent now and follow every later
+/// parent resize: width and height autoresizing, frame equal to the parent's
+/// bounds. A null handle, or a view without a parent, is ignored.
+///
+/// # Safety
+/// `handle` must be null or the live `NSView*` of a browser that is still
+/// open. Must be called on the main thread.
+pub unsafe fn fill_parent(handle: *mut c_void) {
+    let Some(ptr) = NonNull::new(handle) else {
+        return;
+    };
+    // SAFETY: the caller guarantees `handle` is a live `NSView*` on the main thread.
+    let view: &NSView = unsafe { ptr.cast::<NSView>().as_ref() };
+    let Some(parent) = (unsafe { view.superview() }) else {
+        return;
+    };
+    view.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    view.setFrame(parent.bounds());
 }
 
 // ---- CefAppProtocol -------------------------------------------------------
