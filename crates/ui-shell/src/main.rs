@@ -1,7 +1,8 @@
 //! The browser window on app-core. By default the mock engine (no real pages);
 //! built with `--features cef` it uses the real CEF engine and shows pages in
 //! the window's page area (`scripts/run-cef.sh`). Profile flags as in `oxira-cli`: `--profile-name`,
-//! `--private`, `--profiles-root`. `--smoke` runs for 3 s, prints what
+//! `--private`, `--profiles-root`. `--wake-tabs` (test option) activates every
+//! restored tab once, about 1 s apart, then the tab that was active. `--smoke` runs for 3 s, prints what
 //! happened, then exits; on a profile with no saved tabs it first opens two.
 
 use std::cell::RefCell;
@@ -11,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app_core::{Browser, BrowserConfig};
+use app_core::{Browser, BrowserConfig, BrowserHandle, Lifecycle};
 use engine_api::{BrowserEngine, EventSink};
 #[cfg(not(feature = "cef"))]
 use engine_mock::MockEngine;
@@ -130,7 +131,41 @@ struct Core {
 /// Builds the engine on the core thread once the event sink exists.
 type EngineFactory = Box<dyn FnOnce(Arc<dyn EventSink>) -> Arc<dyn BrowserEngine> + Send>;
 
-fn start_core(data_dir: PathBuf, smoke: bool, make_engine: EngineFactory) -> Result<Core, String> {
+/// Test option `--wake-tabs`: activates every tab once in strip order through
+/// the same call a tab click uses, then the tab that was active at the start.
+/// Runs as a task on the core runtime, so the UI thread is never blocked.
+async fn wake_tabs(handle: BrowserHandle) {
+    let step = Duration::from_secs(1);
+    let Ok(tabs) = handle.tabs().await else {
+        return;
+    };
+    let original = tabs
+        .iter()
+        .find(|t| t.lifecycle == Lifecycle::Active)
+        .map(|t| t.id);
+    // Let the window and the page area come up first.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    for tab in &tabs {
+        // A tab closed in the meantime is skipped.
+        if let Err(err) = handle.activate(tab.id).await {
+            eprintln!("wake-tabs: skipped {:?}: {err}", tab.id);
+        }
+        tokio::time::sleep(step).await;
+    }
+    if let Some(id) = original
+        && let Err(err) = handle.activate(id).await
+    {
+        eprintln!("wake-tabs: original tab {id:?}: {err}");
+    }
+    println!("wake-tabs: done, {} tabs", tabs.len());
+}
+
+fn start_core(
+    data_dir: PathBuf,
+    smoke: bool,
+    wake: bool,
+    make_engine: EngineFactory,
+) -> Result<Core, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -164,6 +199,9 @@ fn start_core(data_dir: PathBuf, smoke: bool, make_engine: EngineFactory) -> Res
                             eprintln!("oxira: {err}");
                         }
                     }
+                }
+                if wake {
+                    tokio::spawn(wake_tabs(handle.clone()));
                 }
                 let bridge = Bridge::spawn(handle, |updates| {
                     // Hand the batch to the UI thread; no polling.
@@ -227,6 +265,7 @@ fn main() -> ExitCode {
 
 fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let smoke = options.smoke;
+    let wake = options.wake_tabs;
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .select()?;
@@ -248,6 +287,7 @@ fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::E
     // CEF must shut down on every exit path once it has started.
     let result = run_with_core(
         smoke,
+        wake,
         data_dir,
         make_engine,
         #[cfg(feature = "cef")]
@@ -262,11 +302,12 @@ fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::E
 /// before returning, whether the window ran or failed early.
 fn run_with_core(
     smoke: bool,
+    wake: bool,
     data_dir: PathBuf,
     make_engine: EngineFactory,
     #[cfg(feature = "cef")] cef_shared: &engine_cef::CefShared,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let core = start_core(data_dir, smoke, make_engine)?;
+    let core = start_core(data_dir, smoke, wake, make_engine)?;
     #[cfg(feature = "cef")]
     let mut pump = None;
     let result = run_window(

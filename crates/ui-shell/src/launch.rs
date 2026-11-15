@@ -5,8 +5,7 @@ use std::path::PathBuf;
 
 use core_profiles::{PrivateProfile, ProfileId, ProfileRegistry};
 
-pub const USAGE: &str =
-    "usage: ui-shell [--smoke] [--profile-name <name> | --private] [--profiles-root <dir>]";
+pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--profile-name <name> | --private] [--profiles-root <dir>]";
 
 /// Which profile to open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -23,6 +22,8 @@ pub enum Selection {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Options {
     pub smoke: bool,
+    /// Test option: after start, activate every restored tab once (a given twice is the same).
+    pub wake_tabs: bool,
     pub selection: Selection,
     /// Registry folder; default is the platform folder.
     pub root: Option<PathBuf>,
@@ -40,6 +41,7 @@ impl Options {
         while let Some(arg) = rest.next() {
             match arg.as_str() {
                 "--smoke" => options.smoke = true,
+                "--wake-tabs" => options.wake_tabs = true,
                 "--private" | "--profile-name" => {
                     if chosen {
                         return Err("use only one of --profile-name and --private".to_owned());
@@ -130,6 +132,15 @@ mod tests {
         assert_eq!(o.selection, Selection::Named("work".into()));
         assert_eq!(o.root, Some(PathBuf::from("/x")));
         assert_eq!(parse(&["--private"]).unwrap().selection, Selection::Private);
+    }
+
+    #[test]
+    fn wake_tabs_flag_is_off_by_default_and_idempotent() {
+        assert!(!parse(&[]).unwrap().wake_tabs);
+        assert!(parse(&["--wake-tabs"]).unwrap().wake_tabs);
+        let o = parse(&["--wake-tabs", "--smoke", "--wake-tabs"]).unwrap();
+        assert!(o.wake_tabs && o.smoke);
+        assert!(USAGE.contains("--wake-tabs"));
     }
 
     #[test]
