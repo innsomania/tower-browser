@@ -1,108 +1,294 @@
-//! Request handler for CEF resource interception.
+//! Subresource privacy checks on real requests.
+//!
+//! Each view's client hands CEF a request handler. CEF asks it for a
+//! resource request handler per request; `on_before_resource_load` then runs
+//! the policy the app installed with `set_request_policy` and cancels blocked
+//! requests. Main-frame navigations are never checked; iframes are.
 
-use engine_api::{EngineEvent, ViewId, Url, ResourceRequest, ResourceType, RequestDecision, EngineError};
-use cef::{RequestHandler, Browser, Frame, Request, Response, Callback, RequestCallback, ResourceHandler, ResourceSkipCallback};
-use tracing::{debug, warn};
-use url::Url as UrlParse;
+use std::sync::Arc;
 
-use crate::view_map::ViewMap;
+use cef::{
+    Browser, Callback, CefString, Frame, ImplBrowser, ImplFrame, ImplRequest, Request,
+    RequestHandler, ResourceRequestHandler, ReturnValue, *,
+};
+use engine_api::{
+    EngineEvent, RequestDecision, RequestPolicy, ResourceRequest, ResourceType, Url, ViewId,
+};
 
-pub struct RequestHandlerImpl {
-    view_id: ViewId,
-    event_sink: Arc<dyn Fn(EngineEvent) + Send + Sync>,
-    view_map: Arc<ViewMap>,
-    request_policy: Arc<std::sync::Mutex<Option<Arc<dyn engine_api::RequestPolicy>>>>,
-}
+use crate::{Inner, lock};
 
-impl RequestHandlerImpl {
-    pub fn new(
-        view_id: ViewId,
-        event_sink: Arc<dyn Fn(EngineEvent) + Send + Sync>,
-        view_map: Arc<ViewMap>,
-        request_policy: Arc<std::sync::Mutex<Option<Arc<dyn engine_api::RequestPolicy>>>>,
-    ) -> Self {
-        Self { view_id, event_sink, view_map, request_policy }
+/// Maps CEF's resource type. `None` for the main document, which is never
+/// checked.
+fn map_type(kind: cef::ResourceType) -> Option<ResourceType> {
+    if kind == cef::ResourceType::MAIN_FRAME
+        || kind == cef::ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME
+    {
+        return None;
     }
-
-    fn emit(&self, event: EngineEvent) {
-        (self.event_sink)(event);
-    }
-
-    fn convert_resource_type(cef_type: cef::ResourceType) -> ResourceType {
-        match cef_type {
-            cef::ResourceType::MainFrame | cef::ResourceType::SubFrame => ResourceType::Document,
-            cef::ResourceType::Script => ResourceType::Script,
-            cef::ResourceType::Stylesheet => ResourceType::Stylesheet,
-            cef::ResourceType::Image => ResourceType::Image,
-            cef::ResourceType::Font => ResourceType::Font,
-            cef::ResourceType::Media => ResourceType::Media,
-            cef::ResourceType::XmlHttpRequest | cef::ResourceType::Fetch => ResourceType::Xhr,
-            _ => ResourceType::Other,
-        }
-    }
-}
-
-impl cef::RequestHandler for RequestHandlerImpl {
-    fn on_before_resource_load(
-        &self,
-        _browser: &cef::Browser,
-        _frame: &cef::Frame,
-        request: &cef::Request,
-        callback: &cef::RequestCallback,
-    ) -> cef::ReturnValue {
-        let url_str = request.url().to_string();
-        let resource_type = Self::convert_resource_type(request.get_resource_type());
-
-        // Get first party URL (top frame)
-        let first_party = _frame.get_url().and_then(|u| Url::parse(&u).ok());
-
-        // Build resource request for policy check
-        let resource_request = ResourceRequest {
-            view: self.view_id,
-            url: match Url::parse(&url_str) {
-                Ok(u) => u,
-                Err(_) => return cef::ReturnValue::Continue,
-            },
-            resource_type,
-            first_party,
-        };
-
-        // Check policy
-        let decision = if let Some(policy) = self.request_policy.lock().unwrap().as_ref() {
-            policy.decide(&resource_request)
+    Some(
+        if kind == cef::ResourceType::SUB_FRAME
+            || kind == cef::ResourceType::NAVIGATION_PRELOAD_SUB_FRAME
+        {
+            ResourceType::Document
+        } else if kind == cef::ResourceType::SCRIPT {
+            ResourceType::Script
+        } else if kind == cef::ResourceType::STYLESHEET {
+            ResourceType::Stylesheet
+        } else if kind == cef::ResourceType::IMAGE || kind == cef::ResourceType::FAVICON {
+            ResourceType::Image
+        } else if kind == cef::ResourceType::FONT_RESOURCE {
+            ResourceType::Font
+        } else if kind == cef::ResourceType::MEDIA {
+            ResourceType::Media
+        } else if kind == cef::ResourceType::XHR {
+            ResourceType::Xhr
         } else {
-            RequestDecision::Allow
-        };
+            ResourceType::Other
+        },
+    )
+}
 
-        match decision {
-            RequestDecision::Block => {
-                debug!("Blocking request: {}", url_str);
-                // Note: ResourceBlocked event emission would need the URL
-                if let Ok(url) = Url::parse(&url_str) {
-                    // Emit event through event_sink if needed
-                }
-                callback.cancel(true);
-                cef::ReturnValue::Cancel
+/// Parses `url` and keeps only http(s) (`data:`, `blob:`, `chrome:`,
+/// `devtools:` and the like are never checked).
+fn checkable_url(url: &str) -> Option<Url> {
+    let url = Url::parse(url).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
+/// Runs `policy` once for a subresource and reports a block through `emit`.
+/// Returns whether the request must be cancelled.
+fn check(
+    policy: Option<Arc<dyn RequestPolicy>>,
+    view: ViewId,
+    url: &str,
+    resource_type: Option<ResourceType>,
+    first_party: impl FnOnce() -> Option<Url>,
+    emit: impl FnOnce(EngineEvent),
+) -> bool {
+    let (Some(policy), Some(resource_type), Some(url)) =
+        (policy, resource_type, checkable_url(url))
+    else {
+        return false;
+    };
+    let request = ResourceRequest {
+        view,
+        url,
+        resource_type,
+        first_party: first_party(),
+    };
+    match policy.decide(&request) {
+        RequestDecision::Block => {
+            crate::resource::diag(|| {
+                format!("blocked {resource_type:?} in {view:?}: {}", request.url)
+            });
+            emit(EngineEvent::ResourceBlocked {
+                view,
+                url: request.url,
+            });
+            true
+        }
+        _ => false,
+    }
+}
+
+wrap_resource_request_handler! {
+    struct OxiraResourceRequestHandler {
+        view: ViewId,
+        inner: Arc<Inner>,
+    }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            let Some(request) = request else {
+                return ReturnValue::CONTINUE;
+            };
+            // Clone the policy out so `decide` runs without the lock held.
+            let policy = lock(&self.inner.policy).clone();
+            let url = CefString::from(&request.url()).to_string();
+            let blocked = check(
+                policy,
+                self.view,
+                &url,
+                map_type(request.resource_type()),
+                || {
+                    let frame = browser.and_then(|b| b.main_frame())?;
+                    Url::parse(&CefString::from(&frame.url()).to_string()).ok()
+                },
+                |event| self.inner.emit(event),
+            );
+            if blocked {
+                ReturnValue::CANCEL
+            } else {
+                ReturnValue::CONTINUE
             }
-            RequestDecision::Allow => {
-                cef::ReturnValue::Continue
+        }
+    }
+}
+
+wrap_request_handler! {
+    pub struct OxiraRequestHandler {
+        view: ViewId,
+        inner: Arc<Inner>,
+    }
+
+    impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            Some(OxiraResourceRequestHandler::new(self.view, self.inner.clone()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Counting {
+        calls: AtomicUsize,
+        block: bool,
+        seen: Mutex<Vec<ResourceRequest>>,
+    }
+
+    impl Counting {
+        fn new(block: bool) -> Arc<Self> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+                block,
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl RequestPolicy for Counting {
+        fn decide(&self, request: &ResourceRequest) -> RequestDecision {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.seen.lock().unwrap().push(request.clone());
+            if self.block {
+                RequestDecision::Block
+            } else {
+                RequestDecision::Allow
             }
         }
     }
 
-    fn on_before_browse(
-        &self,
-        _browser: &cef::Browser,
-        _frame: &cef::Frame,
-        _request: &cef::Request,
-        _user_gesture: bool,
-        _is_redirect: bool,
-    ) -> bool {
-        // Allow all top-level navigation
-        false
+    fn run(
+        policy: Option<Arc<dyn RequestPolicy>>,
+        url: &str,
+        kind: cef::ResourceType,
+    ) -> (bool, Vec<EngineEvent>) {
+        let mut events = Vec::new();
+        let blocked = check(
+            policy,
+            ViewId(3),
+            url,
+            map_type(kind),
+            || None,
+            |e| events.push(e),
+        );
+        (blocked, events)
     }
 
-    fn get_resource_handler(&self, _browser: &cef::Browser, _frame: &cef::Frame, _request: &cef::Request) -> Option<cef::ResourceHandler> {
-        None
+    #[test]
+    fn maps_resource_types() {
+        use cef::ResourceType as C;
+        assert_eq!(map_type(C::MAIN_FRAME), None);
+        assert_eq!(map_type(C::SUB_FRAME), Some(ResourceType::Document));
+        assert_eq!(map_type(C::SCRIPT), Some(ResourceType::Script));
+        assert_eq!(map_type(C::STYLESHEET), Some(ResourceType::Stylesheet));
+        assert_eq!(map_type(C::IMAGE), Some(ResourceType::Image));
+        assert_eq!(map_type(C::FONT_RESOURCE), Some(ResourceType::Font));
+        assert_eq!(map_type(C::MEDIA), Some(ResourceType::Media));
+        assert_eq!(map_type(C::XHR), Some(ResourceType::Xhr));
+        assert_eq!(map_type(C::PING), Some(ResourceType::Other));
+        assert_eq!(map_type(C::SUB_RESOURCE), Some(ResourceType::Other));
+    }
+
+    #[test]
+    fn only_http_and_https_are_checked() {
+        assert!(checkable_url("https://a.test/x.js").is_some());
+        assert!(checkable_url("http://a.test/").is_some());
+        for u in [
+            "data:text/plain,hi",
+            "blob:https://a.test/1",
+            "chrome://x",
+            "devtools://y",
+            "not a url",
+        ] {
+            assert!(checkable_url(u).is_none(), "{u}");
+        }
+    }
+
+    #[test]
+    fn main_frame_and_other_schemes_skip_the_policy() {
+        let p = Counting::new(true);
+        let (blocked, events) = run(
+            Some(p.clone()),
+            "https://a.test/",
+            cef::ResourceType::MAIN_FRAME,
+        );
+        assert!(!blocked && events.is_empty());
+        let (blocked, events) = run(Some(p.clone()), "data:,x", cef::ResourceType::IMAGE);
+        assert!(!blocked && events.is_empty());
+        assert_eq!(p.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn no_policy_allows() {
+        let (blocked, events) = run(None, "https://a.test/x.js", cef::ResourceType::SCRIPT);
+        assert!(!blocked && events.is_empty());
+    }
+
+    #[test]
+    fn block_decides_once_and_emits_once() {
+        let p = Counting::new(true);
+        let (blocked, events) = run(
+            Some(p.clone()),
+            "https://t.test/ad.js",
+            cef::ResourceType::SCRIPT,
+        );
+        assert!(blocked);
+        assert_eq!(p.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            events,
+            vec![EngineEvent::ResourceBlocked {
+                view: ViewId(3),
+                url: Url::parse("https://t.test/ad.js").unwrap()
+            }]
+        );
+        let seen = p.seen.lock().unwrap();
+        assert_eq!(seen[0].resource_type, ResourceType::Script);
+        assert_eq!(seen[0].view, ViewId(3));
+    }
+
+    #[test]
+    fn allow_emits_nothing_and_iframes_are_documents() {
+        let p = Counting::new(false);
+        let (blocked, events) = run(
+            Some(p.clone()),
+            "https://a.test/f.html",
+            cef::ResourceType::SUB_FRAME,
+        );
+        assert!(!blocked && events.is_empty());
+        assert_eq!(p.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            p.seen.lock().unwrap()[0].resource_type,
+            ResourceType::Document
+        );
     }
 }

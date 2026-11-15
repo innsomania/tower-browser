@@ -17,8 +17,9 @@
 //! Resource management works: see `resource` and the README (freeze,
 //! unfreeze, discard with revive on `Navigate`/`Reload`, memory reports).
 //!
-//! Still a stub (rejected with `EngineError::Unsupported`, capabilities
-//! `false`): request policy.
+//! Request policy works: every subresource request of a page goes through
+//! the policy installed with `set_request_policy` (see `request_handler`);
+//! blocked requests are cancelled and reported as `ResourceBlocked`.
 //!
 //! The app (UI thread) owns the pump: it creates a [`CefRuntime`], hands the
 //! parent view to [`CefShared::set_page_parent`] and calls [`CefShared::pump`]
@@ -44,6 +45,7 @@ pub mod location;
 mod message_pump;
 #[cfg(target_os = "macos")]
 mod native_mac;
+mod request_handler;
 mod resource;
 mod view_map;
 
@@ -91,6 +93,7 @@ pub(crate) struct Inner {
     parent: Mutex<Option<PageParent>>,
     downloads: Mutex<download_handler::Downloads>,
     pub(crate) slots: Mutex<resource::Slots>,
+    pub(crate) policy: Mutex<Option<Arc<dyn RequestPolicy>>>,
     me: OnceLock<Weak<Inner>>,
 }
 
@@ -132,6 +135,7 @@ impl CefShared {
             parent: Mutex::new(None),
             downloads: Mutex::new(download_handler::Downloads::default()),
             slots: Mutex::new(resource::Slots::default()),
+            policy: Mutex::new(None),
             me: OnceLock::new(),
         });
         let _ = inner.me.set(Arc::downgrade(&inner));
@@ -204,13 +208,12 @@ impl BrowserEngine for CefEngine {
     }
 
     fn capabilities(&self) -> EngineCapabilities {
-        // Request interception is a stub: not offered.
         EngineCapabilities {
             downloads: true,
             freeze: true,
             discard: true,
             memory_report: true,
-            ..EngineCapabilities::default()
+            request_interception: true,
         }
     }
 
@@ -259,8 +262,8 @@ impl BrowserEngine for CefEngine {
         Ok(())
     }
 
-    fn set_request_policy(&self, _policy: Option<Arc<dyn RequestPolicy>>) {
-        // Stub: request interception is not implemented.
+    fn set_request_policy(&self, policy: Option<Arc<dyn RequestPolicy>>) {
+        *lock(&self.shared.0.policy) = policy;
     }
 }
 
@@ -291,7 +294,7 @@ mod tests {
                 freeze: true,
                 discard: true,
                 memory_report: true,
-                ..EngineCapabilities::default()
+                request_interception: true,
             }
         );
         assert_eq!(engine().name(), "cef");
