@@ -103,6 +103,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Inner {
     pub(crate) fn emit(&self, event: EngineEvent) {
+        if matches!(
+            event,
+            EngineEvent::ViewCreated { .. }
+                | EngineEvent::LoadStarted { .. }
+                | EngineEvent::LoadFinished { .. }
+                | EngineEvent::TitleChanged { .. }
+        ) {
+            resource::diag(|| format!("event {event:?}"));
+        }
         if let EngineEvent::ViewClosed { view } = &event {
             lock(&self.known).remove(view);
             lock(&self.slots).remove(*view);
