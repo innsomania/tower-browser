@@ -197,6 +197,12 @@ impl Inner {
     }
 
     fn create_view(&self, view: ViewId, url: &Url, visible: bool, parent: PageParent) {
+        // Size of the container now, not when the app started: the window may
+        // have been resized since.
+        // SAFETY: `parent.view` is the page container, alive for the process
+        // (see `set_page_parent`); commands run on the main thread.
+        let (width, height) = unsafe { crate::native_mac::view_size(parent.view as *mut c_void) }
+            .unwrap_or((parent.width, parent.height));
         let mut window_info = WindowInfo {
             runtime_style: RuntimeStyle::ALLOY,
             ..WindowInfo::default()
@@ -206,8 +212,8 @@ impl Inner {
             &Rect {
                 x: 0,
                 y: 0,
-                width: parent.width,
-                height: parent.height,
+                width,
+                height,
             },
         );
         window_info.hidden = i32::from(!visible);
@@ -222,7 +228,15 @@ impl Inner {
         );
         match created {
             // `on_after_created` normally stored it already; this makes it certain.
-            Some(browser) => self.views.set_browser(view, browser),
+            Some(browser) => {
+                if let Some(host) = browser.host() {
+                    // SAFETY: the browser was just created and is open, so
+                    // `window_handle` is its live `NSView*`; main thread.
+                    unsafe { crate::native_mac::fill_parent(host.window_handle()) };
+                    host.was_resized();
+                }
+                self.views.set_browser(view, browser);
+            }
             None => {
                 tracing::error!("CEF could not create a browser for {view:?}");
                 self.emit(EngineEvent::LoadFailed {
