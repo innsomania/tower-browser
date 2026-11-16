@@ -14,6 +14,12 @@ export struct TileItem {
     active: bool,
     title: string,
     domain: string,
+    // Index of the site group (-1 for the "+N" tile), tab count of the group
+    // (badge shows from 2), the "+N" tile flag, and the title room in px.
+    group: int,
+    badge: int,
+    overflow: bool,
+    title-max: length,
 }
 
 // Colors and motion, set from src/theme.rs (never hard-coded here).
@@ -52,26 +58,45 @@ component Tile inherits Rectangle {
     }
 }
 
-// One tile of the island and, for the active one, its title (or the short
-// domain while the pointer is over it).
+// One site group of the island and, for the active one, the active tab's
+// title right next to its icon (or the short domain while the pointer is over
+// it). The badge shows the tab count from 2 tabs. Widths mirror src/groups.rs.
 component TileEntry inherits Rectangle {
     in property <TileItem> item;
     in property <bool> editing;
     callback activate();
     callback edit-title();
-    // The title slot: text width between 80 and 240 px plus its margins.
-    property <length> text-w: clamp(measure.preferred-width, 80px, 240px);
+    // Title text: its width, at least 80 px, at most what the island leaves.
+    property <length> text-w: clamp(measure.preferred-width, 80px, max(80px, root.item.title-max));
     property <length> slot-w: root.item.active ? root.text-w + 8px : 0px;
     animate slot-w {
         duration: Theme.island-ms;
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
     }
-    width: 24px + root.slot-w;
+    // 24 px icon plus 5 px for the badge that sticks out at its top-right.
+    width: root.item.overflow ? 30px : 29px + root.slot-w;
     height: 38px;
     clip: true;
 
+    // The "+N" tile: the groups that did not fit. No click action yet.
+    if root.item.overflow : Rectangle {
+        y: 7px;
+        width: 30px;
+        height: 24px;
+        border-radius: 8px;
+        background: Theme.accent-soft;
+        Text {
+            text: root.item.letter;
+            color: Theme.text;
+            font-size: 11px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
     measure := Text {
-        text: root.item.title;
+        text: root.item.overflow ? "" : root.item.title;
         font-size: 13px;
         font-weight: 600;
         visible: false;
@@ -79,18 +104,36 @@ component TileEntry inherits Rectangle {
     Tile {
         x: 0px;
         y: 7px;
+        visible: !root.item.overflow;
         letter: root.item.letter;
         fill: root.item.tile-color;
+    }
+    if root.item.badge >= 2 : Rectangle {
+        x: 29px - self.width;
+        y: 2px;
+        width: max(14px, badge-text.preferred-width + 8px);
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.accent;
+        badge-text := Text {
+            text: root.item.badge;
+            color: Theme.accent-on;
+            font-size: 9px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
     TouchArea {
         x: 0px;
         y: 0px;
-        width: 24px;
+        width: 29px;
         height: root.height;
+        enabled: !root.item.overflow;
         clicked => { root.activate(); }
     }
     Text {
-        x: 26px;
+        x: 32px;
         width: root.text-w;
         height: root.height;
         text: root.item.title;
@@ -103,7 +146,7 @@ component TileEntry inherits Rectangle {
         animate opacity { duration: Theme.hover-ms; easing: ease-out; }
     }
     Text {
-        x: 26px;
+        x: 32px;
         width: root.text-w;
         height: root.height;
         text: root.item.domain;
@@ -116,7 +159,7 @@ component TileEntry inherits Rectangle {
         animate opacity { duration: Theme.hover-ms; easing: ease-out; }
     }
     hover-area := TouchArea {
-        x: 24px;
+        x: 29px;
         y: 0px;
         width: root.slot-w;
         height: root.height;
@@ -169,13 +212,18 @@ export component ShellWindow inherits Window {
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
     }
     out property <length> island-w: root.normal-w + (root.edit-w - root.normal-w) * root.edit-t;
+    // Room for the island's row (also read by the Rust side to decide "+N").
+    out property <length> row-available: root.island-max - 17px;
+    changed row-available => { root.row-resized(); }
     out property <length> island-x: (root.width - root.island-w) / 2;
     changed island-x => { root.layout-changed(); }
     changed island-w => { root.layout-changed(); }
 
     callback new-tab();
-    callback close-tab(int);
-    callback activate-tab(int);
+    callback close-active();
+    callback activate-group(int);
+    // The window got narrower or wider: the island may need a "+N" tile.
+    callback row-resized();
     callback submit-address(string);
     callback address-edited(string);
     callback back();
@@ -207,7 +255,7 @@ export component ShellWindow inherits Window {
             if (event.modifiers.meta) {
                 if (event.text == "t") { root.new-tab(); return accept; }
                 if (event.text == "w") {
-                    if (root.active-index >= 0) { root.close-tab(root.active-index); }
+                    root.close-active();
                     return accept;
                 }
                 if (event.text == "l" || event.text == "k") { root.start-edit(); return accept; }
@@ -252,10 +300,10 @@ export component ShellWindow inherits Window {
                 row := HorizontalLayout {
                     alignment: start;
                     spacing: 10px;
-                    for tile[i] in root.tiles : TileEntry {
+                    for tile in root.tiles : TileEntry {
                         item: tile;
                         editing: root.editing;
-                        activate => { root.activate-tab(i); }
+                        activate => { root.activate-group(tile.group); }
                         edit-title => { root.start-edit(); }
                     }
                 }
