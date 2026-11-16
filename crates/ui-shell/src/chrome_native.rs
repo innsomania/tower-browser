@@ -98,6 +98,7 @@ mod imp {
     struct Chrome {
         window: Retained<NSWindow>,
         frame_view: Retained<NSView>,
+        backdrop: Retained<NSBox>,
         base: Retained<NSBox>,
         blob_1: Retained<NSImageView>,
         blob_2: Retained<NSImageView>,
@@ -308,6 +309,32 @@ mod imp {
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         let width = frame_view.bounds().size.width;
 
+        // Backdrop: the band's base color behind the whole page area, so the
+        // rounded corners of the page view (`PAGE_RADIUS`) show the band color,
+        // not the transparent window.
+        let backdrop = NSBox::initWithFrame(
+            NSBox::alloc(mtm),
+            frame_from_top(
+                &frame_view,
+                0.0,
+                0.0,
+                width,
+                frame_view.bounds().size.height,
+            ),
+        );
+        backdrop.setBoxType(NSBoxType::Custom);
+        backdrop.setTitlePosition(NSTitlePosition::NoTitle);
+        backdrop.setBorderWidth(0.0);
+        backdrop.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        frame_view.addSubview_positioned_relativeTo(
+            &backdrop,
+            NSWindowOrderingMode::Below,
+            Some(content),
+        );
+
         // Band: a clipping container with the base color and the two blobs.
         let band = NSView::initWithFrame(
             NSView::alloc(mtm),
@@ -433,6 +460,7 @@ mod imp {
         let chrome = Chrome {
             window,
             frame_view,
+            backdrop,
             base,
             blob_1,
             blob_2,
@@ -450,6 +478,7 @@ mod imp {
     fn paint(c: &Chrome, look: &Look) {
         let p = &look.palette;
         c.base.setFillColor(&ns_color(p.band));
+        c.backdrop.setFillColor(&ns_color(p.band));
         c.blob_1.setImage(Some(&blob_image(p.band_blob_1)));
         c.blob_2.setImage(Some(&blob_image(p.band_blob_2)));
         for g in [&c.island, &c.search, &c.new_tab, &c.right, &c.left] {
@@ -550,8 +579,14 @@ mod imp {
             && NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
     }
 
+    /// Corner radius of the page area (`tokens.md` section 3, equals the window's).
+    const PAGE_RADIUS: f64 = 14.0;
+
     /// Adds a plain native view below the chrome (`chrome_height` logical pixels
-    /// from the top) in the window's content view.
+    /// from the top) in the window's content view. Its layer clips to a
+    /// rounded rectangle on all four corners (`PAGE_RADIUS`), which also clips
+    /// the engine's child views; the band color behind it is the backdrop
+    /// that [`install`] adds.
     /// The engine places its pages inside it (with the mock engine it stays empty;
     /// the mock build fills it with the window background color).
     ///
@@ -598,6 +633,7 @@ mod imp {
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
+        round_layer(&child, PAGE_RADIUS);
         parent.addSubview(&child);
         let size = frame.size;
         #[allow(clippy::cast_possible_truncation)]
