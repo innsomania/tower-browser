@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M7 Design D3d (order: M4 done, then M7 Design, then M3 24-25, then M5, then M6)
+Stage: R1 real-use fixes, then M7 Design D3d1 (order: M4 done, then M7 Design, then M3 24-25, then M5, then M6)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -143,6 +143,8 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-16: D3b2 done: page area rounded on all four corners (14 px), live CEF content is clipped. Checked by planner: fmt, both clippy runs, 280 workspace tests, CEF release build, window-only screenshots (obsidian dark, polar light). Not tested: resize by hand, scrolling, full screen. Next: D3c.
 - 2026-11-16: D3c code done and checked by planner (fmt, both clippy runs, 294 workspace tests, CEF release build); in-app check not finished: the planner's test launches made macOS ask the user for the keychain password again and again (unsigned app, new binary on every build). User stopped the runs. D3c2 added and approved. No app launches by the planner until D3c2 is in. Next: D3c2, then finish the D3c in-app check.
 - 2026-11-16: D3c2 done and D3c closed. Checked by planner: fmt, both clippy runs, 295 workspace tests, CEF release build; one launch with `--mock-keychain` showed no password dialog process (SecurityAgent count 0) and the group tiles W(3), R(2), E, N(2) with the active title next to its group. Not verified in that run: page load with real titles (the active tab was a blank tab), clicks. Rule from now on: planner and worker launch the app only with `--mock-keychain`. Next: D3d.
+- 2026-11-16: User asked why the old app was not removed and the current one not installed. Planner moved the old copies to the Trash and installed a fresh build of `main` (13:44) as `/Applications/Oxira.app`. Found and fixed: the top bar SVG icons were never committed (`.gitignore` `Icon?` matches `icons` on a case-insensitive disk); committed with `git add -f`, the `.gitignore` rule still needs a fix. D3d1 worker stopped at the 5-hour limit (resets 17:50); its unfinished work (with debug prints) is kept in `git stash` 'D3d1 partial'. Next: rerun D3d1 from that stash after the reset.
+- 2026-11-16: User found YouTube videos do not play, Google sign-in fails and there is no close-tab button. Planner test (installed app, throwaway profile, `--mock-keychain`, OXIRA_CEF_DEBUG): 'Network service crashed', YouTube and Google tabs never started loading, only about:blank loaded; so the D3c2 option breaks page loading and the D3c2 'works' claim was wrong. Opened R1-R4 before the rest of M7. New rule: every check includes real use (video plays, sign-in, basic controls).
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -165,6 +167,12 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - [ ] 37e. Fix the measured cause of stutter (check: video plays without dropped-frame bursts, scroll smooth) — worker: heavy
 - [x] 37f. Record history on LoadFinished (check: unit test + in-app) — worker: focused (done in task 41)
 
+## R: Real-use fixes (opened 2026-11-16 after the user found the installed app unusable: "youtubede video yada baska birsey yurutmuyor", "google hesabina bile giremiyorum", "sekme kapatmak icin buton yok"; order proposed by the planner, user: "islemlerine devam et"). Runs before the rest of M7.
+- [ ] R1. Repair the `--mock-keychain` test option (with it the network service crashes and pages never load) and diagnose why YouTube does not play and Google sign-in fails (check: a test run loads real pages; report with evidence) — worker: focused
+- [ ] R2. Fix YouTube playback (check: a video's playback position advances in a test run) — worker: per R1 findings
+- [ ] R3. Fix Google sign-in, or report what blocks it (check: sign-in page accepts an e-mail and shows the password step) — worker: per R1 findings
+- [ ] R4. Tab close button on the island (check: builds, tests, user check) — worker: focused
+
 ## M7: Design (opened by the user on 2026-11-15: "ayri bir tasarim fazi ac"; placement after M4 and before M3 24-25 approved by the user on 2026-11-15: "bu duzende ileryelim"; tasks below approved by the user on 2026-11-15: "devam etsene")
 Done when: the window, tab strip, address bar and the planned settings and downloads screens follow one approved look built from the logo in `Creative Assets/`, in light and dark mode.
 - [x] D1. Design brief: ask the user about style, colors and references; propose 2-3 directions from the logo (check: user picks one) — planner. Result: all three directions ship as themes (A Obsidyen, B Grafit+Bronz, C Kutup) plus user colors; layout approved by the user ("evet boyle iyi").
@@ -177,6 +185,10 @@ Done when: the window, tab strip, address bar and the planned settings and downl
   - [x] D3c. Site grouping logic with tests, "+N", long titles (check: unit tests) — worker: focused Result: `groups.rs` (registrable domain via `psl` 2.1.255, fixed group order, "+N" fitting), group tiles with badges; interim clicks until D3d: other group -> its last active tab, active group -> next tab.
   - [x] D3c2. Test runs must not ask for the macOS keychain password (user on 2026-11-16: "ya yeter artik aq surekli sifre giriyorum"; fix approved: "evet ya"): test option that makes the engine use a mock keychain (check: tests, one app run without a prompt) — worker: focused Result: test option `--mock-keychain` (adds Chromium's `--use-mock-keychain`); default launch unchanged.
   - [ ] D3d. Panels: group list, search (tabs, history, bookmarks, web), shield popover, downloads (check: builds, view-model tests) — worker: heavy
+    Split by the planner on 2026-11-16 (one panel type per step, same approved scope):
+    - [ ] D3d1. Overlay host above the page (content in Slint) + group list panel with close per row (check: builds, tests, window-only screenshot) — worker: heavy
+    - [ ] D3d2. Search panel: open tabs, history, bookmarks, web-search row (check: builds, tests, screenshot) — worker: heavy
+    - [ ] D3d3. Shield popover and downloads panel with the progress ring (check: builds, tests, screenshot) — worker: heavy
   - [ ] D3e. Settings screen (must fit narrow windows), narrow-window stages, minimum window size (check: builds, tests) — worker: heavy
   - [ ] D3f. Animations and animated band background; stops on Reduce Motion, low battery, hidden window (check: builds, tests) — worker: focused
   - [ ] D3g. Hide the gaps left by blocked ads (check: tests, in-app page check) — worker: focused
