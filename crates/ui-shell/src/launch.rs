@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use core_profiles::{PrivateProfile, ProfileId, ProfileRegistry};
 
-pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--profile-name <name> | --private] [--profiles-root <dir>]";
+pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--design-spike] [--profile-name <name> | --private] [--profiles-root <dir>]";
 
 /// Which profile to open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -24,6 +24,9 @@ pub struct Options {
     pub smoke: bool,
     /// Test option: after start, activate every restored tab once (a given twice is the same).
     pub wake_tabs: bool,
+    /// Test option (macOS): the top-bar design proof of task D3a (native glass,
+    /// window buttons in a pill, overlay panel); not the final UI.
+    pub design_spike: bool,
     pub selection: Selection,
     /// Registry folder; default is the platform folder.
     pub root: Option<PathBuf>,
@@ -42,6 +45,7 @@ impl Options {
             match arg.as_str() {
                 "--smoke" => options.smoke = true,
                 "--wake-tabs" => options.wake_tabs = true,
+                "--design-spike" => options.design_spike = true,
                 "--private" | "--profile-name" => {
                     if chosen {
                         return Err("use only one of --profile-name and --private".to_owned());
@@ -141,6 +145,14 @@ mod tests {
         let o = parse(&["--wake-tabs", "--smoke", "--wake-tabs"]).unwrap();
         assert!(o.wake_tabs && o.smoke);
         assert!(USAGE.contains("--wake-tabs"));
+    }
+
+    #[test]
+    fn design_spike_flag_is_off_by_default() {
+        assert!(!parse(&[]).unwrap().design_spike);
+        let o = parse(&["--design-spike", "--wake-tabs"]).unwrap();
+        assert!(o.design_spike && o.wake_tabs);
+        assert!(USAGE.contains("--design-spike"));
     }
 
     #[test]

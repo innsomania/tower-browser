@@ -4,6 +4,8 @@
 //! `--private`, `--profiles-root`. `--wake-tabs` (test option) activates every
 //! restored tab once, about 1 s apart, then the tab that was active. `--smoke` runs for 3 s, prints what
 //! happened, then exits; on a profile with no saved tabs it first opens two.
+//! `--design-spike` (macOS, test option) shows the top-bar design proof of task D3a
+//! (`spike.rs`) instead of the normal chrome.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -27,8 +29,10 @@ use ui_shell::launch::{Options, USAGE};
 use ui_shell::ui::Shell;
 
 #[cfg(target_os = "macos")]
+mod spike;
+
+#[cfg(target_os = "macos")]
 mod native {
-    use super::CHROME_HEIGHT;
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
@@ -37,7 +41,8 @@ mod native {
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use std::ptr::NonNull;
 
-    /// Adds a plain native view below the chrome in the window's content view.
+    /// Adds a plain native view below the chrome (`chrome_height` logical pixels
+    /// from the top) in the window's content view.
     /// The engine places its pages inside it (with the mock engine it stays empty;
     /// the mock build fills it with the window background color).
     ///
@@ -46,6 +51,7 @@ mod native {
     /// this must run on the main thread.
     pub unsafe fn add_page_view(
         ns_view: NonNull<std::ffi::c_void>,
+        chrome_height: f64,
     ) -> Option<(Retained<NSView>, i32, i32)> {
         let mtm = MainThreadMarker::new()?;
         // SAFETY: caller guarantees a valid NSView pointer that outlives this call.
@@ -54,7 +60,7 @@ mod native {
         // winit's content view is flipped (origin at the top), so the page
         // view must start below the chrome; unflipped views count from the bottom.
         let y = if parent.isFlipped() {
-            CHROME_HEIGHT
+            chrome_height
         } else {
             0.0
         };
@@ -62,7 +68,7 @@ mod native {
             NSPoint::new(0.0, y),
             NSSize::new(
                 bounds.size.width,
-                (bounds.size.height - CHROME_HEIGHT).max(0.0),
+                (bounds.size.height - chrome_height).max(0.0),
             ),
         );
         #[cfg(feature = "cef")]
@@ -113,6 +119,13 @@ mod native_timer {
             timer
         }
     }
+}
+
+/// `--design-spike` given (set once in `run`, read by the window code).
+static DESIGN_SPIKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn design_spike() -> bool {
+    cfg!(target_os = "macos") && DESIGN_SPIKE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 thread_local! {
@@ -267,6 +280,10 @@ fn main() -> ExitCode {
 fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let smoke = options.smoke;
     let wake = options.wake_tabs;
+    DESIGN_SPIKE.store(options.design_spike, std::sync::atomic::Ordering::Relaxed);
+    if options.design_spike && !cfg!(target_os = "macos") {
+        eprintln!("oxira: --design-spike works on macOS only; ignored");
+    }
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .select()?;
@@ -363,6 +380,8 @@ fn show_and_run(
     // Closing the window ends the event loop; the session is saved below.
     // (Every tab change is also saved as it happens, so Cmd+Q is safe too.)
 
+    // Design spike: transparent Slint window with the band only (see spike.rs).
+    shell.window.set_design_spike(design_spike());
     shell.window.show()?;
 
     // CEF does its work on this thread: CEF schedules its own work; this timer is the
@@ -396,9 +415,20 @@ fn show_and_run(
         #[cfg(target_os = "macos")]
         if let RawWindowHandle::AppKit(h) = wh.as_raw() {
             // SAFETY: handle came from the live Slint window; timer runs on the main thread.
-            match unsafe { native::add_page_view(h.ns_view) } {
+            let top = if design_spike() {
+                spike::BAND_HEIGHT
+            } else {
+                CHROME_HEIGHT
+            };
+            match unsafe { native::add_page_view(h.ns_view, top) } {
                 Some((c, width, height)) => {
                     println!("page view: added");
+                    if design_spike() {
+                        // SAFETY: `h.ns_view` is the live content view of the Slint
+                        // window; this timer runs on the main thread.
+                        let content = unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+                        spike::install(content, &c);
+                    }
                     #[cfg(feature = "cef")]
                     // SAFETY: the view is retained by its parent (the window's
                     // content view) and `c` is forgotten below, so it lives for
