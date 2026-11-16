@@ -101,7 +101,9 @@ impl CefRuntime {
     ///
     /// `mock_keychain` is a TEST option: it adds Chromium's `--use-mock-keychain`, so this
     /// run never touches the real macOS keychain (no password dialog), and its cookies and
-    /// saved passwords are not protected by it. Pass `false` for normal launches.
+    /// saved passwords are not protected by it. Pass `false` for normal launches. The switch
+    /// is given to the browser process only (checked with `ps`: no helper process shows it);
+    /// that is enough, because the browser process owns the keychain key.
     ///
     /// # Errors
     /// [`EngineStartError`] if the framework is missing or CEF refuses to start.
