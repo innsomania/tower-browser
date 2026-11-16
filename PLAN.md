@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: R1 real-use fixes, then M7 Design D3d1 (order: M4 done, then M7 Design, then M3 24-25, then M5, then M6)
+Stage: R real-use fixes (R5 running, then R7), then B browser basics B1-B20, then M7 Design D3d1 (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -150,6 +150,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-16: R4 done. Checked by planner: fmt, both clippy runs, 296 workspace tests; screenshot shows the ✕ next to the active title. Not tested: the click, hover fade, a loaded page under it (active tab was a blank tab; a fourth tab of unknown origin appeared). User: "devam et": merge R1+R4 and install for the user.
 - 2026-11-16: PR #28 (R1+R4+icons) merged on local checks. Before install, planner ran the new build 20 s on a throwaway profile with `--mock-keychain`: YouTube and Wikipedia loaded (LoadFinished, titles 'YouTube', 'Wikipedia, the free encyclopedia'), no network crash, SecurityAgent 0. Installed as `/Applications/Oxira.app` (22:57 build); previous copy moved to the Trash. Next: R2 needs the user's click-to-play answer; R3/R6 need the user's Developer ID certificate; R5 can start.
 - 2026-11-16: Correction: R4 stays open; its check includes the user's click test, which has not happened yet.
+- 2026-11-16: The user found the installed app black on YouTube. Reproduced: a normal start (no `--wake-tabs`) leaves the restored active tab unloaded; all earlier checks used `--wake-tabs` and the R4 report even showed a black page that was missed. Added R7 (fix) and phase B (browser basics B1-B20), approved by the user ("ee yapsana"). From now on real-use checks run WITHOUT `--wake-tabs`. Next: R5 finishes, then R7.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -179,6 +180,30 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - [ ] R4. Tab close button on the island (check: builds, tests, user check) — worker: focused Built and installed: ✕ at the right of the active title, shown on hover, closes like Cmd+W; test option `--show-close-button`. Open until the user checks the click.
 - [ ] R5. Real site icons (favicons) in the island tiles instead of letters (user on 2026-11-16: "orta alanda sekmelerin orjinal iconlari cikmiyor") (check: tests, test run shows the YouTube/Wikipedia icons) — worker: focused
 - [ ] R6. Apple code signing moved up from M5 (user on 2026-11-16: "bu arada apple imzasi olsun"): sign the app bundle and helpers with a Developer ID certificate, hardened runtime, entitlements CEF needs (incl. keychain-access-group for passkeys if Apple allows it for Developer ID), notarize; blocked until the user has an Apple Developer Program membership and the certificate on this Mac (none found: `security find-identity` shows 0 valid identities) (check: `codesign --verify --deep --strict`, `spctl -a -vv`, keychain asks at most once, passkey prompt works) — worker: heavy
+
+- [ ] R7. Restored tabs stay black: when the app starts normally (without `--wake-tabs`) the restored active tab never loads, so the page area is black (seen in the user's installed app with YouTube and reproduced on a throwaway profile on 2026-11-16; every earlier test used `--wake-tabs` and hid it) (check: launch WITHOUT `--wake-tabs`, the restored active tab shows its loaded page; switching to another restored tab loads it) — worker: heavy
+
+## B: Browser basics (approved by the user on 2026-11-16: "ee yapsana"; user: "chrome , firefox , veya diger tarayica olan ozelliklerin hepsinin burada olmasi lazim"). Every task: real-use check on a throwaway profile WITHOUT `--wake-tabs` and with `--mock-keychain`.
+- [ ] B1. YouTube video plays: H.264/AAC (proprietary-codec CEF build) and autoplay rules (replaces R2) (check: playback position advances) — worker: heavy
+- [ ] B2. Google sign-in (with R6 signing) (check: e-mail, password and passkey steps) — worker: heavy
+- [ ] B3. Back, forward and reload buttons (user: "sayfada bir sorun olunca reload alani yok") (check: builds, tests, screenshot) — worker: focused
+- [ ] B4. Error page with "Try again" when a page fails to load (check: offline URL shows it) — worker: focused
+- [ ] B5. Address suggestions: history and search-engine suggestions (user: "aramada oneriler de cikmiyor"; with D3d2) (check: tests, screenshot) — worker: heavy
+- [ ] B6. Find in page (Cmd+F) and zoom (Cmd+plus/minus/0) (check: tests, screenshot) — worker: focused
+- [ ] B7. Right-click menu: open link in new tab, copy, save image, back/reload (check: builds, tests) — worker: heavy
+- [ ] B8. Print (Cmd+P) and PDF viewing (check: a PDF URL renders) — worker: focused
+- [ ] B9. Reopen closed tab (Cmd+Shift+T), drag to reorder, pin, mute tab (check: tests) — worker: heavy
+- [ ] B10. Multiple windows and private window (check: tests, screenshot) — worker: heavy
+- [ ] B11. Full-screen video (check: in-app) — worker: focused
+- [ ] B12. Bookmarks: Cmd+D add, list (storage exists) (check: tests, screenshot) — worker: heavy
+- [ ] B13. History page and downloads panel (storage exists; with D3d3) (check: tests, screenshot) — worker: heavy
+- [ ] B14. Save and fill passwords (macOS keychain) (check: tests, in-app) — worker: heavy
+- [ ] B15. Import bookmarks, passwords, history from Chrome and Safari (check: tests on sample files) — worker: heavy
+- [ ] B16. Site permissions: camera, microphone, location, notifications (check: prompt shows, choice kept) — worker: heavy
+- [ ] B17. Settings screen (with D3e) and set as default browser (check: tests, screenshot) — worker: heavy
+- [ ] B18. Developer tools (check: opens for a page) — worker: focused
+- [ ] B19. Extensions (large; plan separately) — worker: heavy
+- [ ] B20. Sync between devices (large, needs a server; plan separately) — worker: heavy
 
 ## M7: Design (opened by the user on 2026-11-15: "ayri bir tasarim fazi ac"; placement after M4 and before M3 24-25 approved by the user on 2026-11-15: "bu duzende ileryelim"; tasks below approved by the user on 2026-11-15: "devam etsene")
 Done when: the window, tab strip, address bar and the planned settings and downloads screens follow one approved look built from the logo in `Creative Assets/`, in light and dark mode.
