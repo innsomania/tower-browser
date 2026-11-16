@@ -67,6 +67,7 @@ Kullanıcı vurguyu seçince (Görünüm → Vurgu rengi) yalnızca şu belirte�
 | Öğe | Değer |
 |---|---|
 | Pencere | 14 px |
+| Sayfa alanı | 14 px (dört köşe) |
 | Hap (38 px yükseklik → tam yuvarlak) | 19 px |
 | Genişleyen ada | 20 px |
 | Arama paneli | 22 px |
