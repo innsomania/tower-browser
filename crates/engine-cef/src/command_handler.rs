@@ -234,6 +234,18 @@ impl Inner {
                     // `window_handle` is its live `NSView*`; main thread.
                     unsafe { crate::native_mac::fill_parent(host.window_handle()) };
                     host.was_resized();
+                    if visible {
+                        // A browser that starts visible is shown explicitly,
+                        // exactly as `SetVisible` does. A restored active tab is
+                        // created before the window is key; without this its
+                        // page stayed black until another tab was activated.
+                        // SAFETY: same live `NSView*` as above; main thread.
+                        #[cfg(target_os = "macos")]
+                        unsafe {
+                            crate::native_mac::set_hidden(host.window_handle(), false);
+                        }
+                        host.was_hidden(0);
+                    }
                 }
                 self.views.set_browser(view, browser);
             }

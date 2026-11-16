@@ -65,3 +65,67 @@ async fn session_restores_lazily_and_history_is_searchable() {
     assert!(found.iter().any(|e| e.url.as_str() == URLS[1]));
     handle.shutdown().await.unwrap();
 }
+
+/// R7: on a normal start (nothing wakes the tabs) the restored active tab gets
+/// exactly one view, created visible and with its own URL, and nothing hides it.
+#[tokio::test]
+async fn restored_active_tab_gets_a_visible_view_at_start() {
+    let dir = TempDir::new();
+    let (handle, _) = Browser::start(
+        common::offline(dir.path().to_path_buf()),
+        factory(Arc::default(), Arc::default()),
+    )
+    .await
+    .unwrap();
+    let home = handle.tabs().await.unwrap()[0].id;
+    handle
+        .open_tab("https://www.youtube.com/", true)
+        .await
+        .unwrap();
+    handle.close_tab(home).await.unwrap();
+    handle
+        .open_tab("https://en.wikipedia.org/", false)
+        .await
+        .unwrap();
+    let before = handle.tabs().await.unwrap();
+    let active_url = before
+        .iter()
+        .find(|t| t.lifecycle == Lifecycle::Active)
+        .unwrap()
+        .url
+        .clone();
+    handle.shutdown().await.unwrap();
+
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (handle, report) = Browser::start(
+        common::offline(dir.path().to_path_buf()),
+        factory(Arc::clone(&log), Arc::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.restored_tabs, 2);
+    let tabs = handle.tabs().await.unwrap();
+    let active = tabs
+        .iter()
+        .find(|t| t.lifecycle == Lifecycle::Active)
+        .expect("a restored active tab");
+    let log = log.lock().unwrap();
+    let creates: Vec<_> = log
+        .iter()
+        .filter_map(|c| match c {
+            EngineCommand::CreateView { view, url, visible } => Some((*view, url, *visible)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(creates.len(), 1, "only the active tab gets a view: {log:?}");
+    assert_eq!(creates[0].0, active.id.view());
+    assert_eq!(creates[0].1, &active_url);
+    assert!(creates[0].2, "the view is created visible");
+    assert!(
+        !log.iter().any(|c| matches!(
+            c,
+            EngineCommand::SetVisible { visible: false, .. } | EngineCommand::Discard { .. }
+        )),
+        "nothing hides or discards the restored tab: {log:?}"
+    );
+}
