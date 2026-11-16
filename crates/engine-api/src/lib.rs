@@ -14,6 +14,39 @@ pub struct ViewId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DownloadId(pub u64);
 
+/// A decoded page icon (favicon): `width` x `height` pixels, 4 bytes per
+/// pixel in the order red, green, blue, alpha, alpha NOT premultiplied,
+/// rows top to bottom, no padding. The bytes are shared, so cloning is cheap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Favicon {
+    /// Width in pixels (at least 1).
+    pub width: u32,
+    /// Height in pixels (at least 1).
+    pub height: u32,
+    /// `width * height * 4` bytes of RGBA pixels.
+    pub rgba: Arc<[u8]>,
+}
+
+impl Favicon {
+    /// Largest side accepted, in pixels; bigger icons are not icons.
+    pub const MAX_SIDE: u32 = 256;
+
+    /// Builds an icon; `None` when a side is 0 or above [`Self::MAX_SIDE`],
+    /// or when `rgba` is not exactly `width * height * 4` bytes.
+    #[must_use]
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        if width == 0 || height == 0 || width > Self::MAX_SIDE || height > Self::MAX_SIDE {
+            return None;
+        }
+        let expected = usize::try_from(u64::from(width) * u64::from(height) * 4).ok()?;
+        (rgba.len() == expected).then(|| Self {
+            width,
+            height,
+            rgba: rgba.into(),
+        })
+    }
+}
+
 /// A command from the core to the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -173,6 +206,16 @@ pub enum EngineEvent {
         view: ViewId,
         /// New title.
         title: String,
+    },
+    /// The page's icon was loaded (the engine downloaded and decoded it).
+    /// Sent once per icon the page announces, for the main frame only; an icon
+    /// that cannot be downloaded or decoded sends nothing. A navigation does
+    /// not clear it: the core drops the old icon itself when the site changes.
+    FaviconChanged {
+        /// The view.
+        view: ViewId,
+        /// The decoded icon.
+        favicon: Favicon,
     },
     /// Back/forward availability changed.
     NavigationStateChanged {
@@ -460,6 +503,17 @@ mod tests {
     fn download_id_orders() {
         assert!(DownloadId(1) < DownloadId(2));
         assert!(!EngineCapabilities::default().downloads);
+    }
+
+    #[test]
+    fn favicon_checks_its_size() {
+        let ok = Favicon::new(2, 1, vec![0; 8]).expect("valid icon");
+        assert_eq!((ok.width, ok.height, ok.rgba.len()), (2, 1, 8));
+        assert!(Favicon::new(2, 1, vec![0; 7]).is_none());
+        assert!(Favicon::new(0, 1, vec![]).is_none());
+        assert!(Favicon::new(1, 0, vec![]).is_none());
+        let big = Favicon::MAX_SIDE + 1;
+        assert!(Favicon::new(big, 1, vec![0; big as usize * 4]).is_none());
     }
 
     #[test]

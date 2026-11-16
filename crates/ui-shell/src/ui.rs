@@ -1,9 +1,12 @@
 //! Slint glue: renders a [`ViewModel`] and forwards user input to it.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+
+use engine_api::Favicon;
 
 use crate::theme::{Palette, Rgba};
 use crate::view_model::{Command, ViewModel};
@@ -15,9 +18,38 @@ pub struct Shell {
     pub window: ShellWindow,
     vm: Rc<RefCell<ViewModel>>,
     tiles: Rc<VecModel<TileItem>>,
+    icons: Rc<RefCell<IconCache>>,
 }
 
 type Sink = Rc<dyn Fn(Command)>;
+
+/// Slint images made from favicons, so one icon is converted once and a tile
+/// whose icon did not change compares equal (its element keeps running).
+/// Keyed by the address of the icon's shared pixels; the entry also holds the
+/// icon, which keeps that address from being reused while the entry lives.
+#[derive(Default)]
+pub struct IconCache {
+    images: HashMap<usize, (Favicon, slint::Image)>,
+}
+
+impl IconCache {
+    /// The Slint image of `icon`, converted on first use.
+    fn image(&mut self, icon: &Favicon) -> slint::Image {
+        let key = icon.rgba.as_ptr() as usize;
+        self.images
+            .entry(key)
+            .or_insert_with(|| {
+                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                    &icon.rgba,
+                    icon.width,
+                    icon.height,
+                );
+                (icon.clone(), slint::Image::from_rgba8(buf))
+            })
+            .1
+            .clone()
+    }
+}
 
 /// What every input callback needs.
 #[derive(Clone)]
@@ -26,6 +58,7 @@ struct Ctx {
     vm: Rc<RefCell<ViewModel>>,
     sink: Sink,
     tiles: Rc<VecModel<TileItem>>,
+    icons: Rc<RefCell<IconCache>>,
 }
 
 impl Ctx {
@@ -36,7 +69,7 @@ impl Ctx {
             (self.sink)(c);
         }
         if let Some(ui) = self.window.upgrade() {
-            render(&ui, &self.vm.borrow(), &self.tiles);
+            render(&ui, &self.vm.borrow(), &self.tiles, &self.icons);
         }
     }
 }
@@ -49,11 +82,13 @@ impl Shell {
         let vm = Rc::new(RefCell::new(ViewModel::new()));
         let tiles = Rc::new(VecModel::<TileItem>::default());
         window.set_tiles(ModelRc::from(tiles.clone()));
+        let icons = Rc::new(RefCell::new(IconCache::default()));
         let ctx = Ctx {
             window: window.as_weak(),
             vm: vm.clone(),
             sink: Rc::new(on_command),
             tiles: tiles.clone(),
+            icons: icons.clone(),
         };
 
         let c = ctx.clone();
@@ -92,8 +127,13 @@ impl Shell {
         let vm2 = vm.clone();
         window.on_address_edited(move |text| vm2.borrow_mut().edit_address(&text));
 
-        render(&window, &vm.borrow(), &tiles);
-        Ok(Self { window, vm, tiles })
+        render(&window, &vm.borrow(), &tiles, &icons);
+        Ok(Self {
+            window,
+            vm,
+            tiles,
+            icons,
+        })
     }
 
     /// The tabs as the view-model currently shows them.
@@ -136,7 +176,7 @@ impl Shell {
     /// Applies updates from the core and refreshes the window.
     pub fn apply(&self, update: crate::view_model::Update) {
         self.vm.borrow_mut().apply(update);
-        render(&self.window, &self.vm.borrow(), &self.tiles);
+        render(&self.window, &self.vm.borrow(), &self.tiles, &self.icons);
     }
 }
 
@@ -147,11 +187,23 @@ fn color(c: Rgba) -> slint::Color {
 /// Copies view-model state into the Slint properties. The tile model is
 /// updated row by row, so a tile that stays keeps its element (and its
 /// running animation) instead of being rebuilt.
-fn render(ui: &ShellWindow, vm: &ViewModel, tiles: &VecModel<TileItem>) {
+fn render(
+    ui: &ShellWindow,
+    vm: &ViewModel,
+    tiles: &VecModel<TileItem>,
+    icons: &RefCell<IconCache>,
+) {
+    let mut cache = icons.borrow_mut();
+    let mut used = Vec::new();
     let wanted: Vec<TileItem> = vm
         .island_tiles(ui.get_row_available())
         .into_iter()
         .map(|t| TileItem {
+            icon: t.favicon.as_ref().map_or_else(slint::Image::default, |f| {
+                used.push(f.rgba.as_ptr() as usize);
+                cache.image(f)
+            }),
+            has_icon: t.favicon.is_some(),
             letter: SharedString::from(t.letter.as_str()),
             tile_color: slint::Color::from_rgb_u8(t.color[0], t.color[1], t.color[2]),
             active: t.active,
@@ -163,6 +215,8 @@ fn render(ui: &ShellWindow, vm: &ViewModel, tiles: &VecModel<TileItem>) {
             title_max: t.title_max,
         })
         .collect();
+    cache.images.retain(|k, _| used.contains(k));
+    drop(cache);
     let active = wanted.iter().position(|t| t.active);
     while tiles.row_count() > wanted.len() {
         tiles.remove(tiles.row_count() - 1);

@@ -830,6 +830,7 @@ impl Actor {
                 can_go_back: t.can_go_back,
                 can_go_forward: t.can_go_forward,
                 blocked: self.privacy.blocked_for(t.id.view()),
+                favicon: self.tabs.favicon(t.id).cloned(),
             })
             .collect()
     }

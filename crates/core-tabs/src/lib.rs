@@ -4,7 +4,9 @@
 //! returns the [`EngineCommand`]s the caller must send to the engine. On error the
 //! state is unchanged and no commands are produced.
 
-use engine_api::{EngineCommand, EngineEvent, ViewId};
+use std::collections::HashMap;
+
+use engine_api::{EngineCommand, EngineEvent, Favicon, ViewId};
 use thiserror::Error;
 use url::Url;
 
@@ -132,9 +134,20 @@ pub struct TabManager {
     tabs: Vec<Tab>,
     next_id: u64,
     clock: u64,
+    /// The latest page icon per tab as the engine reported it; memory only.
+    /// Dropped when the tab navigates to another host (until the new page
+    /// reports one) and when the tab closes. Kept beside `tabs` so `Tab`
+    /// stays as it was.
+    favicons: HashMap<TabId, Favicon>,
 }
 
 impl TabManager {
+    /// The page icon of a tab, if the engine reported one for its current site.
+    #[must_use]
+    pub fn favicon(&self, id: TabId) -> Option<&Favicon> {
+        self.favicons.get(&id)
+    }
+
     /// Create an empty manager.
     #[must_use]
     pub fn new() -> Self {
@@ -288,6 +301,7 @@ impl TabManager {
     pub fn close(&mut self, id: TabId) -> Result<Vec<EngineCommand>, TabError> {
         let idx = self.index_of(id)?;
         let tab = self.tabs.remove(idx);
+        self.favicons.remove(&id);
         let mut cmds = Vec::new();
         if tab.view_created {
             cmds.push(EngineCommand::CloseView { view: id.view() });
@@ -309,6 +323,10 @@ impl TabManager {
         let idx = self.index_of(id)?;
         let tab = &mut self.tabs[idx];
         let view = id.view();
+        // Another host: the old icon goes now, not when the engine reports the address.
+        if tab.url.host_str() != url.host_str() {
+            self.favicons.remove(&id);
+        }
         tab.url = url.clone();
         let mut cmds = thaw(tab);
         let cmd = if tab.lifecycle == Lifecycle::Discarded {
@@ -498,6 +516,7 @@ impl TabManager {
             | EngineEvent::LoadFailed { view, .. }
             | EngineEvent::UrlChanged { view, .. }
             | EngineEvent::TitleChanged { view, .. }
+            | EngineEvent::FaviconChanged { view, .. }
             | EngineEvent::NavigationStateChanged { view, .. }
             | EngineEvent::ViewCrashed { view } => *view,
             _ => return,
@@ -515,7 +534,17 @@ impl TabManager {
                 tab.loading = false;
                 tab.last_error = Some(error.clone());
             }
-            EngineEvent::UrlChanged { url, .. } => tab.url = url.clone(),
+            EngineEvent::UrlChanged { url, .. } => {
+                // The icon belongs to the site; another host drops it (a hash
+                // or path change on the same host keeps it).
+                if tab.url.host_str() != url.host_str() {
+                    self.favicons.remove(&tab.id);
+                }
+                tab.url = url.clone();
+            }
+            EngineEvent::FaviconChanged { favicon, .. } => {
+                self.favicons.insert(tab.id, favicon.clone());
+            }
             EngineEvent::TitleChanged { title, .. } => tab.title = title.clone(),
             EngineEvent::NavigationStateChanged {
                 can_go_back,

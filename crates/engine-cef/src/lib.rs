@@ -5,7 +5,8 @@
 //! `Navigate`, `Reload`, `Stop`, `GoBack`, `GoForward`, `SetVisible` (needed so
 //! only the active tab shows), `CloseView` (needed for shutdown), and the events
 //! `ViewCreated`, `LoadStarted`, `LoadFinished`, `LoadFailed`, `UrlChanged`,
-//! `TitleChanged`, `NavigationStateChanged` (back/forward availability),
+//! `TitleChanged`, `FaviconChanged` (decoded page icon, see the README),
+//! `NavigationStateChanged` (back/forward availability),
 //! `ViewClosed`. Closing a tab closes only its browser, never the Oxira window
 //! (`do_close` detaches the browser's view). A popup request
 //! is cancelled in CEF and reported as `NewViewRequested`, so the app opens a
@@ -39,6 +40,7 @@ mod client;
 mod command_handler;
 mod display_handler;
 mod download_handler;
+mod favicon;
 mod life_span_handler;
 mod load_handler;
 pub mod location;

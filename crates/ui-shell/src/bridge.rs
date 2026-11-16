@@ -58,6 +58,7 @@ fn tab_view(info: &TabInfo) -> TabView {
         loading: info.loading,
         can_go_back: info.can_go_back,
         can_go_forward: info.can_go_forward,
+        favicon: info.favicon.clone(),
     }
 }
 

@@ -7,6 +7,8 @@
 //! The island shows one tile per SITE group (see [`crate::groups`]), a view
 //! over the tab list; clicks on it only produce [`Command::ActivateTab`].
 
+use engine_api::Favicon;
+
 use crate::groups::{self, TITLE_MIN};
 
 /// Tab identifier; task 23 maps it to the core's `TabId`.
@@ -21,6 +23,8 @@ pub struct TabView {
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    /// The page's own icon, once the engine has reported one for this site.
+    pub favicon: Option<Favicon>,
 }
 
 impl TabView {
@@ -64,6 +68,7 @@ impl TabView {
             title_max: TITLE_MIN,
             letter,
             color,
+            favicon: self.favicon.clone(),
             active,
             title: if active { title } else { String::new() },
             domain: if active { domain } else { String::new() },
@@ -79,6 +84,7 @@ impl TabView {
             loading: false,
             can_go_back: false,
             can_go_forward: false,
+            favicon: None,
         }
     }
 }
@@ -115,8 +121,9 @@ pub fn short_domain(url: &str) -> String {
         .map_or(host.clone(), str::to_owned)
 }
 
-/// Colors of the icon tiles (a stand-in for favicons, which the app does not
-/// load yet); the tile of a site always gets the same one.
+/// Colors of the letter tiles, shown while a site has no favicon (the engine
+/// reports icons after the page loads; some sites have none). The tile of a
+/// site always gets the same one.
 const TILE_COLORS: [[u8; 3]; 8] = [
     [0xe6, 0x21, 0x17],
     [0x24, 0x29, 0x2f],
@@ -144,6 +151,9 @@ pub struct IslandTile {
     /// One uppercase letter: the first letter of the site, else of the title.
     pub letter: String,
     pub color: [u8; 3],
+    /// The group's site icon; when set the tile shows it instead of the
+    /// letter (`color` is then unused).
+    pub favicon: Option<Favicon>,
     pub active: bool,
     /// Title shown next to the tile (only the active one shows it).
     pub title: String,
@@ -290,6 +300,18 @@ impl ViewModel {
                     tile.letter = site_letter(&g.site);
                     tile.color = color_of(&g.site);
                 }
+                // The active tab's icon when it has one, else the first tab of
+                // the group that has one.
+                let first_icon = || {
+                    g.tabs
+                        .iter()
+                        .filter_map(|id| self.tabs.iter().find(|t| t.id == *id))
+                        .find_map(|t| t.favicon.clone())
+                };
+                tile.favicon = rep
+                    .filter(|_| is_active)
+                    .and_then(|t| t.favicon.clone())
+                    .or_else(first_icon);
                 tile.group = i;
                 tile.badge = if g.tabs.len() >= 2 { g.tabs.len() } else { 0 };
                 tile.title_max = fit.title_max;
@@ -304,6 +326,7 @@ impl ViewModel {
                 title_max: TITLE_MIN,
                 letter: format!("+{}", fit.hidden),
                 color: [0, 0, 0],
+                favicon: None,
                 active: false,
                 title: String::new(),
                 domain: String::new(),
@@ -827,6 +850,54 @@ mod tests {
         assert_eq!(vm.groups()[0].tabs, [1, 3, 4]);
         // Same site, same color for every tab of the group.
         assert_eq!(tiles[0].color, color_of("wikipedia.org"));
+    }
+
+    fn icon(n: u8) -> Favicon {
+        Favicon::new(1, 1, vec![n, n, n, 255]).unwrap()
+    }
+
+    fn with_icon(id: TabId, url: &str, n: u8) -> TabView {
+        TabView {
+            favicon: Some(icon(n)),
+            ..tab(id, url)
+        }
+    }
+
+    #[test]
+    fn a_group_tile_shows_the_favicon_of_the_active_tab_else_the_first_that_has_one() {
+        let mut vm = ViewModel::new();
+        open_titled(&mut vm, 1, "https://en.wikipedia.org/", "a", true);
+        open_titled(&mut vm, 2, "https://de.wikipedia.org/", "b", false);
+        open_titled(&mut vm, 3, "https://github.com/", "c", false);
+        // No icon anywhere: letter tiles, as before.
+        assert!(vm.island_tiles(WIDE).iter().all(|t| t.favicon.is_none()));
+        // Only the second tab of the group has one: the group shows it, even
+        // while the first tab is active.
+        vm.apply(Update::TabChanged(with_icon(
+            2,
+            "https://de.wikipedia.org/",
+            2,
+        )));
+        let tiles = vm.island_tiles(WIDE);
+        assert_eq!(tiles[0].favicon, Some(icon(2)));
+        assert_eq!(tiles[1].favicon, None);
+        // The active tab's own icon wins over the other tab's.
+        vm.apply(Update::TabChanged(with_icon(
+            1,
+            "https://en.wikipedia.org/",
+            1,
+        )));
+        assert_eq!(vm.island_tiles(WIDE)[0].favicon, Some(icon(1)));
+        // Not active: the first tab in the group order that has one.
+        vm.apply(Update::TabActivated(3));
+        assert_eq!(vm.island_tiles(WIDE)[0].favicon, Some(icon(1)));
+        // The "+N" tile never has an icon.
+        let narrow = vm.island_tiles(60.0);
+        assert!(
+            narrow
+                .last()
+                .is_some_and(|t| t.overflow && t.favicon.is_none())
+        );
     }
 
     #[test]

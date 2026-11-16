@@ -20,6 +20,10 @@ export struct TileItem {
     badge: int,
     overflow: bool,
     title-max: length,
+    // The site's own icon (16 px drawn, centred in the tile) when `has-icon`;
+    // else the colored letter tile.
+    icon: image,
+    has-icon: bool,
 }
 
 // Colors and motion, set from src/theme.rs (never hard-coded here).
@@ -37,6 +41,9 @@ export global Theme {
     in property <color> accent-on: #000000;
     in property <color> accent-soft: #ffffff29;
     in property <color> accent-ring: #ffffff80;
+    // Background of a tile that shows a site icon: the same light neutral in
+    // light and dark themes, so dark and light icons both stay readable.
+    out property <color> icon-tile: #f2f2f5;
     // Island width and tab switch (tokens section 6); instant with Reduce Motion.
     out property <duration> island-ms: self.reduce-motion ? 0ms : 350ms;
     // Hover: title and short domain cross-fade.
@@ -46,11 +53,22 @@ export global Theme {
 component Tile inherits Rectangle {
     in property <string> letter;
     in property <color> fill;
+    in property <image> icon;
+    in property <bool> has-icon: false;
     width: 24px;
     height: 24px;
     border-radius: 8px;
-    background: root.fill;
+    background: root.has-icon ? Theme.icon-tile : root.fill;
+    if root.has-icon : Image {
+        source: root.icon;
+        width: 16px;
+        height: 16px;
+        x: 4px;
+        y: 4px;
+        image-fit: contain;
+    }
     Text {
+        visible: !root.has-icon;
         text: root.letter;
         color: #ffffff;
         font-size: 9px;
@@ -118,6 +136,8 @@ component TileEntry inherits Rectangle {
         visible: !root.item.overflow;
         letter: root.item.letter;
         fill: root.item.tile-color;
+        icon: root.item.icon;
+        has-icon: root.item.has-icon;
     }
     if root.item.badge >= 2 : Rectangle {
         x: 29px - self.width;

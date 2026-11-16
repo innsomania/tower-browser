@@ -194,6 +194,8 @@ pub struct TabInfo {
     pub can_go_forward: bool,
     /// Requests blocked since the tab's last top-level navigation (in memory only).
     pub blocked: u64,
+    /// The page's icon, if the engine reported one for the current site (memory only).
+    pub favicon: Option<engine_api::Favicon>,
 }
 
 /// Public view of one download.

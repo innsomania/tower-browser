@@ -237,6 +237,35 @@ async fn engine_events_reach_the_view_model_without_a_command() {
 }
 
 #[tokio::test]
+async fn a_favicon_reaches_the_view_model_and_goes_when_the_site_changes() {
+    let dir = TempDir::new();
+    let s = open(dir.path()).await;
+    until(&s, "home tab", |vm| vm.tabs().len() == 1).await;
+    s.act(|vm| vm.submit_address("example.com"));
+    until(&s, "loaded", |vm| {
+        vm.tabs()[0].url == "https://example.com/"
+    })
+    .await;
+    let id = s.tabs()[0].id;
+    let sink = s.sink.lock().unwrap().clone().unwrap();
+    let favicon = engine_api::Favicon::new(1, 1, vec![9, 8, 7, 255]).unwrap();
+    sink.emit(EngineEvent::FaviconChanged {
+        view: ui_shell::bridge::to_core(id).view(),
+        favicon: favicon.clone(),
+    });
+    until(&s, "icon", |vm| {
+        vm.tabs()[0].favicon.as_ref() == Some(&favicon)
+    })
+    .await;
+    s.act(|vm| vm.submit_address("other.com"));
+    until(&s, "icon dropped on the other site", |vm| {
+        vm.tabs()[0].url == "https://other.com/" && vm.tabs()[0].favicon.is_none()
+    })
+    .await;
+    s.bridge.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn commands_for_unknown_tabs_do_not_stop_the_bridge() {
     let dir = TempDir::new();
     let s = open(dir.path()).await;

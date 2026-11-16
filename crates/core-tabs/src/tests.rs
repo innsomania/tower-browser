@@ -626,6 +626,102 @@ fn apply_event_effects() {
     assert!(t.crashed && !t.loading);
 }
 
+fn icon(n: u8) -> Favicon {
+    Favicon::new(1, 1, vec![n, n, n, 255]).unwrap()
+}
+
+#[test]
+fn favicon_is_stored_and_replaced_by_the_latest() {
+    let mut m = TabManager::new();
+    let (a, _) = m.open(u("a"), true);
+    assert_eq!(m.favicon(a), None);
+    m.apply_event(&EngineEvent::FaviconChanged {
+        view: a.view(),
+        favicon: icon(1),
+    });
+    assert_eq!(m.favicon(a), Some(&icon(1)));
+    m.apply_event(&EngineEvent::FaviconChanged {
+        view: a.view(),
+        favicon: icon(2),
+    });
+    assert_eq!(m.favicon(a), Some(&icon(2)));
+    // An unknown view changes nothing.
+    let before = state(&m);
+    m.apply_event(&EngineEvent::FaviconChanged {
+        view: ViewId(99),
+        favicon: icon(3),
+    });
+    assert_eq!(state(&m), before);
+    assert_eq!(m.favicon(a), Some(&icon(2)));
+    // Closing the tab drops the icon.
+    m.close(a).unwrap();
+    assert_eq!(m.favicon(a), None);
+}
+
+#[test]
+fn favicon_is_cleared_when_the_host_changes() {
+    let mut m = TabManager::new();
+    let (a, _) = m.open(u("a"), true);
+    m.apply_event(&EngineEvent::FaviconChanged {
+        view: a.view(),
+        favicon: icon(1),
+    });
+    m.apply_event(&EngineEvent::UrlChanged {
+        view: a.view(),
+        url: u("b"),
+    });
+    assert_eq!(m.favicon(a), None);
+    // The new page reports its own icon afterwards.
+    m.apply_event(&EngineEvent::FaviconChanged {
+        view: a.view(),
+        favicon: icon(2),
+    });
+    assert_eq!(m.favicon(a), Some(&icon(2)));
+}
+
+#[test]
+fn favicon_is_cleared_when_navigating_to_another_host() {
+    let mut m = TabManager::new();
+    let (a, _) = m.open(u("a"), true);
+    m.apply_event(&EngineEvent::FaviconChanged {
+        view: a.view(),
+        favicon: icon(1),
+    });
+    m.navigate(a, Url::parse("https://a.test/page").unwrap())
+        .unwrap();
+    assert_eq!(m.favicon(a), Some(&icon(1)));
+    m.navigate(a, u("b")).unwrap();
+    assert_eq!(m.favicon(a), None);
+}
+
+#[test]
+fn favicon_is_kept_by_events_of_the_same_page() {
+    let mut m = TabManager::new();
+    let (a, _) = m.open(u("a"), true);
+    let v = a.view();
+    m.apply_event(&EngineEvent::FaviconChanged {
+        view: v,
+        favicon: icon(1),
+    });
+    m.apply_event(&EngineEvent::UrlChanged {
+        view: v,
+        url: Url::parse("https://a.test/other?x=1#top").unwrap(),
+    });
+    m.apply_event(&EngineEvent::TitleChanged {
+        view: v,
+        title: "T".into(),
+    });
+    m.apply_event(&EngineEvent::LoadStarted {
+        view: v,
+        url: u("a"),
+    });
+    m.apply_event(&EngineEvent::LoadFinished {
+        view: v,
+        url: u("a"),
+    });
+    assert_eq!(m.favicon(a), Some(&icon(1)));
+}
+
 #[test]
 fn apply_event_ignores_unknown_closed_and_other() {
     let mut m = TabManager::new();

@@ -1,11 +1,15 @@
-//! Address and title changes of a view.
+//! Address, title and favicon changes of a view.
 
 use std::sync::Arc;
 
-use cef::{Browser, CefString, DisplayHandler, Frame, ImplDisplayHandler, WrapDisplayHandler, *};
+use cef::{
+    Browser, CefString, CefStringList, DisplayHandler, Frame, ImplBrowser, ImplBrowserHost,
+    ImplDisplayHandler, WrapDisplayHandler, *,
+};
 use engine_api::{EngineEvent, Url, ViewId};
 
 use crate::Inner;
+use crate::favicon::{self, FaviconDownload};
 
 wrap_display_handler! {
     pub struct OxiraDisplayHandler {
@@ -35,6 +39,34 @@ wrap_display_handler! {
                     view: self.view,
                     title: title.to_string(),
                 });
+            }
+        }
+
+        /// The page announced its icons. The best candidate is downloaded by
+        /// the browser host; the answer arrives later in `FaviconDownload`.
+        fn on_favicon_urlchange(
+            &self,
+            browser: Option<&mut Browser>,
+            icon_urls: Option<&mut CefStringList>,
+        ) {
+            let (Some(browser), Some(icon_urls)) = (browser, icon_urls) else {
+                return;
+            };
+            // Read the list in place: the borrowed handle is not freed.
+            let list: *mut cef::sys::_cef_string_list_t = icon_urls.into();
+            let urls: Vec<String> = CefStringList::from(list).into_iter().collect();
+            let Some(url) = favicon::pick(&urls) else {
+                return;
+            };
+            if let Some(host) = browser.host() {
+                let mut callback = FaviconDownload::new(self.view, self.inner.clone());
+                host.download_image(
+                    Some(&CefString::from(url.as_str())),
+                    1,
+                    favicon::MAX_SIZE,
+                    0,
+                    Some(&mut callback),
+                );
             }
         }
     }
