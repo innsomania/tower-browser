@@ -121,6 +121,13 @@ impl Shell {
         self.window.global::<Theme>().set_native(native);
     }
 
+    /// TEST option: the island's close button stays visible without hover.
+    pub fn set_close_always_visible(&self, always: bool) {
+        self.window
+            .global::<Theme>()
+            .set_close_always_visible(always);
+    }
+
     /// "Reduce Motion": the island and hover changes become instant.
     pub fn set_reduce_motion(&self, reduce: bool) {
         self.window.global::<Theme>().set_reduce_motion(reduce);
