@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use core_profiles::{PrivateProfile, ProfileId, ProfileRegistry};
 
-pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--profile-name <name> | --private] [--profiles-root <dir>]";
+pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--show-close-button] [--profile-name <name> | --private] [--profiles-root <dir>]";
 
 /// Which profile to open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -28,6 +28,9 @@ pub struct Options {
     /// never touches the real macOS keychain and never asks for its password. Cookies and
     /// passwords of that run are then NOT protected by the real keychain. Never on by default.
     pub mock_keychain: bool,
+    /// TEST option: the island's close button (✕) stays visible from the start, so a screenshot
+    /// shows it without a mouse. Normally it appears only while the pointer is over the title.
+    pub show_close_button: bool,
     pub selection: Selection,
     /// Registry folder; default is the platform folder.
     pub root: Option<PathBuf>,
@@ -47,6 +50,7 @@ impl Options {
                 "--smoke" => options.smoke = true,
                 "--wake-tabs" => options.wake_tabs = true,
                 "--mock-keychain" => options.mock_keychain = true,
+                "--show-close-button" => options.show_close_button = true,
                 "--private" | "--profile-name" => {
                     if chosen {
                         return Err("use only one of --profile-name and --private".to_owned());
@@ -154,6 +158,14 @@ mod tests {
         let o = parse(&["--mock-keychain", "--wake-tabs", "--mock-keychain"]).unwrap();
         assert!(o.mock_keychain && o.wake_tabs);
         assert!(USAGE.contains("--mock-keychain"));
+    }
+
+    #[test]
+    fn show_close_button_is_a_test_option_off_by_default() {
+        assert!(!parse(&[]).unwrap().show_close_button);
+        let o = parse(&["--show-close-button", "--wake-tabs", "--show-close-button"]).unwrap();
+        assert!(o.show_close_button && o.wake_tabs);
+        assert!(USAGE.contains("--show-close-button"));
     }
 
     #[test]

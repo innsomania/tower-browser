@@ -4,7 +4,8 @@
 //! `--private`, `--profiles-root`. `--wake-tabs` (test option) activates every
 //! restored tab once, about 1 s apart, then the tab that was active. `--mock-keychain` (test
 //! option, CEF build) gives the engine Chromium's mock keychain: no real keychain access and no
-//! password dialog, but cookies and passwords of that run are not protected by it. `--smoke` runs for 3 s, prints what
+//! password dialog, but cookies and passwords of that run are not protected by it. `--show-close-button`
+//! (test option) keeps the island's close button (✕) visible, for screenshots. `--smoke` runs for 3 s, prints what
 //! happened, then exits; on a profile with no saved tabs it first opens two.
 //!
 //! The window is the top bar of `design/tokens.md`: a band above the page with
@@ -21,6 +22,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use app_core::{Browser, BrowserConfig, BrowserHandle, Lifecycle};
@@ -234,9 +236,13 @@ fn main() -> ExitCode {
     }
 }
 
+/// Test option `--show-close-button`, read once when the window is shown.
+static SHOW_CLOSE_BUTTON: AtomicBool = AtomicBool::new(false);
+
 fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let smoke = options.smoke;
     let wake = options.wake_tabs;
+    SHOW_CLOSE_BUTTON.store(options.show_close_button, Ordering::Relaxed);
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .select()?;
@@ -379,6 +385,7 @@ fn show_and_run(
     // the window is transparent and native views draw the band and the glass.
     let appearance = core.appearance;
     shell.set_native_chrome(cfg!(target_os = "macos"));
+    shell.set_close_always_visible(SHOW_CLOSE_BUTTON.load(Ordering::Relaxed));
     apply_look(shell, &appearance, SystemLook::read());
     shell.window.show()?;
 

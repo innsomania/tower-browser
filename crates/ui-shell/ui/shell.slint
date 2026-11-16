@@ -26,6 +26,8 @@ export struct TileItem {
 export global Theme {
     in property <bool> native: false;
     in property <bool> reduce-motion: false;
+    // TEST option `--show-close-button`: the close button shows without hover.
+    in property <bool> close-always-visible: false;
     in property <color> band: #0b0b0e;
     in property <color> glass-solid: #25252b;
     in property <color> glass-border: #ffffff24;
@@ -66,9 +68,18 @@ component TileEntry inherits Rectangle {
     in property <bool> editing;
     callback activate();
     callback edit-title();
-    // Title text: its width, at least 80 px, at most what the island leaves.
-    property <length> text-w: clamp(measure.preferred-width, 80px, max(80px, root.item.title-max));
-    property <length> slot-w: root.item.active ? root.text-w + 8px : 0px;
+    callback close();
+    // Room always kept for the close button at the right end of the title
+    // (16 px button plus 4 px gap), so the island does not jump on hover.
+    property <length> close-w: 20px;
+    // Title text: its width, at least 60 px, at most what the island leaves
+    // after the close button's room (the 80 px title minimum of src/groups.rs
+    // is then shared with it).
+    property <length> text-w: clamp(measure.preferred-width, 60px, max(60px, root.item.title-max - root.close-w));
+    property <length> slot-w: root.item.active ? root.text-w + 8px + root.close-w : 0px;
+    // The pointer is over the title area (title, or the close button on it).
+    property <bool> over-title: hover-area.has-hover || close-area.has-hover;
+    property <bool> show-close: root.item.active && !root.editing && (root.over-title || Theme.close-always-visible);
     animate slot-w {
         duration: Theme.island-ms;
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -142,7 +153,7 @@ component TileEntry inherits Rectangle {
         font-weight: 600;
         overflow: elide;
         vertical-alignment: center;
-        opacity: hover-area.has-hover && !root.editing ? 0 : 1;
+        opacity: root.over-title && !root.editing ? 0 : 1;
         animate opacity { duration: Theme.hover-ms; easing: ease-out; }
     }
     Text {
@@ -155,7 +166,7 @@ component TileEntry inherits Rectangle {
         font-weight: 500;
         overflow: elide;
         vertical-alignment: center;
-        opacity: hover-area.has-hover && !root.editing ? 1 : 0;
+        opacity: root.over-title && !root.editing ? 1 : 0;
         animate opacity { duration: Theme.hover-ms; easing: ease-out; }
     }
     hover-area := TouchArea {
@@ -165,6 +176,34 @@ component TileEntry inherits Rectangle {
         height: root.height;
         enabled: root.item.active && !root.editing;
         clicked => { root.edit-title(); }
+    }
+    // Close button: 16 px round hit area at the right end of the active
+    // title, drawn above the title area so its click never starts the
+    // address edit. Visible only while the pointer is over the title (or
+    // with the test option); hidden while the address field is open.
+    Rectangle {
+        x: 32px + root.text-w + 4px;
+        y: (root.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: close-area.has-hover ? Theme.accent-soft : transparent;
+        opacity: root.show-close ? 1 : 0;
+        visible: root.item.active;
+        animate opacity { duration: Theme.hover-ms; easing: ease-out; }
+        Image {
+            source: @image-url("icons/close.svg");
+            colorize: close-area.has-hover ? Theme.text : Theme.text-secondary;
+            image-fit: contain;
+            width: 10px;
+            height: 10px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        close-area := TouchArea {
+            enabled: root.item.active && !root.editing;
+            clicked => { root.close(); }
+        }
     }
 }
 
@@ -305,6 +344,7 @@ export component ShellWindow inherits Window {
                         editing: root.editing;
                         activate => { root.activate-group(tile.group); }
                         edit-title => { root.start-edit(); }
+                        close => { root.close-active(); }
                     }
                 }
             }
