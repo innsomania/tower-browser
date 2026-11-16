@@ -1,47 +1,177 @@
-// Browser chrome: tab strip (36 px) + toolbar (40 px). The native page view
-// covers everything below CHROME_HEIGHT (76 px, mirrored in src/main.rs).
+// Browser top bar (design/tokens.md): a 58 px band with a left pill (the real
+// window buttons, native), the island in the middle, a round search pill and a
+// round new-tab pill beside it, and a right pill. The native page view starts
+// below CHROME_HEIGHT (58 px, mirrored in src/lib.rs).
+//
+// On macOS the window is transparent: the band background and the glass of
+// the pills are native views UNDER this surface (src/chrome_native.rs) and
+// follow the geometry reported by `layout-changed`; Slint draws only the
+// content. Elsewhere (`Theme.native` false) Slint paints solid pills itself.
 
-export struct TabItem {
-    title: string,
-    loading: bool,
+export struct TileItem {
+    letter: string,
+    tile-color: color,
     active: bool,
+    title: string,
+    domain: string,
 }
 
-component IconButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> enabled: true;
-    callback clicked();
-    width: 30px;
-    height: 28px;
-    border-radius: 6px;
-    background: ta.has-hover && root.enabled ? #4a4b50 : transparent;
+// Colors and motion, set from src/theme.rs (never hard-coded here).
+export global Theme {
+    in property <bool> native: false;
+    in property <bool> reduce-motion: false;
+    in property <color> band: #0b0b0e;
+    in property <color> glass-solid: #25252b;
+    in property <color> glass-border: #ffffff24;
+    in property <color> text: #f5f5f7;
+    in property <color> text-secondary: #f5f5f799;
+    in property <color> accent: #ffffff;
+    in property <color> accent-on: #000000;
+    in property <color> accent-soft: #ffffff29;
+    in property <color> accent-ring: #ffffff80;
+    // Island width and tab switch (tokens section 6); instant with Reduce Motion.
+    out property <duration> island-ms: self.reduce-motion ? 0ms : 350ms;
+    // Hover: title and short domain cross-fade.
+    out property <duration> hover-ms: self.reduce-motion ? 0ms : 150ms;
+}
+
+component Tile inherits Rectangle {
+    in property <string> letter;
+    in property <color> fill;
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    background: root.fill;
     Text {
-        text: root.label;
-        color: root.enabled ? #e8eaed : #6b6d72;
-        font-size: 15px;
+        text: root.letter;
+        color: #ffffff;
+        font-size: 9px;
+        font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    ta := TouchArea {
-        enabled: root.enabled;
-        clicked => { root.clicked(); }
+}
+
+// One tile of the island and, for the active one, its title (or the short
+// domain while the pointer is over it).
+component TileEntry inherits Rectangle {
+    in property <TileItem> item;
+    in property <bool> editing;
+    callback activate();
+    callback edit-title();
+    // The title slot: text width between 80 and 240 px plus its margins.
+    property <length> text-w: clamp(measure.preferred-width, 80px, 240px);
+    property <length> slot-w: root.item.active ? root.text-w + 8px : 0px;
+    animate slot-w {
+        duration: Theme.island-ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
     }
+    width: 24px + root.slot-w;
+    height: 38px;
+    clip: true;
+
+    measure := Text {
+        text: root.item.title;
+        font-size: 13px;
+        font-weight: 600;
+        visible: false;
+    }
+    Tile {
+        x: 0px;
+        y: 7px;
+        letter: root.item.letter;
+        fill: root.item.tile-color;
+    }
+    TouchArea {
+        x: 0px;
+        y: 0px;
+        width: 24px;
+        height: root.height;
+        clicked => { root.activate(); }
+    }
+    Text {
+        x: 26px;
+        width: root.text-w;
+        height: root.height;
+        text: root.item.title;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 600;
+        overflow: elide;
+        vertical-alignment: center;
+        opacity: hover-area.has-hover && !root.editing ? 0 : 1;
+        animate opacity { duration: Theme.hover-ms; easing: ease-out; }
+    }
+    Text {
+        x: 26px;
+        width: root.text-w;
+        height: root.height;
+        text: root.item.domain;
+        color: Theme.text-secondary;
+        font-size: 13px;
+        font-weight: 500;
+        overflow: elide;
+        vertical-alignment: center;
+        opacity: hover-area.has-hover && !root.editing ? 1 : 0;
+        animate opacity { duration: Theme.hover-ms; easing: ease-out; }
+    }
+    hover-area := TouchArea {
+        x: 24px;
+        y: 0px;
+        width: root.slot-w;
+        height: root.height;
+        enabled: root.item.active && !root.editing;
+        clicked => { root.edit-title(); }
+    }
+}
+
+component RoundPill inherits Rectangle {
+    in property <image> glyph;
+    callback clicked();
+    width: 38px;
+    height: 38px;
+    border-radius: 19px;
+    background: Theme.native ? transparent : Theme.glass-solid;
+    border-width: Theme.native ? 0px : 1px;
+    border-color: Theme.glass-border;
+    Image {
+        source: root.glyph;
+        colorize: Theme.text;
+        image-fit: contain;
+        width: 15px;
+        height: 15px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    TouchArea { clicked => { root.clicked(); } }
 }
 
 export component ShellWindow inherits Window {
     title: "Oxira";
     preferred-width: 1100px;
     preferred-height: 760px;
-    // Design spike (`--design-spike`): transparent window, band only; native glass
-    // views sit under and over the Slint surface (src/spike.rs).
-    in property <bool> design-spike: false;
-    background: root.design-spike ? transparent : #202124;
+    min-width: 480px;
+    background: Theme.native ? transparent : Theme.band;
 
-    in property <[TabItem]> tabs;
+    in property <[TileItem]> tiles;
     in property <int> active-index: -1;
-    in property <bool> can-back;
-    in property <bool> can-forward;
+    // Whether the island shows the address field (the view-model decides).
+    in property <bool> editing;
     in-out property <string> address;
+
+    // Island geometry (logical px), also read by the native glass views.
+    property <length> island-max: max(230px, min(460px, root.width - 420px));
+    property <length> edit-w: root.island-max + 20px;
+    property <length> normal-w: clamp(row.preferred-width + 17px, 38px, root.island-max);
+    property <float> edit-t: root.editing ? 1.0 : 0.0;
+    animate edit-t {
+        duration: Theme.island-ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    out property <length> island-w: root.normal-w + (root.edit-w - root.normal-w) * root.edit-t;
+    out property <length> island-x: (root.width - root.island-w) / 2;
+    changed island-x => { root.layout-changed(); }
+    changed island-w => { root.layout-changed(); }
 
     callback new-tab();
     callback close-tab(int);
@@ -51,133 +181,183 @@ export component ShellWindow inherits Window {
     callback back();
     callback forward();
     callback reload();
+    // The island's address field opens / closes (the view-model owns the state).
+    callback edit-begin();
+    callback edit-end();
+    // The island moved or changed size: the native glass follows.
+    callback layout-changed();
+    // Left mouse button went down on the empty band: the window may be dragged.
+    callback drag-window();
 
-    public function focus-address() {
+    // Opens the address field with everything selected.
+    public function start-edit() {
+        root.edit-begin();
         addr.focus();
         addr.select-all();
     }
 
-    FocusScope {
+    fs := FocusScope {
         init => { self.focus(); }
         key-pressed(event) => {
+            if (event.text == Key.Escape && root.editing) {
+                root.edit-end();
+                fs.focus();
+                return accept;
+            }
             if (event.modifiers.meta) {
                 if (event.text == "t") { root.new-tab(); return accept; }
                 if (event.text == "w") {
                     if (root.active-index >= 0) { root.close-tab(root.active-index); }
                     return accept;
                 }
-                if (event.text == "l") { root.focus-address(); return accept; }
+                if (event.text == "l" || event.text == "k") { root.start-edit(); return accept; }
+                if (event.text == "[") { root.back(); return accept; }
+                if (event.text == "]") { root.forward(); return accept; }
+                if (event.text == "r") { root.reload(); return accept; }
             }
             reject
         }
 
-        VerticalLayout {
-            // Design spike band (58 px): fake island content drawn by Slint ABOVE the
-            // native glass view that sits under the Slint surface.
-            if root.design-spike : Rectangle {
-                height: 58px;
+        // The empty band drags the window; everything on top of it handles its own clicks.
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: 58px;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.drag-window();
+                }
+            }
+        }
+
+        // Island
+        island := Rectangle {
+            x: root.island-x;
+            y: 10px;
+            width: root.island-w;
+            height: 38px;
+            border-radius: 19px;
+            clip: true;
+            background: Theme.native ? transparent : Theme.glass-solid;
+            border-width: Theme.native ? 0px : 1px;
+            border-color: Theme.glass-border;
+
+            Rectangle {
+                x: 7px;
+                width: parent.width - 17px;
+                height: parent.height;
+                opacity: 1 - root.edit-t;
+                visible: root.edit-t < 0.99;
+                row := HorizontalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    for tile[i] in root.tiles : TileEntry {
+                        item: tile;
+                        editing: root.editing;
+                        activate => { root.activate-tab(i); }
+                        edit-title => { root.start-edit(); }
+                    }
+                }
+            }
+
+            // Address field: the active tile and the full address.
+            Rectangle {
+                x: 7px;
+                width: parent.width - 17px;
+                height: parent.height;
+                opacity: root.edit-t;
+                visible: root.edit-t > 0.01;
+                Tile {
+                    x: 0px;
+                    y: 7px;
+                    letter: root.active-index >= 0 ? root.tiles[root.active-index].letter : "";
+                    fill: root.active-index >= 0 ? root.tiles[root.active-index].tile-color : transparent;
+                }
                 Rectangle {
-                    width: 300px;
-                    height: 38px;
-                    y: 10px;
-                    x: (parent.width - self.width) / 2;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 10px;
-                        Rectangle { width: 22px; height: 22px; y: 8px; border-radius: 8px; background: #ffffff; }
-                        Text {
-                            text: "Example Domain";
-                            color: #f5f5f7;
-                            font-size: 13px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        Rectangle { width: 22px; height: 22px; y: 8px; border-radius: 8px; background: #6fa3dc; }
-                        Rectangle { width: 22px; height: 22px; y: 8px; border-radius: 8px; background: #d9a066; }
-                    }
-                }
-            }
-            // Tab strip
-            Rectangle {
-                visible: !root.design-spike;
-                height: root.design-spike ? 0px : 36px;
-                background: #171717;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    padding-top: 4px;
-                    spacing: 2px;
-                    for tab[i] in root.tabs : Rectangle {
-                        min-width: 60px;
-                        preferred-width: 180px;
-                        max-width: 220px;
-                        border-radius: 8px;
-                        background: tab.active ? #35363a : transparent;
-                        ta := TouchArea { clicked => { root.activate-tab(i); } }
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 4px;
-                            spacing: 4px;
-                            Text {
-                                text: (tab.loading ? "… " : "") + tab.title;
-                                color: #e8eaed;
-                                font-size: 12px;
-                                overflow: elide;
-                                vertical-alignment: center;
-                            }
-                            IconButton {
-                                label: "×";
-                                width: 22px;
-                                clicked => { root.close-tab(i); }
-                            }
-                        }
-                    }
-                    IconButton { label: "+"; clicked => { root.new-tab(); } }
-                    Rectangle { horizontal-stretch: 1; }
-                    // "Made with Slint" notice required by the Slint license.
-                    Text {
-                        text: "Made with Slint";
-                        color: #80868b;
-                        font-size: 10px;
+                    x: 32px;
+                    y: 6px;
+                    width: parent.width - 32px;
+                    height: 26px;
+                    border-radius: 8px;
+                    background: Theme.accent-soft;
+                    border-width: 1px;
+                    border-color: Theme.accent-ring;
+                    addr := TextInput {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        text <=> root.address;
+                        color: Theme.text;
+                        font-size: 12px;
                         vertical-alignment: center;
-                    }
-                }
-            }
-            // Toolbar
-            Rectangle {
-                visible: !root.design-spike;
-                height: root.design-spike ? 0px : 40px;
-                background: #35363a;
-                HorizontalLayout {
-                    padding: 6px;
-                    spacing: 4px;
-                    IconButton { label: "←"; enabled: root.can-back; clicked => { root.back(); } }
-                    IconButton { label: "→"; enabled: root.can-forward; clicked => { root.forward(); } }
-                    IconButton { label: "⟳"; clicked => { root.reload(); } }
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        border-radius: 14px;
-                        background: #202124;
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            addr := TextInput {
-                                text <=> root.address;
-                                color: #e8eaed;
-                                font-size: 13px;
-                                vertical-alignment: center;
-                                single-line: true;
-                                edited => { root.address-edited(self.text); }
-                                accepted => { root.submit-address(self.text); }
-                            }
+                        single-line: true;
+                        selection-background-color: Theme.accent-ring;
+                        selection-foreground-color: Theme.text;
+                        edited => { root.address-edited(self.text); }
+                        accepted => {
+                            root.submit-address(self.text);
+                            fs.focus();
+                        }
+                        changed has-focus => {
+                            if (!self.has-focus && root.editing) { root.edit-end(); }
                         }
                     }
                 }
             }
-            // Room for the native page view.
-            Rectangle { vertical-stretch: 1; }
+        }
+
+        // Round search pill (left of the island) and new-tab pill (right).
+        RoundPill {
+            x: root.island-x - 44px;
+            y: 10px;
+            glyph: @image-url("icons/search.svg");
+            clicked => { root.start-edit(); }
+        }
+        RoundPill {
+            x: root.island-x + root.island-w + 6px;
+            y: 10px;
+            glyph: @image-url("icons/plus.svg");
+            clicked => { root.new-tab(); }
+        }
+
+        // Right pill: shield, download arrow and menu. Shown, not active yet.
+        Rectangle {
+            x: root.width - 117px;
+            y: 10px;
+            width: 107px;
+            height: 38px;
+            border-radius: 19px;
+            background: Theme.native ? transparent : Theme.glass-solid;
+            border-width: Theme.native ? 0px : 1px;
+            border-color: Theme.glass-border;
+            Image {
+                source: @image-url("icons/shield.svg");
+                colorize: Theme.text;
+                image-fit: contain;
+                x: 15px;
+                y: (parent.height - self.height) / 2;
+                width: 15px;
+                height: 15px;
+            }
+            Image {
+                source: @image-url("icons/download.svg");
+                colorize: Theme.text;
+                image-fit: contain;
+                x: 44px;
+                y: (parent.height - self.height) / 2;
+                width: 19px;
+                height: 19px;
+            }
+            Image {
+                source: @image-url("icons/dots.svg");
+                colorize: Theme.text;
+                image-fit: contain;
+                x: 77px;
+                y: (parent.height - self.height) / 2;
+                width: 15px;
+                height: 15px;
+            }
         }
     }
 }

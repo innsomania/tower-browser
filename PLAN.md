@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: M7 Design D3b (order: M4 done, then M7 Design, then M3 24-25, then M5, then M6)
+Stage: M7 Design D3c (order: M4 done, then M7 Design, then M3 24-25, then M5, then M6)
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -138,6 +138,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-15: D2 done: design brief, tokens (3 themes x light/dark, motion table) and HTML mockups in `crates/ui-shell/design/` (root `design/` was outside the allowed paths). User added: no blocked count in the right pill, shield click opens a privacy popover; animations must be implemented (user: "animasyonalri da unutma"). Planner fixes: centred SVG "+", settings top-bar overflow, removed non-existent "clear history" in downloads. Approved by the user ("evet guzel"). Next: D3 apply the look to ui-shell.
 - 2026-11-16: D3 split into D3a-D3g, approved by the user ("devam"). Next: D3a spike (overlay above the page view, window buttons in the pill, glass).
 - 2026-11-16: D3a done: spike behind `--design-spike` proves window buttons in the left pill, native glass (NSVisualEffectView) under Slint content, and an overlay panel above the live CEF page. Checked by planner: fmt, ui-shell clippy (plain and cef), 263 workspace tests, CEF release build, window-only screenshots (spike and unchanged default UI). Not tested: clicks on the panel, dragging by the band, full screen, Liquid Glass on macOS 26. Next: D3b.
+- 2026-11-16: D3b done: real top bar replaces the old tab strip and toolbar; theme module (6 variants + accent) and three appearance settings. Checked by planner: fmt, workspace clippy, ui-shell clippy (cef), 280 workspace tests, CEF release build, window-only screenshots in 4 theme settings. Not tested (needs the user's clicks): tile click, hover domain, address edit, shortcuts, drag by the band, full screen. Open: accent not visible in the band yet; tile letter comes from the full host (en.wikipedia.org -> E); island can overlap pills below ~700 px (D3e). Next: D3c.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -167,7 +168,7 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - [ ] D3. Apply the look to `ui-shell` (check: builds, view-model tests pass) — worker: heavy
   Sub-tasks (approved by the user on 2026-11-16: "devam"), in order:
   - [x] D3a. Spike: prove overlay panels above the native page view, window buttons inside the left pill, glass on macOS 15 (check: builds, window-only screenshots, short report) — worker: heavy Result: all three work behind `--design-spike` (`crates/ui-shell/src/spike.rs`); Slint content draws above native glass in a transparent window; overlay = sibling native view above the page view. Untested: clicks, drag by the band, full screen, macOS 26.
-  - [ ] D3b. Theme system (6 variants + accent), band and pills, island, title, hover domain, address edit, search and new-tab pills; old tab strip removed (check: builds, view-model tests) — worker: heavy
+  - [x] D3b. Theme system (6 variants + accent), band and pills, island, title, hover domain, address edit, search and new-tab pills; old tab strip removed (check: builds, view-model tests) — worker: heavy Result: 58 px band with native glass under Slint, left pill with window buttons, island with one letter tile per tab and the active title, hover domain, address edit, search and new-tab pills, settings `appearance.theme|mode|accent`, shortcuts Cmd+[ / Cmd+] / Cmd+R; `--design-spike` removed. Click-dependent parts not tested yet.
   - [ ] D3c. Site grouping logic with tests, "+N", long titles (check: unit tests) — worker: focused
   - [ ] D3d. Panels: group list, search (tabs, history, bookmarks, web), shield popover, downloads (check: builds, view-model tests) — worker: heavy
   - [ ] D3e. Settings screen (must fit narrow windows), narrow-window stages, minimum window size (check: builds, tests) — worker: heavy

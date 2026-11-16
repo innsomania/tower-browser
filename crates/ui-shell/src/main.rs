@@ -4,8 +4,15 @@
 //! `--private`, `--profiles-root`. `--wake-tabs` (test option) activates every
 //! restored tab once, about 1 s apart, then the tab that was active. `--smoke` runs for 3 s, prints what
 //! happened, then exits; on a profile with no saved tabs it first opens two.
-//! `--design-spike` (macOS, test option) shows the top-bar design proof of task D3a
-//! (`spike.rs`) instead of the normal chrome.
+//!
+//! The window is the top bar of `design/tokens.md`: a band above the page with
+//! the island (one tile per tab, the active title next to its tile), pills and
+//! the real window buttons. On macOS the band background and the glass are
+//! native views under the transparent Slint surface (`chrome_native.rs`); the
+//! colors come from the `appearance.*` settings (`theme.rs`), read at start,
+//! and follow the system light/dark setting and "Reduce Transparency" /
+//! "Reduce Motion" while running. Shortcuts: Cmd+T new tab, Cmd+W close,
+//! Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -22,79 +29,14 @@ use engine_mock::MockEngine;
 #[cfg(all(feature = "cef", target_os = "macos"))]
 use objc2::rc::Retained;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use slint::{ComponentHandle, Model, Timer, TimerMode};
+use slint::{ComponentHandle, Timer, TimerMode};
 use ui_shell::CHROME_HEIGHT;
 use ui_shell::bridge::{Bridge, CommandSender};
 use ui_shell::launch::{Options, USAGE};
+use ui_shell::theme::{self, Appearance};
 use ui_shell::ui::Shell;
 
-#[cfg(target_os = "macos")]
-mod spike;
-
-#[cfg(target_os = "macos")]
-mod native {
-    use objc2::rc::Retained;
-    use objc2::{MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
-    #[cfg(not(feature = "cef"))]
-    use objc2_app_kit::{NSBox, NSBoxType, NSColor, NSTitlePosition};
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
-    use std::ptr::NonNull;
-
-    /// Adds a plain native view below the chrome (`chrome_height` logical pixels
-    /// from the top) in the window's content view.
-    /// The engine places its pages inside it (with the mock engine it stays empty;
-    /// the mock build fills it with the window background color).
-    ///
-    /// # Safety
-    /// `ns_view` must be the live `NSView*` of the window's content view and
-    /// this must run on the main thread.
-    pub unsafe fn add_page_view(
-        ns_view: NonNull<std::ffi::c_void>,
-        chrome_height: f64,
-    ) -> Option<(Retained<NSView>, i32, i32)> {
-        let mtm = MainThreadMarker::new()?;
-        // SAFETY: caller guarantees a valid NSView pointer that outlives this call.
-        let parent: &NSView = unsafe { ns_view.cast::<NSView>().as_ref() };
-        let bounds = parent.bounds();
-        // winit's content view is flipped (origin at the top), so the page
-        // view must start below the chrome; unflipped views count from the bottom.
-        let y = if parent.isFlipped() {
-            chrome_height
-        } else {
-            0.0
-        };
-        let frame = NSRect::new(
-            NSPoint::new(0.0, y),
-            NSSize::new(
-                bounds.size.width,
-                (bounds.size.height - chrome_height).max(0.0),
-            ),
-        );
-        #[cfg(feature = "cef")]
-        let child = NSView::initWithFrame(NSView::alloc(mtm), frame);
-        #[cfg(not(feature = "cef"))]
-        let child = {
-            let boxed = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
-            boxed.setBoxType(NSBoxType::Custom);
-            boxed.setTitlePosition(NSTitlePosition::NoTitle);
-            boxed.setBorderWidth(0.0);
-            boxed.setFillColor(&NSColor::windowBackgroundColor());
-            let view: Retained<NSView> = Retained::into_super(boxed);
-            view
-        };
-        // Width and height follow the parent; both margins stay fixed, so the
-        // chrome-side gap keeps its size on resize.
-        child.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        parent.addSubview(&child);
-        let size = frame.size;
-        #[allow(clippy::cast_possible_truncation)]
-        Some((child, size.width as i32, size.height as i32))
-    }
-}
+mod chrome_native;
 
 /// A repeating timer on the native run loop, outside winit's event handler.
 /// CEF's work can trigger native view callbacks that winit would reject
@@ -121,13 +63,6 @@ mod native_timer {
     }
 }
 
-/// `--design-spike` given (set once in `run`, read by the window code).
-static DESIGN_SPIKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn design_spike() -> bool {
-    cfg!(target_os = "macos") && DESIGN_SPIKE.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 thread_local! {
     /// The shell, reachable from callbacks queued on the UI thread.
     static SHELL: RefCell<Option<Rc<Shell>>> = const { RefCell::new(None) };
@@ -138,7 +73,25 @@ thread_local! {
 struct Core {
     sender: CommandSender,
     restored: usize,
+    /// The `appearance.*` settings as stored when the core started.
+    appearance: Appearance,
     thread: std::thread::JoinHandle<()>,
+}
+
+/// Reads the three `appearance.*` settings (an unreadable one means its default).
+async fn read_appearance(handle: &BrowserHandle) -> Appearance {
+    let get = async |key: &str| {
+        handle
+            .get_setting(key)
+            .await
+            .map(|s| s.value)
+            .unwrap_or_default()
+    };
+    Appearance::from_values(
+        &get(app_core::THEME_KEY).await,
+        &get(app_core::MODE_KEY).await,
+        &get(app_core::ACCENT_KEY).await,
+    )
 }
 
 /// Builds the engine on the core thread once the event sink exists.
@@ -217,6 +170,7 @@ fn start_core(
                 if wake {
                     tokio::spawn(wake_tabs(handle.clone()));
                 }
+                let appearance = read_appearance(&handle).await;
                 let bridge = Bridge::spawn(handle, |updates| {
                     // Hand the batch to the UI thread; no polling.
                     let _ = slint::invoke_from_event_loop(move || {
@@ -229,7 +183,7 @@ fn start_core(
                         });
                     });
                 });
-                let _ = ready_tx.send(Ok((bridge.sender(), report.restored_tabs)));
+                let _ = ready_tx.send(Ok((bridge.sender(), report.restored_tabs, appearance)));
                 // Serve the window's commands until it sends quit on close.
                 if let Err(err) = bridge.wait().await {
                     eprintln!("oxira: saving session failed: {err}");
@@ -238,9 +192,10 @@ fn start_core(
         })
         .map_err(|e| e.to_string())?;
     match ready_rx.recv() {
-        Ok(Ok((sender, restored))) => Ok(Core {
+        Ok(Ok((sender, restored, appearance))) => Ok(Core {
             sender,
             restored,
+            appearance,
             thread,
         }),
         Ok(Err(message)) => {
@@ -280,10 +235,6 @@ fn main() -> ExitCode {
 fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let smoke = options.smoke;
     let wake = options.wake_tabs;
-    DESIGN_SPIKE.store(options.design_spike, std::sync::atomic::Ordering::Relaxed);
-    if options.design_spike && !cfg!(target_os = "macos") {
-        eprintln!("oxira: --design-spike works on macOS only; ignored");
-    }
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .select()?;
@@ -370,6 +321,48 @@ fn run_window(
     result
 }
 
+/// What the system says that changes the look while the app runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SystemLook {
+    dark: bool,
+    reduce_transparency: bool,
+    reduce_motion: bool,
+}
+
+impl SystemLook {
+    fn read() -> Self {
+        Self {
+            dark: chrome_native::system_is_dark(),
+            #[cfg(target_os = "macos")]
+            reduce_transparency: chrome_native::reduce_transparency(),
+            #[cfg(not(target_os = "macos"))]
+            reduce_transparency: false,
+            reduce_motion: chrome_native::reduce_motion(),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn look_of(appearance: &Appearance, system: SystemLook) -> chrome_native::Look {
+    let dark = appearance.mode.is_dark(system.dark);
+    chrome_native::Look {
+        palette: theme::palette(appearance.theme, dark, appearance.accent),
+        dark,
+        mode: appearance.mode,
+        reduce_transparency: system.reduce_transparency,
+    }
+}
+
+/// Applies the theme, the system's current settings and the motion choice to
+/// the Slint surface and, on macOS, to the native views.
+fn apply_look(shell: &Shell, appearance: &Appearance, system: SystemLook) {
+    let dark = appearance.mode.is_dark(system.dark);
+    shell.set_palette(&theme::palette(appearance.theme, dark, appearance.accent));
+    shell.set_reduce_motion(system.reduce_motion);
+    #[cfg(target_os = "macos")]
+    chrome_native::apply(&look_of(appearance, system));
+}
+
 fn show_and_run(
     core: &Core,
     smoke: bool,
@@ -380,9 +373,27 @@ fn show_and_run(
     // Closing the window ends the event loop; the session is saved below.
     // (Every tab change is also saved as it happens, so Cmd+Q is safe too.)
 
-    // Design spike: transparent Slint window with the band only (see spike.rs).
-    shell.window.set_design_spike(design_spike());
+    // Colors first, so the first frame already has the chosen theme. On macOS
+    // the window is transparent and native views draw the band and the glass.
+    let appearance = core.appearance;
+    shell.set_native_chrome(cfg!(target_os = "macos"));
+    apply_look(shell, &appearance, SystemLook::read());
     shell.window.show()?;
+
+    // The system's light/dark, Reduce Transparency and Reduce Motion are checked
+    // once a second (cheap getters), so a change while running is followed.
+    let system = Rc::new(std::cell::Cell::new(SystemLook::read()));
+    let watch = Timer::default();
+    {
+        let (shell, system) = (shell.clone(), system.clone());
+        watch.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+            let now = SystemLook::read();
+            if now != system.get() {
+                system.set(now);
+                apply_look(&shell, &appearance, now);
+            }
+        });
+    }
 
     // CEF does its work on this thread: CEF schedules its own work; this timer is the
     // fallback (CEF's maximum delay, 1/30 s) and runs queued engine commands.
@@ -415,19 +426,34 @@ fn show_and_run(
         #[cfg(target_os = "macos")]
         if let RawWindowHandle::AppKit(h) = wh.as_raw() {
             // SAFETY: handle came from the live Slint window; timer runs on the main thread.
-            let top = if design_spike() {
-                spike::BAND_HEIGHT
-            } else {
-                CHROME_HEIGHT
-            };
-            match unsafe { native::add_page_view(h.ns_view, top) } {
+            match unsafe { chrome_native::add_page_view(h.ns_view, CHROME_HEIGHT) } {
                 Some((c, width, height)) => {
                     println!("page view: added");
-                    if design_spike() {
-                        // SAFETY: `h.ns_view` is the live content view of the Slint
-                        // window; this timer runs on the main thread.
-                        let content = unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
-                        spike::install(content, &c);
+                    // SAFETY: `h.ns_view` is the live content view of the Slint
+                    // window; this timer runs on the main thread.
+                    let content = unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+                    let look = look_of(&appearance, system.get());
+                    let installed = chrome_native::install(
+                        content,
+                        &look,
+                        f64::from(ui.get_island_x()),
+                        f64::from(ui.get_island_w()),
+                    );
+                    if installed {
+                        // The glass follows the island while it grows and moves.
+                        let weak = ui.as_weak();
+                        ui.on_layout_changed(move || {
+                            if let Some(ui) = weak.upgrade() {
+                                chrome_native::set_island(
+                                    f64::from(ui.get_island_x()),
+                                    f64::from(ui.get_island_w()),
+                                );
+                            }
+                        });
+                        ui.on_drag_window(chrome_native::begin_window_drag);
+                    } else {
+                        // No native band: Slint paints solid pills itself.
+                        ui.global::<ui_shell::ui::Theme>().set_native(false);
                     }
                     #[cfg(feature = "cef")]
                     // SAFETY: the view is retained by its parent (the window's
@@ -461,7 +487,7 @@ fn show_and_run(
             let tabs = shell.tabs();
             println!(
                 "smoke: window up, {} tabs (restored from saved session: {restored})",
-                shell.window.get_tabs().row_count()
+                tabs.len()
             );
             for t in &tabs {
                 println!("smoke: tab {:?} url {:?}", t.title, t.url);
