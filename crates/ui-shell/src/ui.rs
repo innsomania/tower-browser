@@ -100,6 +100,8 @@ impl Shell {
         let c = ctx.clone();
         window.on_reload(move || c.act(ViewModel::reload));
         let c = ctx.clone();
+        window.on_reload_or_stop(move || c.act(ViewModel::reload_or_stop));
+        let c = ctx.clone();
         window.on_edit_begin(move || {
             c.act(|m| {
                 m.begin_edit();
@@ -232,6 +234,9 @@ fn render(
     }
     ui.set_active_index(active.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
     ui.set_editing(vm.is_editing());
+    ui.set_can_back(vm.can_go_back());
+    ui.set_can_forward(vm.can_go_forward());
+    ui.set_loading(vm.is_loading());
     if ui.get_address().as_str() != vm.address() {
         ui.set_address(SharedString::from(vm.address()));
     }

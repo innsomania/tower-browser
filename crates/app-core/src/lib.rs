@@ -369,6 +369,14 @@ impl BrowserHandle {
         self.call(|reply| Request::Reload { id, reply }).await
     }
 
+    /// Stop the tab's load in progress.
+    ///
+    /// # Errors
+    /// [`AppError`] on unknown tab or engine failure, or closed core.
+    pub async fn stop(&self, id: TabId) -> Result<(), AppError> {
+        self.call(|reply| Request::Stop { id, reply }).await
+    }
+
     /// Freeze a background tab.
     ///
     /// # Errors

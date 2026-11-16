@@ -449,6 +449,11 @@ fn show_and_run(
                         f64::from(ui.get_island_w()),
                     );
                     if installed {
+                        // The navigation pill sits right of the real window buttons.
+                        #[allow(clippy::cast_possible_truncation)]
+                        if let Some(x) = chrome_native::nav_pill_x() {
+                            ui.set_nav_x(x as f32);
+                        }
                         // The glass follows the island while it grows and moves.
                         let weak = ui.as_weak();
                         ui.on_layout_changed(move || {

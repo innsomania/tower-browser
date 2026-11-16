@@ -1,6 +1,7 @@
 // Browser top bar (design/tokens.md): a 58 px band with a left pill (the real
-// window buttons, native), the island in the middle, a round search pill and a
-// round new-tab pill beside it, and a right pill. The native page view starts
+// window buttons, native), a navigation pill (back, forward, reload / stop),
+// the island in the middle, a round search pill and a round new-tab pill
+// beside it, and a right pill. The native page view starts
 // below CHROME_HEIGHT (58 px, mirrored in src/lib.rs).
 //
 // On macOS the window is transparent: the band background and the glass of
@@ -248,6 +249,32 @@ component RoundPill inherits Rectangle {
     TouchArea { clicked => { root.clicked(); } }
 }
 
+// One button of the navigation pill: a 15 px line icon in a 28 px round hover
+// area. A disabled button is dimmed and does nothing.
+component NavButton inherits Rectangle {
+    in property <image> glyph;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: root.enabled && area.has-hover ? Theme.accent-soft : transparent;
+    Image {
+        source: root.glyph;
+        colorize: Theme.text;
+        image-fit: contain;
+        width: 15px;
+        height: 15px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        opacity: root.enabled ? 1 : 0.35;
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component ShellWindow inherits Window {
     title: "Oxira";
     preferred-width: 1100px;
@@ -261,8 +288,21 @@ export component ShellWindow inherits Window {
     in property <bool> editing;
     in-out property <string> address;
 
-    // Island geometry (logical px), also read by the native glass views.
-    property <length> island-max: max(230px, min(460px, root.width - 420px));
+    // Navigation pill: its left edge (right of the left pill, set from the
+    // native window buttons), and what the active tab allows.
+    in property <length> nav-x: 94px;
+    in property <bool> can-back: false;
+    in property <bool> can-forward: false;
+    in property <bool> loading: false;
+    // Width of the pill: 15 + 15 + 14 + 15 + 14 + 15 + 15 (mirrored in src/groups.rs).
+    property <length> nav-w: 103px;
+    property <length> nav-end: root.nav-x + root.nav-w;
+
+    // Island geometry (logical px), also read by the native glass views. The
+    // island stays centred, so it leaves the navigation pill, the search pill
+    // (44 px) and the open address field's growth (10 px) free on both sides;
+    // mirrored by `island_max` and `island_x` in src/groups.rs.
+    property <length> island-max: max(80px, min(460px, root.width - 2 * (root.nav-end + 6px + 44px + 10px)));
     property <length> edit-w: root.island-max + 20px;
     property <length> normal-w: clamp(row.preferred-width + 17px, 38px, root.island-max);
     property <float> edit-t: root.editing ? 1.0 : 0.0;
@@ -274,7 +314,7 @@ export component ShellWindow inherits Window {
     // Room for the island's row (also read by the Rust side to decide "+N").
     out property <length> row-available: root.island-max - 17px;
     changed row-available => { root.row-resized(); }
-    out property <length> island-x: (root.width - root.island-w) / 2;
+    out property <length> island-x: max((root.width - root.island-w) / 2, root.nav-end + 6px + 44px);
     changed island-x => { root.layout-changed(); }
     changed island-w => { root.layout-changed(); }
 
@@ -288,6 +328,8 @@ export component ShellWindow inherits Window {
     callback back();
     callback forward();
     callback reload();
+    // The navigation pill's last button: stop while the page loads, else reload.
+    callback reload-or-stop();
     // The island's address field opens / closes (the view-model owns the state).
     callback edit-begin();
     callback edit-end();
@@ -412,6 +454,39 @@ export component ShellWindow inherits Window {
                         }
                     }
                 }
+            }
+        }
+
+        // Navigation pill: back, forward, reload (stop while loading). The
+        // native glass under it is drawn by src/chrome_native.rs.
+        Rectangle {
+            x: root.nav-x;
+            y: 10px;
+            width: root.nav-w;
+            height: 38px;
+            border-radius: 19px;
+            background: Theme.native ? transparent : Theme.glass-solid;
+            border-width: Theme.native ? 0px : 1px;
+            border-color: Theme.glass-border;
+            NavButton {
+                x: 8px;
+                y: 5px;
+                glyph: @image-url("icons/back.svg");
+                enabled: root.can-back;
+                clicked => { root.back(); }
+            }
+            NavButton {
+                x: 37px;
+                y: 5px;
+                glyph: @image-url("icons/forward.svg");
+                enabled: root.can-forward;
+                clicked => { root.forward(); }
+            }
+            NavButton {
+                x: 66px;
+                y: 5px;
+                glyph: root.loading ? @image-url("icons/close.svg") : @image-url("icons/reload.svg");
+                clicked => { root.reload-or-stop(); }
             }
         }
 

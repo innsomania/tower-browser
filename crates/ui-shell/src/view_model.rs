@@ -196,6 +196,7 @@ pub enum Command {
     Back(TabId),
     Forward(TabId),
     Reload(TabId),
+    Stop(TabId),
 }
 
 /// What the application core tells the shell.
@@ -461,6 +462,28 @@ impl ViewModel {
         match self.active {
             Some(id) => vec![Command::Reload(id)],
             None => Vec::new(),
+        }
+    }
+
+    /// Whether the active tab is loading (the reload button shows "stop").
+    pub fn is_loading(&self) -> bool {
+        self.active_tab().is_some_and(|t| t.loading)
+    }
+
+    /// Stops the active tab's load; does nothing when it is not loading.
+    pub fn stop(&mut self) -> Vec<Command> {
+        match self.active_tab() {
+            Some(t) if t.loading => vec![Command::Stop(t.id)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The reload button: stop while the page loads, else reload.
+    pub fn reload_or_stop(&mut self) -> Vec<Command> {
+        if self.is_loading() {
+            self.stop()
+        } else {
+            self.reload()
         }
     }
 
@@ -731,6 +754,53 @@ mod tests {
         assert!(vm.reload().is_empty());
         open(&mut vm, 4, "", true);
         assert_eq!(vm.reload(), vec![Command::Reload(4)]);
+    }
+
+    #[test]
+    fn reload_button_is_stop_while_the_page_loads() {
+        let mut vm = ViewModel::new();
+        assert!(!vm.is_loading() && vm.stop().is_empty() && vm.reload_or_stop().is_empty());
+        open(&mut vm, 4, "https://a.test/", true);
+        // Idle: the button reloads, stop does nothing.
+        assert!(!vm.is_loading());
+        assert!(vm.stop().is_empty());
+        assert_eq!(vm.reload_or_stop(), vec![Command::Reload(4)]);
+        // Loading: the same button stops.
+        let mut t = tab(4, "https://a.test/");
+        t.loading = true;
+        vm.apply(Update::TabChanged(t.clone()));
+        assert!(vm.is_loading());
+        assert_eq!(vm.reload_or_stop(), vec![Command::Stop(4)]);
+        // The shortcut path (plain reload) is unchanged.
+        assert_eq!(vm.reload(), vec![Command::Reload(4)]);
+        // Only the ACTIVE tab counts.
+        t.loading = false;
+        vm.apply(Update::TabChanged(t));
+        let mut other = tab(5, "https://b.test/");
+        other.loading = true;
+        vm.apply(Update::TabOpened {
+            tab: other,
+            activate: false,
+        });
+        assert!(!vm.is_loading());
+    }
+
+    #[test]
+    fn failed_site_keeps_its_address_and_shows_the_site() {
+        let mut vm = ViewModel::new();
+        open(&mut vm, 1, "https://old.test/", true);
+        // The core reports a failed load: failed URL, host as the title.
+        let mut t = tab(1, "https://does-not-exist.invalid/");
+        t.title = "does-not-exist.invalid".into();
+        vm.apply(Update::TabChanged(t));
+        vm.begin_edit();
+        assert_eq!(vm.address(), "https://does-not-exist.invalid/");
+        vm.end_edit();
+        let tiles = vm.island_tiles(400.0);
+        let tile = tiles.iter().find(|t| t.active).unwrap();
+        assert_eq!(tile.title, "does-not-exist.invalid");
+        assert_eq!(tile.domain, "does-not-exist.invalid");
+        assert!(!tile.domain.starts_with("data"));
     }
 
     #[test]

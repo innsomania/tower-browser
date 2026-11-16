@@ -8,8 +8,8 @@ use cef::{
 };
 use engine_api::{EngineEvent, Url, ViewId};
 
-use crate::Inner;
 use crate::favicon::{self, FaviconDownload};
+use crate::{Inner, lock};
 
 wrap_display_handler! {
     pub struct OxiraDisplayHandler {
@@ -29,12 +29,20 @@ wrap_display_handler! {
             if let (true, Some(url)) = (main, url)
                 && let Ok(url) = Url::parse(&url.to_string())
             {
-                self.inner.emit(EngineEvent::UrlChanged { view: self.view, url });
+                // The error page's own address is not the tab's address.
+                let hidden = url.scheme() == "data"
+                    && lock(&self.inner.error_pages).contains_key(&self.view);
+                if !hidden {
+                    self.inner.emit(EngineEvent::UrlChanged { view: self.view, url });
+                }
             }
         }
 
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
-            if let Some(title) = title {
+            // The error page's own title is not the tab's title.
+            if let Some(title) = title
+                && !lock(&self.inner.error_pages).contains_key(&self.view)
+            {
                 self.inner.emit(EngineEvent::TitleChanged {
                     view: self.view,
                     title: title.to_string(),

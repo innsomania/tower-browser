@@ -971,3 +971,169 @@ fn navigation_on_frozen_tab_thaws_it_first() {
     );
     assert_eq!(lc(&m, b), Lifecycle::Background);
 }
+
+fn data_page() -> Url {
+    Url::parse("data:text/html;charset=utf-8,error").unwrap()
+}
+
+#[test]
+fn failed_load_keeps_its_url_and_shows_the_site_as_title() {
+    let mut m = TabManager::new();
+    let (a, _) = m.open(u("a"), true);
+    let v = a.view();
+    let failed = Url::parse("https://www.gone.test/page").unwrap();
+    m.apply_event(&EngineEvent::TitleChanged {
+        view: v,
+        title: "Old page".into(),
+    });
+    m.apply_event(&EngineEvent::LoadStarted {
+        view: v,
+        url: failed.clone(),
+    });
+    m.apply_event(&EngineEvent::LoadFailed {
+        view: v,
+        url: failed.clone(),
+        error: "ERR_NAME_NOT_RESOLVED (-105)".into(),
+    });
+    // The engine's error page follows: address, load, title, end.
+    for ev in [
+        EngineEvent::LoadStarted {
+            view: v,
+            url: data_page(),
+        },
+        EngineEvent::UrlChanged {
+            view: v,
+            url: data_page(),
+        },
+        EngineEvent::TitleChanged {
+            view: v,
+            title: "This site can't be reached".into(),
+        },
+        EngineEvent::LoadFinished {
+            view: v,
+            url: data_page(),
+        },
+    ] {
+        assert!(m.is_error_page_event(&ev), "{ev:?}");
+        m.apply_event(&ev);
+    }
+    let t = m.get(a).unwrap();
+    assert_eq!(t.url, failed);
+    assert_eq!(t.title, "gone.test");
+    assert!(!t.loading);
+    assert!(t.last_error.is_some());
+    // The saved session has the failed URL, never the error page.
+    assert_eq!(m.snapshot().tabs[0].url, failed);
+}
+
+#[test]
+fn end_of_the_failed_load_is_not_a_finished_page() {
+    let mut m = TabManager::new();
+    let (a, _) = m.open(u("a"), true);
+    let v = a.view();
+    let failed = u("bad");
+    m.apply_event(&EngineEvent::LoadFailed {
+        view: v,
+        url: failed.clone(),
+        error: "x".into(),
+    });
+    let end = EngineEvent::LoadFinished {
+        view: v,
+        url: failed.clone(),
+    };
+    assert!(m.is_error_page_event(&end));
+    // A retry starts a normal load: its end counts again.
+    m.apply_event(&EngineEvent::LoadStarted {
+        view: v,
+        url: failed,
+    });
+    assert!(!m.is_error_page_event(&end));
+    assert!(m.get(a).unwrap().loading);
+}
+
+#[test]
+fn data_pages_and_titles_count_again_after_a_new_navigation() {
+    let mut m = TabManager::new();
+    let (a, _) = m.open(u("a"), true);
+    let v = a.view();
+    // Without a failure a data: address is an ordinary address.
+    let ev = EngineEvent::UrlChanged {
+        view: v,
+        url: data_page(),
+    };
+    assert!(!m.is_error_page_event(&ev));
+    m.apply_event(&EngineEvent::LoadFailed {
+        view: v,
+        url: u("bad"),
+        error: "x".into(),
+    });
+    m.apply_event(&EngineEvent::LoadStarted {
+        view: v,
+        url: data_page(),
+    });
+    let title = EngineEvent::TitleChanged {
+        view: v,
+        title: "T".into(),
+    };
+    assert!(m.is_error_page_event(&title));
+    // The user goes elsewhere: the error page is over.
+    m.apply_event(&EngineEvent::LoadStarted {
+        view: v,
+        url: u("ok"),
+    });
+    assert!(!m.is_error_page_event(&title));
+    m.apply_event(&title);
+    assert_eq!(m.get(a).unwrap().title, "T");
+}
+
+#[test]
+fn reload_after_a_failure_reloads_the_tab() {
+    let mut m = TabManager::new();
+    let (a, _) = m.open(u("a"), true);
+    m.apply_event(&EngineEvent::LoadFailed {
+        view: a.view(),
+        url: u("bad"),
+        error: "x".into(),
+    });
+    assert_eq!(
+        m.reload(a).unwrap(),
+        vec![EngineCommand::Reload { view: a.view() }]
+    );
+}
+
+#[test]
+fn stop_ends_loading_and_asks_the_engine() {
+    let mut m = TabManager::new();
+    let (a, _) = m.open(u("a"), true);
+    m.apply_event(&EngineEvent::LoadStarted {
+        view: a.view(),
+        url: u("a"),
+    });
+    assert!(m.get(a).unwrap().loading);
+    assert_eq!(
+        m.stop(a).unwrap(),
+        vec![EngineCommand::Stop { view: a.view() }]
+    );
+    assert!(!m.get(a).unwrap().loading);
+    assert_eq!(m.stop(TabId(99)), Err(TabError::UnknownTab(TabId(99))));
+    // A restored (discarded, view-less) tab has nothing to stop.
+    let snap = SessionSnapshot {
+        tabs: vec![
+            TabSnapshot {
+                url: u("x"),
+                title: String::new(),
+                pinned: false,
+            },
+            TabSnapshot {
+                url: u("y"),
+                title: String::new(),
+                pinned: false,
+            },
+        ],
+        active_index: Some(0),
+    };
+    let mut r = TabManager::new();
+    r.restore(snap);
+    let second = r.tabs()[1].id;
+    assert!(r.stop(second).unwrap().is_empty());
+}

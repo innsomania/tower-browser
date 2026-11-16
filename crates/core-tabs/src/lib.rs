@@ -4,7 +4,7 @@
 //! returns the [`EngineCommand`]s the caller must send to the engine. On error the
 //! state is unchanged and no commands are produced.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use engine_api::{EngineCommand, EngineEvent, Favicon, ViewId};
 use thiserror::Error;
@@ -139,6 +139,10 @@ pub struct TabManager {
     /// reports one) and when the tab closes. Kept beside `tabs` so `Tab`
     /// stays as it was.
     favicons: HashMap<TabId, Favicon>,
+    /// Tabs whose engine is showing its own error page (a `data:` page loaded
+    /// after a failed load). Its address and title changes are not the tab's:
+    /// the tab keeps the failed URL. Left at the next real navigation.
+    error_pages: HashSet<TabId>,
 }
 
 impl TabManager {
@@ -302,6 +306,7 @@ impl TabManager {
         let idx = self.index_of(id)?;
         let tab = self.tabs.remove(idx);
         self.favicons.remove(&id);
+        self.error_pages.remove(&id);
         let mut cmds = Vec::new();
         if tab.view_created {
             cmds.push(EngineCommand::CloseView { view: id.view() });
@@ -374,6 +379,22 @@ impl TabManager {
         };
         cmds.push(cmd);
         Ok(cmds)
+    }
+
+    /// Stop the load in progress. The tab stops loading at once; a tab without
+    /// an engine view has nothing to stop, so no command is returned for it.
+    ///
+    /// # Errors
+    /// [`TabError::UnknownTab`] if the id does not exist.
+    pub fn stop(&mut self, id: TabId) -> Result<Vec<EngineCommand>, TabError> {
+        let idx = self.index_of(id)?;
+        let tab = &mut self.tabs[idx];
+        tab.loading = false;
+        if tab.view_created && tab.lifecycle != Lifecycle::Discarded {
+            Ok(vec![EngineCommand::Stop { view: id.view() }])
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     fn history_step(&mut self, id: TabId, forward: bool) -> Result<Vec<EngineCommand>, TabError> {
@@ -508,8 +529,41 @@ impl TabManager {
         Ok(())
     }
 
+    /// Whether `event` belongs to the engine's own error page of a failed
+    /// load, not to the tab: a `data:` address or load of a tab that just
+    /// failed, the end of the failed load itself, and the title changes while
+    /// that page is shown. The tab keeps the failed URL; callers (history)
+    /// skip these events too.
+    #[must_use]
+    pub fn is_error_page_event(&self, event: &EngineEvent) -> bool {
+        let (view, data) = match event {
+            EngineEvent::LoadStarted { view, url }
+            | EngineEvent::LoadFinished { view, url }
+            | EngineEvent::UrlChanged { view, url } => (*view, url.scheme() == "data"),
+            EngineEvent::TitleChanged { view, .. } => (*view, false),
+            _ => return false,
+        };
+        let Some(tab) = self.tabs.iter().find(|t| t.id.view() == view) else {
+            return false;
+        };
+        let shown = self.error_pages.contains(&tab.id);
+        match event {
+            EngineEvent::TitleChanged { .. } => shown,
+            // CEF also reports the end of the load that just failed.
+            EngineEvent::LoadFinished { url, .. } if tab.last_error.is_some() => {
+                data || *url == tab.url
+            }
+            _ => data && (shown || tab.last_error.is_some()),
+        }
+    }
+
     /// Apply an engine event to the tab owning its view; unknown views are ignored.
+    ///
+    /// A failed main-frame load keeps its URL as the tab's address and the
+    /// site (host without `www.`) as its title; the engine's error page that
+    /// follows is ignored (see [`TabManager::is_error_page_event`]).
     pub fn apply_event(&mut self, event: &EngineEvent) {
+        let ignored = self.is_error_page_event(event);
         let view = match event {
             EngineEvent::LoadStarted { view, .. }
             | EngineEvent::LoadFinished { view, .. }
@@ -524,15 +578,30 @@ impl TabManager {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id.view() == view) else {
             return;
         };
+        if ignored {
+            // Only a start or an address of the error page marks it as shown.
+            if matches!(
+                event,
+                EngineEvent::LoadStarted { .. } | EngineEvent::UrlChanged { .. }
+            ) {
+                self.error_pages.insert(tab.id);
+            }
+            return;
+        }
         match event {
             EngineEvent::LoadStarted { .. } => {
                 tab.loading = true;
                 tab.last_error = None;
+                self.error_pages.remove(&tab.id);
             }
             EngineEvent::LoadFinished { .. } => tab.loading = false,
-            EngineEvent::LoadFailed { error, .. } => {
+            EngineEvent::LoadFailed { url, error, .. } => {
                 tab.loading = false;
                 tab.last_error = Some(error.clone());
+                tab.url = url.clone();
+                if let Some(host) = url.host_str() {
+                    tab.title = host.strip_prefix("www.").unwrap_or(host).to_owned();
+                }
             }
             EngineEvent::UrlChanged { url, .. } => {
                 // The icon belongs to the site; another host drops it (a hash

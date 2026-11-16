@@ -26,6 +26,10 @@ pub struct MockConfig {
     pub frozen_percent: u8,
     /// Hosts whose loads fail.
     pub failing_hosts: HashSet<String>,
+    /// Whether a failed load is followed by the events of an error page the
+    /// engine shows itself, like the real engine: a `data:` page that starts,
+    /// gets an address and a title, and finishes.
+    pub error_pages: bool,
     /// Subresources requested when a page of the given host loads.
     pub subresources: HashMap<String, Vec<(Url, ResourceType)>>,
     /// URLs that are downloads instead of pages.
@@ -113,6 +117,7 @@ impl Default for MockConfig {
             renderer_bytes: 150 * MIB,
             frozen_percent: 40,
             failing_hosts: HashSet::new(),
+            error_pages: false,
             subresources: HashMap::new(),
             downloads: HashMap::new(),
         }
@@ -329,6 +334,22 @@ impl MockEngine {
                 url,
                 error: format!("mock: failed to load {host}"),
             });
+            if self.config.error_pages {
+                let page = Url::parse("data:text/html;charset=utf-8,error").expect("valid URL");
+                out.push(EngineEvent::LoadStarted {
+                    view,
+                    url: page.clone(),
+                });
+                out.push(EngineEvent::UrlChanged {
+                    view,
+                    url: page.clone(),
+                });
+                out.push(EngineEvent::TitleChanged {
+                    view,
+                    title: format!("Mock: error page for {host}"),
+                });
+                out.push(EngineEvent::LoadFinished { view, url: page });
+            }
             return;
         }
         if let (Some(policy), Some(subs)) = (policy, self.config.subresources.get(&host)) {

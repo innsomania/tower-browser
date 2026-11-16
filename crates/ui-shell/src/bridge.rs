@@ -224,5 +224,6 @@ async fn execute(handle: &BrowserHandle, command: Command) -> Result<(), AppErro
         Command::Back(id) => handle.go_back(to_core(id)).await,
         Command::Forward(id) => handle.go_forward(to_core(id)).await,
         Command::Reload(id) => handle.reload(to_core(id)).await,
+        Command::Stop(id) => handle.stop(to_core(id)).await,
     }
 }

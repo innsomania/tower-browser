@@ -4,8 +4,8 @@
 //! surface, all inside the window's frame view:
 //!
 //! * BELOW the Slint surface: the band background (base color and two light
-//!   blobs) and the glass (`NSVisualEffectView`) of the island, the search
-//!   pill, the new-tab pill and the right pill. Slint draws icons, tiles and
+//!   blobs) and the glass (`NSVisualEffectView`) of the navigation pill, the
+//!   island, the search pill, the new-tab pill and the right pill. Slint draws icons, tiles and
 //!   text above them; the glass blurs the band under it.
 //! * ABOVE the Slint surface: the left pill, which holds the real window
 //!   buttons (they cannot be drawn by Slint).
@@ -22,8 +22,8 @@ const BAND_HEIGHT: f64 = 58.0;
 
 #[cfg(target_os = "macos")]
 pub use imp::{
-    Look, add_page_view, apply, begin_window_drag, install, reduce_motion, reduce_transparency,
-    set_island, system_is_dark,
+    Look, add_page_view, apply, begin_window_drag, install, nav_pill_x, reduce_motion,
+    reduce_transparency, set_island, system_is_dark,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -80,6 +80,11 @@ mod imp {
     /// Gap between the island and the round pills, plus their width.
     const ROUND_OFFSET: f64 = 44.0;
     const ROUND_GAP: f64 = 6.0;
+    /// Navigation pill (back, forward, reload): 103 px wide, 6 px right of the
+    /// left pill (mirrored by `NAV_W` and `NAV_GAP` in `groups.rs` and in
+    /// `ui/shell.slint`).
+    const NAV_WIDTH: f64 = 103.0;
+    const NAV_GAP: f64 = 6.0;
 
     /// What the native views show.
     pub struct Look {
@@ -102,6 +107,7 @@ mod imp {
         base: Retained<NSBox>,
         blob_1: Retained<NSImageView>,
         blob_2: Retained<NSImageView>,
+        nav: Glass,
         island: Glass,
         search: Glass,
         new_tab: Glass,
@@ -254,6 +260,19 @@ mod imp {
         (WINDOW_EDGE, LEFT_PAD * 2.0 + inner)
     }
 
+    /// Left edge of the navigation pill: right of the left pill.
+    fn nav_x_of(window: &NSWindow) -> f64 {
+        let (x, w) = left_pill_extent(window);
+        x + w + NAV_GAP
+    }
+
+    /// Left edge of the navigation pill in points; the Slint surface places
+    /// its buttons there. `None` before [`install`] or off the main thread.
+    pub fn nav_pill_x() -> Option<f64> {
+        MainThreadMarker::new()?;
+        CHROME.with(|c| c.borrow().as_ref().map(|chrome| nav_x_of(&chrome.window)))
+    }
+
     /// Moves the three window buttons into the left pill, vertically centred
     /// in the band. AppKit puts them back on its own layout passes, so this
     /// runs again after resizes and full-screen changes.
@@ -385,6 +404,7 @@ mod imp {
             );
             g
         };
+        let nav = make_below(nav_x_of(&window), NAV_WIDTH, false);
         let island = make_below(island_x, island_w, false);
         let search = make_below(island_x - ROUND_OFFSET, PILL_HEIGHT, false);
         let new_tab = make_below(island_x + island_w + ROUND_GAP, PILL_HEIGHT, false);
@@ -464,6 +484,7 @@ mod imp {
             base,
             blob_1,
             blob_2,
+            nav,
             island,
             search,
             new_tab,
@@ -481,7 +502,7 @@ mod imp {
         c.backdrop.setFillColor(&ns_color(p.band));
         c.blob_1.setImage(Some(&blob_image(p.band_blob_1)));
         c.blob_2.setImage(Some(&blob_image(p.band_blob_2)));
-        for g in [&c.island, &c.search, &c.new_tab, &c.right, &c.left] {
+        for g in [&c.nav, &c.island, &c.search, &c.new_tab, &c.right, &c.left] {
             paint_glass(g, look);
         }
         // The window's look: light/dark forced by the setting, else the system's.

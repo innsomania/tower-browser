@@ -5,7 +5,7 @@ use std::sync::Arc;
 use cef::{Browser, CefString, Errorcode, Frame, ImplFrame, LoadHandler, TransitionType, *};
 use engine_api::{EngineEvent, Url, ViewId};
 
-use crate::Inner;
+use crate::{Inner, error_page, lock};
 
 fn main_frame_url(frame: &Frame) -> Option<Url> {
     Url::parse(&CefString::from(&frame.url()).to_string()).ok()
@@ -42,6 +42,16 @@ wrap_load_handler! {
                 && frame.is_main() == 1
                 && let Some(url) = main_frame_url(frame)
             {
+                // The error page starting is not a load of the tab; any other
+                // start (a retry, a new address) ends the error page.
+                let mut pages = lock(&self.inner.error_pages);
+                if pages.contains_key(&self.view) {
+                    if url.scheme() == "data" {
+                        return;
+                    }
+                    pages.remove(&self.view);
+                }
+                drop(pages);
                 self.inner.emit(EngineEvent::LoadStarted { view: self.view, url });
             }
         }
@@ -56,7 +66,14 @@ wrap_load_handler! {
                 && frame.is_main() == 1
                 && let Some(url) = main_frame_url(frame)
             {
-                self.inner.emit(EngineEvent::LoadFinished { view: self.view, url });
+                // CEF also ends the load that just failed; neither that nor
+                // the error page's own end is a finished page.
+                let hidden = lock(&self.inner.error_pages)
+                    .get(&self.view)
+                    .is_some_and(|failed| url.scheme() == "data" || url == *failed);
+                if !hidden {
+                    self.inner.emit(EngineEvent::LoadFinished { view: self.view, url });
+                }
             }
         }
 
@@ -72,15 +89,22 @@ wrap_load_handler! {
             if error_code == Errorcode::ABORTED {
                 return;
             }
-            if frame.is_some_and(|f| f.is_main() == 1)
-                && let Some(url) = failed_url.and_then(|u| Url::parse(&u.to_string()).ok())
-            {
+            let Some(frame) = frame.filter(|f| f.is_main() == 1) else {
+                return;
+            };
+            if let Some(url) = failed_url.and_then(|u| Url::parse(&u.to_string()).ok()) {
                 let text = error_text.map(ToString::to_string).unwrap_or_default();
                 self.inner.emit(EngineEvent::LoadFailed {
                     view: self.view,
-                    url,
+                    url: url.clone(),
                     error: format!("{text} ({})", error_code.get_raw()),
                 });
+                // Show the error page in the frame; the core keeps the failed
+                // URL (this page's address, title and load are hidden).
+                let detail = error_page::describe(error_code.get_raw(), &text);
+                let page = error_page::data_url(&url, &detail);
+                lock(&self.inner.error_pages).insert(self.view, url);
+                frame.load_url(Some(&CefString::from(page.as_str())));
             }
         }
     }

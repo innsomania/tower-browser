@@ -62,7 +62,15 @@ impl Inner {
                 if self.revive(view, None, parent) {
                     return;
                 }
-                self.with_browser(view, "reload", |b| b.reload());
+                // On the error page a reload retries the URL that failed.
+                let failed = lock(&self.error_pages).remove(&view);
+                match failed {
+                    Some(url) => match self.views.browser(view).and_then(|b| b.main_frame()) {
+                        Some(frame) => frame.load_url(Some(&CefString::from(url.as_str()))),
+                        None => tracing::warn!("reload: view {view:?} has no browser"),
+                    },
+                    None => self.with_browser(view, "reload", |b| b.reload()),
+                }
             }
             EngineCommand::Stop { view } => {
                 self.with_browser(view, "stop", |b| b.stop_load());
@@ -139,10 +147,14 @@ impl Inner {
             tracing::warn!("discard: view {view:?} has no browser");
             return;
         };
-        let committed = browser
-            .main_frame()
-            .and_then(|f| Url::parse(&CefString::from(&f.url()).to_string()).ok())
-            .filter(|u| u.as_str() != "about:blank");
+        // A view that shows the error page comes back at the URL that failed.
+        let failed = lock(&self.error_pages).remove(&view);
+        let committed = failed.or_else(|| {
+            browser
+                .main_frame()
+                .and_then(|f| Url::parse(&CefString::from(&f.url()).to_string()).ok())
+                .filter(|u| u.as_str() != "about:blank")
+        });
         {
             let mut slots = lock(&self.slots);
             if !slots.discard(view, committed) {

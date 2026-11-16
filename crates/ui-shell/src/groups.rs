@@ -26,6 +26,49 @@ pub const TITLE_MAX: f32 = 240.0;
 /// Horizontal padding inside the island around the row (7 px + 10 px).
 pub const ISLAND_PAD: f32 = 17.0;
 
+/// Width of the navigation pill (back, forward, reload): three 15 px icons
+/// with 14 px between them and 15 px at both ends (its 1 px border included);
+/// mirrored by `ui/shell.slint`.
+pub const NAV_W: f32 = 103.0;
+/// Gap between the navigation pill and the round search pill, plus that
+/// pill's width (`tokens.md` section 4: the search pill sits 44 px left of
+/// the island).
+pub const SEARCH_OFFSET: f32 = 44.0;
+/// Gap between the left pill and the navigation pill.
+pub const NAV_GAP: f32 = 6.0;
+/// The island's longest width (`tokens.md` section 4).
+pub const ISLAND_MAX: f32 = 460.0;
+/// The island never gets narrower than this (about one tile and a title).
+pub const ISLAND_MIN: f32 = 80.0;
+/// The island grows by this much while its address field is open.
+pub const EDIT_GROW: f32 = 20.0;
+
+/// Left edge of the navigation pill given the right edge of the left pill.
+#[must_use]
+pub fn nav_x(left_pill_end: f32) -> f32 {
+    left_pill_end + NAV_GAP
+}
+
+/// The island's longest width in a window `window_w` wide when the
+/// navigation pill starts at `nav_x`: the island stays centred, so it must
+/// leave the navigation pill's width, the search pill and the growth of the
+/// open address field free on BOTH sides. Mirrored by `island-max` in
+/// `ui/shell.slint`.
+#[must_use]
+pub fn island_max(window_w: f32, nav_x: f32) -> f32 {
+    let each_side = nav_x + NAV_W + NAV_GAP + SEARCH_OFFSET + EDIT_GROW / 2.0;
+    (window_w - 2.0 * each_side).clamp(ISLAND_MIN, ISLAND_MAX)
+}
+
+/// Left edge of the island: centred in the window, but never closer to the
+/// navigation pill than its search pill needs (in a window too narrow for
+/// both, the island moves right instead of overlapping). Mirrored by
+/// `island-x` in `ui/shell.slint`.
+#[must_use]
+pub fn island_x(window_w: f32, island_w: f32, nav_x: f32) -> f32 {
+    ((window_w - island_w) / 2.0).max(nav_x + NAV_W + NAV_GAP + SEARCH_OFFSET)
+}
+
 /// The site key of an address: the registrable domain, the host itself for IP
 /// addresses and single-label hosts, `""` without a host.
 #[must_use]
@@ -169,6 +212,41 @@ mod tests {
         assert_eq!(next_in_group(&[4], 4), Some(4));
         assert_eq!(next_in_group(&[1, 2], 9), Some(1));
         assert_eq!(next_in_group(&[], 1), None);
+    }
+
+    #[test]
+    fn island_leaves_room_for_the_navigation_pill_when_centred() {
+        // Left pill ends at 88, so the navigation pill starts at 94.
+        let nav = nav_x(88.0);
+        assert!((nav - 94.0).abs() < f32::EPSILON);
+        for w in [700.0_f32, 900.0, 1100.0, 1600.0] {
+            let max = island_max(w, nav);
+            assert!((ISLAND_MIN..=ISLAND_MAX).contains(&max), "{w}: {max}");
+            // Even with the address field open the island stays centred ...
+            let edit_w = max + EDIT_GROW;
+            let x = island_x(w, edit_w, nav);
+            if max > ISLAND_MIN {
+                assert!((x - (w - edit_w) / 2.0).abs() < 0.01, "{w}: centred");
+            }
+            // ... and its search pill does not touch the navigation pill.
+            assert!(x - SEARCH_OFFSET >= nav + NAV_W + NAV_GAP - 0.01, "{w}");
+        }
+        // Wide windows keep the full 460 px.
+        assert!((island_max(1600.0, nav) - ISLAND_MAX).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn island_shrinks_then_moves_in_a_narrow_window() {
+        let nav = 94.0;
+        // Narrower window, narrower island (never below the minimum).
+        assert!(island_max(800.0, nav) < island_max(1000.0, nav));
+        assert!((island_max(480.0, nav) - ISLAND_MIN).abs() < f32::EPSILON);
+        // At the minimum width the island no longer fits centred beside both
+        // pills: it moves right, away from the navigation pill.
+        let w = island_max(480.0, nav);
+        let x = island_x(480.0, w, nav);
+        assert!(x > (480.0 - w) / 2.0);
+        assert!(x - SEARCH_OFFSET >= nav + NAV_W + NAV_GAP - 0.01);
     }
 
     #[test]

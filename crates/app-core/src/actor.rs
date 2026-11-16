@@ -66,6 +66,10 @@ pub(crate) enum Request {
         id: TabId,
         reply: Reply<()>,
     },
+    Stop {
+        id: TabId,
+        reply: Reply<()>,
+    },
     Freeze {
         id: TabId,
         reply: Reply<()>,
@@ -609,6 +613,9 @@ impl Actor {
                 self.privacy.reset_view(id.view());
                 let _ = reply.send(self.tab_op(false, |t| t.reload(id)));
             }
+            Request::Stop { id, reply } => {
+                let _ = reply.send(self.tab_op(false, |t| t.stop(id)));
+            }
             Request::Freeze { id, reply } => {
                 let _ = reply.send(self.tab_op(false, |t| t.freeze(id)));
             }
@@ -842,8 +849,13 @@ impl Actor {
     /// counting another visit.
     /// `about:` URLs are never recorded.
     fn on_event(&mut self, event: EngineEvent) {
+        // The engine's error page of a failed load is not a visit.
+        let error_page = self.tabs.is_error_page_event(&event);
         self.tabs.apply_event(&event);
         self.on_download_event(&event);
+        if error_page {
+            return;
+        }
         match &event {
             EngineEvent::LoadFinished { view, url } => {
                 let title = self.title_of(*view);
@@ -862,7 +874,8 @@ impl Actor {
                     eprintln!("oxira: updating history title failed: {err}");
                 }
             }
-            EngineEvent::UrlChanged { .. } => self.log_save(),
+            // A failed load changes the tab's address and title.
+            EngineEvent::UrlChanged { .. } | EngineEvent::LoadFailed { .. } => self.log_save(),
             EngineEvent::MemoryReport(report) => self.on_memory_report(report.clone()),
             EngineEvent::NewViewRequested { url, .. } => {
                 let (id, cmds) = self.tabs.open(url.clone(), false);

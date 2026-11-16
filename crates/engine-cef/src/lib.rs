@@ -13,6 +13,12 @@
 //! new tab. A view whose browser cannot be created gets `LoadFailed`, then
 //! `ViewClosed`.
 //!
+//! A main frame that fails to load (any error but `ERR_ABORTED`) gets
+//! `LoadFailed` and an error page the engine loads into the frame as a `data:`
+//! URL (`error_page`): the site, the error and a "Try again" link to the failed
+//! URL. The page's own address, title and load events are NOT sent, and a
+//! `Reload` while it shows retries the failed URL.
+//!
 //! Downloads work: see `download_handler`.
 //!
 //! Resource management works: see `resource` and the README (freeze,
@@ -27,7 +33,7 @@
 //! about 60 times a second. Commands from the core thread are queued and run
 //! on the UI thread by `pump`.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use engine_api::{
@@ -40,6 +46,7 @@ mod client;
 mod command_handler;
 mod display_handler;
 mod download_handler;
+mod error_page;
 mod favicon;
 mod life_span_handler;
 mod load_handler;
@@ -92,6 +99,9 @@ pub(crate) struct Inner {
     sink: OnceLock<Arc<dyn EventSink>>,
     queue: Mutex<VecDeque<EngineCommand>>,
     known: Mutex<HashSet<ViewId>>,
+    /// Views that show the error page, with the URL that failed (retried by
+    /// "Try again" and by a reload). Left at the next real navigation.
+    pub(crate) error_pages: Mutex<HashMap<ViewId, engine_api::Url>>,
     parent: Mutex<Option<PageParent>>,
     downloads: Mutex<download_handler::Downloads>,
     pub(crate) slots: Mutex<resource::Slots>,
@@ -116,6 +126,7 @@ impl Inner {
         }
         if let EngineEvent::ViewClosed { view } = &event {
             lock(&self.known).remove(view);
+            lock(&self.error_pages).remove(view);
             lock(&self.slots).remove(*view);
         }
         if let Some(sink) = self.sink.get() {
@@ -143,6 +154,7 @@ impl CefShared {
             sink: OnceLock::new(),
             queue: Mutex::new(VecDeque::new()),
             known: Mutex::new(HashSet::new()),
+            error_pages: Mutex::new(HashMap::new()),
             parent: Mutex::new(None),
             downloads: Mutex::new(download_handler::Downloads::default()),
             slots: Mutex::new(resource::Slots::default()),
