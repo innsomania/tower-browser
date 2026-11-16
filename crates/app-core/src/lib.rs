@@ -46,7 +46,7 @@ pub use engine_api::{
 };
 pub use input::{resolve_input, resolve_input_for};
 pub use search::{SearchChoice, SearchEngine, builtin_engines, default_engine, find, search_url};
-pub use settings::{SettingDef, SettingInfo, known_settings};
+pub use settings::{ACCENT_KEY, MODE_KEY, SettingDef, SettingInfo, THEME_KEY, known_settings};
 
 use actor::Request;
 

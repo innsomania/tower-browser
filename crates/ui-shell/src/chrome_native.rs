@@ -1,0 +1,606 @@
+//! The native part of the top bar (macOS; elsewhere only small no-op stand-ins).
+//!
+//! The Slint window is transparent. This module puts native views around its
+//! surface, all inside the window's frame view:
+//!
+//! * BELOW the Slint surface: the band background (base color and two light
+//!   blobs) and the glass (`NSVisualEffectView`) of the island, the search
+//!   pill, the new-tab pill and the right pill. Slint draws icons, tiles and
+//!   text above them; the glass blurs the band under it.
+//! * ABOVE the Slint surface: the left pill, which holds the real window
+//!   buttons (they cannot be drawn by Slint).
+//! * The native page view (added by [`add_page_view`]) in the content view,
+//!   below the band.
+//!
+//! Sizes come from `design/tokens.md`. Every call must run on the main
+//! thread; the functions say so and do nothing otherwise.
+
+/// Height of the band in logical pixels (`tokens.md` section 4); equals
+/// [`ui_shell::CHROME_HEIGHT`].
+#[cfg(target_os = "macos")]
+const BAND_HEIGHT: f64 = 58.0;
+
+#[cfg(target_os = "macos")]
+pub use imp::{
+    Look, add_page_view, apply, begin_window_drag, install, reduce_motion, reduce_transparency,
+    set_island, system_is_dark,
+};
+
+#[cfg(not(target_os = "macos"))]
+pub use fallback::{reduce_motion, system_is_dark};
+
+#[cfg(not(target_os = "macos"))]
+mod fallback {
+    /// No system setting is read here: dark.
+    pub fn system_is_dark() -> bool {
+        true
+    }
+
+    pub fn reduce_motion() -> bool {
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::cell::RefCell;
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+        NSApplication, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSGradient, NSImage,
+        NSImageScaling, NSImageView, NSTitlePosition, NSView, NSVisualEffectBlendingMode,
+        NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
+        NSWindowDidBecomeKeyNotification, NSWindowDidEndLiveResizeNotification,
+        NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+        NSWindowDidResizeNotification, NSWindowOrderingMode, NSWindowStyleMask,
+        NSWindowTitleVisibility, NSWorkspace,
+    };
+    use objc2_foundation::{
+        NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSRunLoop,
+        NSRunLoopCommonModes, NSSize, NSTimer,
+    };
+
+    use super::BAND_HEIGHT;
+    use ui_shell::theme::{ModeChoice, Palette, Rgba};
+
+    const PILL_TOP: f64 = 10.0;
+    const PILL_HEIGHT: f64 = 38.0;
+    const PILL_RADIUS: f64 = 19.0;
+    const WINDOW_EDGE: f64 = 10.0;
+    /// Left pill: 12 px padding, buttons with 8 px between their visible circles.
+    const LEFT_PAD: f64 = 12.0;
+    const BUTTON_GAP: f64 = 8.0;
+    /// Right pill: 14 + 15 + 14 + 19 + 14 + 15 + 14 plus its 1 px border (mirrored in `ui/shell.slint`).
+    const RIGHT_WIDTH: f64 = 107.0;
+    /// Gap between the island and the round pills, plus their width.
+    const ROUND_OFFSET: f64 = 44.0;
+    const ROUND_GAP: f64 = 6.0;
+
+    /// What the native views show.
+    pub struct Look {
+        pub palette: Palette,
+        pub dark: bool,
+        pub mode: ModeChoice,
+        /// macOS "Reduce Transparency": opaque `glass-solid` instead of blur.
+        pub reduce_transparency: bool,
+    }
+
+    struct Glass {
+        view: Retained<NSVisualEffectView>,
+        tint: Retained<NSBox>,
+    }
+
+    struct Chrome {
+        window: Retained<NSWindow>,
+        frame_view: Retained<NSView>,
+        base: Retained<NSBox>,
+        blob_1: Retained<NSImageView>,
+        blob_2: Retained<NSImageView>,
+        island: Glass,
+        search: Glass,
+        new_tab: Glass,
+        right: Glass,
+        left: Glass,
+    }
+
+    thread_local! {
+        static CHROME: RefCell<Option<Chrome>> = const { RefCell::new(None) };
+    }
+
+    fn ns_color(c: Rgba) -> Retained<NSColor> {
+        NSColor::colorWithSRGBRed_green_blue_alpha(
+            f64::from(c.r) / 255.0,
+            f64::from(c.g) / 255.0,
+            f64::from(c.b) / 255.0,
+            f64::from(c.a),
+        )
+    }
+
+    /// Frame `top` points below the top edge of `parent`, whatever its flipping.
+    fn frame_from_top(parent: &NSView, x: f64, top: f64, w: f64, h: f64) -> NSRect {
+        let y = if parent.isFlipped() {
+            top
+        } else {
+            parent.bounds().size.height - top - h
+        };
+        NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+    }
+
+    /// Autoresizing that keeps the view's distance to the top edge.
+    fn pin_top(
+        parent: &NSView,
+        horizontal: NSAutoresizingMaskOptions,
+    ) -> NSAutoresizingMaskOptions {
+        horizontal
+            | if parent.isFlipped() {
+                NSAutoresizingMaskOptions::ViewMaxYMargin
+            } else {
+                NSAutoresizingMaskOptions::ViewMinYMargin
+            }
+    }
+
+    /// Rounds the view's own backing layer and clips to it.
+    fn round_layer(view: &NSView, radius: f64) {
+        view.setWantsLayer(true);
+        // SAFETY: `layer` is the view's own backing CALayer (after setWantsLayer);
+        // the selectors exist on CALayer and take CGFloat (f64) and BOOL; main thread.
+        unsafe {
+            let layer: Option<Retained<AnyObject>> = msg_send![view, layer];
+            if let Some(layer) = layer {
+                let _: () = msg_send![&layer, setCornerRadius: radius];
+                let _: () = msg_send![&layer, setMasksToBounds: true];
+            }
+        }
+    }
+
+    /// A rounded glass view: blur of what is below it in the window, a tint
+    /// and a 1 px border (`tokens.md` glass, glass-border).
+    fn glass(mtm: MainThreadMarker, frame: NSRect) -> Glass {
+        let view = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
+        view.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
+        view.setState(NSVisualEffectState::Active);
+        round_layer(&view, PILL_RADIUS);
+        let bounds = NSRect::new(NSPoint::new(0.0, 0.0), frame.size);
+        let tint = NSBox::initWithFrame(NSBox::alloc(mtm), bounds);
+        tint.setBoxType(NSBoxType::Custom);
+        tint.setTitlePosition(NSTitlePosition::NoTitle);
+        tint.setBorderWidth(1.0);
+        tint.setCornerRadius(PILL_RADIUS);
+        tint.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        view.addSubview(&tint);
+        Glass { view, tint }
+    }
+
+    fn paint_glass(g: &Glass, look: &Look) {
+        let p = &look.palette;
+        g.view.setMaterial(if look.dark {
+            NSVisualEffectMaterial::HUDWindow
+        } else {
+            NSVisualEffectMaterial::Popover
+        });
+        // Reduce Transparency: an opaque fill hides the blur completely.
+        let fill = if look.reduce_transparency {
+            p.glass_solid
+        } else {
+            p.glass
+        };
+        g.tint.setFillColor(&ns_color(fill));
+        g.tint.setBorderColor(&ns_color(p.glass_border));
+    }
+
+    /// A soft light blob: a radial gradient from the color to transparent,
+    /// stretched over the view (the "band-blob" tokens).
+    fn blob_image(color: Rgba) -> Retained<NSImage> {
+        let start = ns_color(color);
+        let end = ns_color(color.with_alpha(0.0));
+        let block = RcBlock::new(move |rect: NSRect| -> Bool {
+            let gradient =
+                NSGradient::initWithStartingColor_endingColor(NSGradient::alloc(), &start, &end);
+            if let Some(gradient) = gradient {
+                gradient.drawInRect_relativeCenterPosition(rect, NSPoint::new(0.0, 0.0));
+            }
+            Bool::YES
+        });
+        NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(256.0, 64.0), false, &block)
+    }
+
+    fn blob_view(
+        mtm: MainThreadMarker,
+        band: &NSView,
+        x_fraction: f64,
+        centre_y: f64,
+    ) -> Retained<NSImageView> {
+        // The mockup's `radial-gradient(40% 60% at ...)` on a box 180 % of the
+        // band: radii 0.72 W and 1.08 H. The flexible left, width and right
+        // margins keep these proportions when the window is resized.
+        let w = band.bounds().size.width;
+        let (rx, ry) = (0.72 * w, 1.08 * BAND_HEIGHT);
+        let frame = frame_from_top(band, x_fraction * w - rx, centre_y - ry, 2.0 * rx, 2.0 * ry);
+        let view = NSImageView::initWithFrame(NSImageView::alloc(mtm), frame);
+        view.setImageScaling(NSImageScaling::ScaleAxesIndependently);
+        view.setEditable(false);
+        view.setAutoresizingMask(pin_top(
+            band,
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewMinXMargin
+                | NSAutoresizingMaskOptions::ViewMaxXMargin,
+        ));
+        view
+    }
+
+    /// Left pill geometry: (x, width) in points, from the real button sizes.
+    fn left_pill_extent(window: &NSWindow) -> (f64, f64) {
+        let width_of = |b: NSWindowButton| {
+            window
+                .standardWindowButton(b)
+                .map_or(14.0, |v| v.frame().size.width)
+        };
+        let widths = [
+            width_of(NSWindowButton::CloseButton),
+            width_of(NSWindowButton::MiniaturizeButton),
+            width_of(NSWindowButton::ZoomButton),
+        ];
+        // The visible circle is 12 px; AppKit's button frame is a bit wider.
+        let inner = widths.iter().sum::<f64>() + 2.0 * (BUTTON_GAP - 2.0);
+        (WINDOW_EDGE, LEFT_PAD * 2.0 + inner)
+    }
+
+    /// Moves the three window buttons into the left pill, vertically centred
+    /// in the band. AppKit puts them back on its own layout passes, so this
+    /// runs again after resizes and full-screen changes.
+    fn place_buttons(window: &NSWindow, frame_view: &NSView) {
+        let (pill_x, _) = left_pill_extent(window);
+        let mut x = pill_x + LEFT_PAD;
+        for kind in [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            let Some(button) = window.standardWindowButton(kind) else {
+                continue;
+            };
+            let size = button.frame().size;
+            let wanted = frame_from_top(
+                frame_view,
+                x,
+                PILL_TOP + (PILL_HEIGHT - size.height) / 2.0,
+                size.width,
+                size.height,
+            );
+            // SAFETY: plain getter on a live view; main thread.
+            if let Some(parent) = unsafe { button.superview() } {
+                let origin = parent.convertPoint_fromView(wanted.origin, Some(frame_view));
+                button.setFrameOrigin(origin);
+            }
+            x += size.width + BUTTON_GAP - 2.0;
+        }
+    }
+
+    /// Installs the band, the glass views and the left pill. `content` is the
+    /// window's content view (winit's view). Returns false (and changes
+    /// nothing) when not called on the main thread or the view has no window.
+    pub fn install(content: &NSView, look: &Look, island_x: f64, island_w: f64) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            println!("chrome: not on main thread");
+            return false;
+        };
+        let Some(window) = content.window() else {
+            println!("chrome: view has no window");
+            return false;
+        };
+        // SAFETY: plain getter on a live view; main thread.
+        let Some(frame_view) = (unsafe { content.superview() }) else {
+            println!("chrome: content view has no superview");
+            return false;
+        };
+
+        // No visible title bar; the content runs under it.
+        window.setStyleMask(window.styleMask() | NSWindowStyleMask::FullSizeContentView);
+        window.setTitlebarAppearsTransparent(true);
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        let width = frame_view.bounds().size.width;
+
+        // Band: a clipping container with the base color and the two blobs.
+        let band = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            frame_from_top(&frame_view, 0.0, 0.0, width, BAND_HEIGHT),
+        );
+        band.setAutoresizingMask(pin_top(
+            &frame_view,
+            NSAutoresizingMaskOptions::ViewWidthSizable,
+        ));
+        round_layer(&band, 0.0);
+        let base = NSBox::initWithFrame(NSBox::alloc(mtm), band.bounds());
+        base.setBoxType(NSBoxType::Custom);
+        base.setTitlePosition(NSTitlePosition::NoTitle);
+        base.setBorderWidth(0.0);
+        base.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        band.addSubview(&base);
+        let blob_1 = blob_view(mtm, &band, 0.104, 0.41 * BAND_HEIGHT);
+        let blob_2 = blob_view(mtm, &band, 0.896, 0.59 * BAND_HEIGHT);
+        band.addSubview(&blob_1);
+        band.addSubview(&blob_2);
+        frame_view.addSubview_positioned_relativeTo(
+            &band,
+            NSWindowOrderingMode::Below,
+            Some(content),
+        );
+
+        // Glass under the Slint surface.
+        let make_below = |x: f64, w: f64, right_pinned: bool| {
+            let g = glass(
+                mtm,
+                frame_from_top(&frame_view, x, PILL_TOP, w, PILL_HEIGHT),
+            );
+            g.view.setAutoresizingMask(pin_top(
+                &frame_view,
+                if right_pinned {
+                    NSAutoresizingMaskOptions::ViewMinXMargin
+                } else {
+                    NSAutoresizingMaskOptions::ViewMaxXMargin
+                },
+            ));
+            frame_view.addSubview_positioned_relativeTo(
+                &g.view,
+                NSWindowOrderingMode::Below,
+                Some(content),
+            );
+            g
+        };
+        let island = make_below(island_x, island_w, false);
+        let search = make_below(island_x - ROUND_OFFSET, PILL_HEIGHT, false);
+        let new_tab = make_below(island_x + island_w + ROUND_GAP, PILL_HEIGHT, false);
+        let right = make_below(width - WINDOW_EDGE - RIGHT_WIDTH, RIGHT_WIDTH, true);
+
+        // Left pill ABOVE the Slint surface, below the title bar container
+        // that holds the window buttons.
+        let (pill_x, pill_w) = left_pill_extent(&window);
+        let left = glass(
+            mtm,
+            frame_from_top(&frame_view, pill_x, PILL_TOP, pill_w, PILL_HEIGHT),
+        );
+        left.view.setAutoresizingMask(pin_top(
+            &frame_view,
+            NSAutoresizingMaskOptions::ViewMaxXMargin,
+        ));
+        frame_view.addSubview_positioned_relativeTo(
+            &left.view,
+            NSWindowOrderingMode::Above,
+            Some(content),
+        );
+        place_buttons(&window, &frame_view);
+
+        // Re-place the buttons after every resize and full-screen change; in
+        // full screen the title bar (and the buttons) are gone, so the pill hides.
+        {
+            let (w, fv, pill) = (window.clone(), frame_view.clone(), left.view.clone());
+            let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
+                let full = w.styleMask().contains(NSWindowStyleMask::FullScreen);
+                pill.setHidden(full);
+                if !full {
+                    place_buttons(&w, &fv);
+                }
+            });
+            let center = NSNotificationCenter::defaultCenter();
+            // SAFETY: the block runs on the main thread (the posting thread of
+            // window notifications) and only touches views kept alive by the
+            // clones above; the notification names are valid constants.
+            let observers = unsafe {
+                [
+                    NSWindowDidResizeNotification,
+                    NSWindowDidEndLiveResizeNotification,
+                    NSWindowDidBecomeKeyNotification,
+                    NSWindowDidEnterFullScreenNotification,
+                    NSWindowDidExitFullScreenNotification,
+                ]
+                .map(|name| {
+                    center.addObserverForName_object_queue_usingBlock(
+                        Some(name),
+                        Some(&window),
+                        None,
+                        &block,
+                    )
+                })
+            };
+            // The observers live for the process lifetime.
+            std::mem::forget(observers);
+            // AppKit lays the buttons out again shortly after the window
+            // appears; put them back a few times during start-up.
+            for seconds in [0.2, 0.6, 1.5] {
+                let (w, fv) = (window.clone(), frame_view.clone());
+                let again = RcBlock::new(move |_t: NonNull<NSTimer>| place_buttons(&w, &fv));
+                // SAFETY: the timer copies the block and is added to the main
+                // run loop, where install runs.
+                unsafe {
+                    let timer =
+                        NSTimer::timerWithTimeInterval_repeats_block(seconds, false, &again);
+                    NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+                }
+            }
+        }
+
+        let chrome = Chrome {
+            window,
+            frame_view,
+            base,
+            blob_1,
+            blob_2,
+            island,
+            search,
+            new_tab,
+            right,
+            left,
+        };
+        paint(&chrome, look);
+        CHROME.with(|c| *c.borrow_mut() = Some(chrome));
+        true
+    }
+
+    fn paint(c: &Chrome, look: &Look) {
+        let p = &look.palette;
+        c.base.setFillColor(&ns_color(p.band));
+        c.blob_1.setImage(Some(&blob_image(p.band_blob_1)));
+        c.blob_2.setImage(Some(&blob_image(p.band_blob_2)));
+        for g in [&c.island, &c.search, &c.new_tab, &c.right, &c.left] {
+            paint_glass(g, look);
+        }
+        // The window's look: light/dark forced by the setting, else the system's.
+        let name = match look.mode {
+            ModeChoice::Auto => None,
+            ModeChoice::Light => Some(appearance_name(false)),
+            ModeChoice::Dark => Some(appearance_name(true)),
+        };
+        let appearance = name.and_then(NSAppearance::appearanceNamed);
+        c.window.setAppearance(appearance.as_deref());
+    }
+
+    fn appearance_name(dark: bool) -> &'static objc2_foundation::NSString {
+        // SAFETY: AppKit's constant strings, valid for the process lifetime.
+        unsafe {
+            if dark {
+                NSAppearanceNameDarkAqua
+            } else {
+                NSAppearanceNameAqua
+            }
+        }
+    }
+
+    /// Applies colors, glass material and the window's light/dark look to the
+    /// installed views. Does nothing before [`install`] or off the main thread.
+    pub fn apply(look: &Look) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        CHROME.with(|c| {
+            if let Some(chrome) = c.borrow().as_ref() {
+                paint(chrome, look);
+            }
+        });
+    }
+
+    /// The island is at `x` (left edge) with width `w`, in points: the island
+    /// glass and the two round pills follow.
+    pub fn set_island(x: f64, w: f64) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        CHROME.with(|c| {
+            if let Some(chrome) = c.borrow().as_ref() {
+                let fv = &chrome.frame_view;
+                let set = |g: &Glass, x: f64, w: f64| {
+                    g.view
+                        .setFrame(frame_from_top(fv, x, PILL_TOP, w, PILL_HEIGHT));
+                };
+                set(&chrome.island, x, w);
+                set(&chrome.search, x - ROUND_OFFSET, PILL_HEIGHT);
+                set(&chrome.new_tab, x + w + ROUND_GAP, PILL_HEIGHT);
+            }
+        });
+    }
+
+    /// Starts moving the window with the mouse, for the mouse-down that is
+    /// being handled right now (the empty band acts as a title bar).
+    pub fn begin_window_drag() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let window = CHROME.with(|c| c.borrow().as_ref().map(|chrome| chrome.window.clone()));
+        let (Some(window), Some(event)) =
+            (window, NSApplication::sharedApplication(mtm).currentEvent())
+        else {
+            return;
+        };
+        window.performWindowDragWithEvent(&event);
+    }
+
+    /// Whether macOS currently shows the dark appearance (false when unknown).
+    pub fn system_is_dark() -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let appearance = NSApplication::sharedApplication(mtm).effectiveAppearance();
+        // SAFETY: AppKit's constant strings, valid for the process lifetime.
+        let names =
+            unsafe { NSArray::from_slice(&[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) };
+        appearance
+            .bestMatchFromAppearancesWithNames(&names)
+            .is_some_and(|m| m.isEqualToString(appearance_name(true)))
+    }
+
+    /// macOS "Reduce Transparency".
+    pub fn reduce_transparency() -> bool {
+        MainThreadMarker::new().is_some()
+            && NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
+    }
+
+    /// macOS "Reduce Motion".
+    pub fn reduce_motion() -> bool {
+        MainThreadMarker::new().is_some()
+            && NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+
+    /// Adds a plain native view below the chrome (`chrome_height` logical pixels
+    /// from the top) in the window's content view.
+    /// The engine places its pages inside it (with the mock engine it stays empty;
+    /// the mock build fills it with the window background color).
+    ///
+    /// # Safety
+    /// `ns_view` must be the live `NSView*` of the window's content view and
+    /// this must run on the main thread.
+    pub unsafe fn add_page_view(
+        ns_view: NonNull<std::ffi::c_void>,
+        chrome_height: f64,
+    ) -> Option<(Retained<NSView>, i32, i32)> {
+        let mtm = MainThreadMarker::new()?;
+        // SAFETY: caller guarantees a valid NSView pointer that outlives this call.
+        let parent: &NSView = unsafe { ns_view.cast::<NSView>().as_ref() };
+        let bounds = parent.bounds();
+        // winit's content view is flipped (origin at the top), so the page
+        // view must start below the chrome; unflipped views count from the bottom.
+        let y = if parent.isFlipped() {
+            chrome_height
+        } else {
+            0.0
+        };
+        let frame = NSRect::new(
+            NSPoint::new(0.0, y),
+            NSSize::new(
+                bounds.size.width,
+                (bounds.size.height - chrome_height).max(0.0),
+            ),
+        );
+        #[cfg(feature = "cef")]
+        let child = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        #[cfg(not(feature = "cef"))]
+        let child = {
+            let boxed = NSBox::initWithFrame(NSBox::alloc(mtm), frame);
+            boxed.setBoxType(NSBoxType::Custom);
+            boxed.setTitlePosition(NSTitlePosition::NoTitle);
+            boxed.setBorderWidth(0.0);
+            boxed.setFillColor(&NSColor::windowBackgroundColor());
+            let view: Retained<NSView> = Retained::into_super(boxed);
+            view
+        };
+        // Width and height follow the parent; both margins stay fixed, so the
+        // chrome-side gap keeps its size on resize.
+        child.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        parent.addSubview(&child);
+        let size = frame.size;
+        #[allow(clippy::cast_possible_truncation)]
+        Some((child, size.width as i32, size.height as i32))
+    }
+}

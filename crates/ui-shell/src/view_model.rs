@@ -7,7 +7,7 @@
 /// Tab identifier; task 23 maps it to the core's `TabId`.
 pub type TabId = u64;
 
-/// One tab as shown in the strip.
+/// One tab as the core reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TabView {
     pub id: TabId,
@@ -19,6 +19,49 @@ pub struct TabView {
 }
 
 impl TabView {
+    /// The title the island shows: trimmed, on one line; a tab without a
+    /// title shows its short domain, else "New tab".
+    #[must_use]
+    pub fn display_title(&self) -> String {
+        let one_line = self.title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !one_line.is_empty() {
+            return one_line;
+        }
+        let domain = short_domain(&self.url);
+        if domain.is_empty() {
+            "New tab".to_owned()
+        } else {
+            domain
+        }
+    }
+
+    /// The tile of this tab.
+    #[must_use]
+    pub fn tile(&self, active: bool) -> IslandTile {
+        let domain = short_domain(&self.url);
+        let title = self.display_title();
+        let letter = domain
+            .chars()
+            .chain(title.chars())
+            .find(|c| c.is_alphanumeric())
+            .map_or_else(|| "•".to_owned(), |c| c.to_uppercase().collect());
+        // FNV-1a over the site (or the title for pages without one).
+        let key = if domain.is_empty() { &title } else { &domain };
+        let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        #[allow(clippy::cast_possible_truncation)]
+        let color = TILE_COLORS[(hash % TILE_COLORS.len() as u64) as usize];
+        IslandTile {
+            tab: self.id,
+            letter,
+            color,
+            active,
+            title: if active { title } else { String::new() },
+            domain: if active { domain } else { String::new() },
+        }
+    }
+
     /// A blank, idle tab.
     pub fn blank(id: TabId) -> Self {
         Self {
@@ -30,6 +73,67 @@ impl TabView {
             can_go_forward: false,
         }
     }
+}
+
+/// The short domain of an address for the island: no scheme, no `www.`, no
+/// user info, port, path, query or fragment (`https://www.youtube.com/watch?v=1`
+/// gives `youtube.com`). Empty for a blank page and for addresses without a
+/// host (`about:blank`, `data:...`).
+#[must_use]
+pub fn short_domain(url: &str) -> String {
+    let url = url.trim();
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return String::new();
+    };
+    if scheme.is_empty()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+    {
+        return String::new();
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    // A bracketed IPv6 literal keeps its brackets; otherwise cut the port.
+    let host = if host_port.starts_with('[') {
+        host_port
+            .split_once(']')
+            .map_or(host_port, |(h, _)| &host_port[..=h.len()])
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host.strip_prefix("www.")
+        .map_or(host.clone(), str::to_owned)
+}
+
+/// Colors of the icon tiles (a stand-in for favicons, which the app does not
+/// load yet); the tile of a site always gets the same one.
+const TILE_COLORS: [[u8; 3]; 8] = [
+    [0xe6, 0x21, 0x17],
+    [0x24, 0x29, 0x2f],
+    [0xcc, 0x00, 0x00],
+    [0x2b, 0x6c, 0xb0],
+    [0x2f, 0x85, 0x5a],
+    [0xb7, 0x79, 0x1f],
+    [0x6b, 0x46, 0xc1],
+    [0x0e, 0x74, 0x90],
+];
+
+/// A tile in the island. Today one tab; the island is built from these so a
+/// tile can later stand for a group of tabs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IslandTile {
+    /// The tab the tile activates.
+    pub tab: TabId,
+    /// One uppercase letter: the first letter of the site, else of the title.
+    pub letter: String,
+    pub color: [u8; 3],
+    pub active: bool,
+    /// Title shown next to the tile (only the active one shows it).
+    pub title: String,
+    /// Short domain shown instead of the title while the pointer is over it.
+    pub domain: String,
 }
 
 /// What the shell asks the application core to do.
@@ -66,6 +170,9 @@ pub struct ViewModel {
     /// True while the user has typed in the address bar and not yet submitted
     /// or switched tab; updates then do not overwrite the text.
     address_edited: bool,
+    /// The island shows the address field (click on the title, Cmd+L, search
+    /// pill, Cmd+K). While it does, updates never replace the text.
+    editing: bool,
 }
 
 impl ViewModel {
@@ -88,6 +195,19 @@ impl ViewModel {
 
     pub fn address(&self) -> &str {
         &self.address
+    }
+
+    /// Whether the island shows the address field.
+    pub fn is_editing(&self) -> bool {
+        self.editing
+    }
+
+    /// The island's tiles, in tab order (fixed; switching tabs never moves one).
+    pub fn island_tiles(&self) -> Vec<IslandTile> {
+        self.tabs
+            .iter()
+            .map(|t| t.tile(self.active == Some(t.id)))
+            .collect()
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -131,6 +251,28 @@ impl ViewModel {
         vec![Command::ActivateTab(id)]
     }
 
+    /// Opens the address field with the full address of the active tab (the
+    /// field selects all of it). Does nothing without a tab.
+    pub fn begin_edit(&mut self) {
+        let Some(url) = self.active_tab().map(|t| t.url.clone()) else {
+            return;
+        };
+        self.editing = true;
+        self.address_edited = false;
+        self.address = url;
+    }
+
+    /// Back to the title (Esc or focus loss): the typed text is dropped and
+    /// the address shows the page again.
+    pub fn end_edit(&mut self) {
+        if !self.editing {
+            return;
+        }
+        self.editing = false;
+        self.address_edited = false;
+        self.address = self.active_tab().map(|t| t.url.clone()).unwrap_or_default();
+    }
+
     /// The user typed in the address bar.
     pub fn edit_address(&mut self, text: &str) {
         self.address = text.to_owned();
@@ -148,6 +290,7 @@ impl ViewModel {
         }
         self.address = text.to_owned();
         self.address_edited = false;
+        self.editing = false;
         vec![Command::Navigate {
             tab,
             input: input.to_owned(),
@@ -203,6 +346,7 @@ impl ViewModel {
                             self.active = None;
                             self.address.clear();
                             self.address_edited = false;
+                            self.editing = false;
                         }
                     }
                 }
@@ -211,7 +355,7 @@ impl ViewModel {
                 let id = tab.id;
                 if let Some(existing) = self.tabs.iter_mut().find(|t| t.id == id) {
                     *existing = tab;
-                    if self.active == Some(id) && !self.address_edited {
+                    if self.active == Some(id) && !self.address_edited && !self.editing {
                         self.address = existing.url.clone();
                     }
                 }
@@ -228,6 +372,7 @@ impl ViewModel {
         let changed = self.active != Some(id);
         self.active = Some(id);
         if changed {
+            self.editing = false;
             self.address_edited = false;
             self.address = self.active_tab().map(|t| t.url.clone()).unwrap_or_default();
         }
@@ -442,5 +587,165 @@ mod tests {
         vm.apply(Update::TabClosed(9));
         assert_eq!(vm.tabs().len(), 1);
         assert_eq!(vm.active_id(), Some(1));
+    }
+
+    #[test]
+    fn short_domain_strips_scheme_www_port_and_path() {
+        assert_eq!(
+            short_domain("https://www.youtube.com/watch?v=1"),
+            "youtube.com"
+        );
+        assert_eq!(short_domain("http://Example.COM:8080/a#b"), "example.com");
+        assert_eq!(short_domain("https://user:pw@docs.rs/x"), "docs.rs");
+        assert_eq!(short_domain("https://www.rust-lang.org"), "rust-lang.org");
+        assert_eq!(
+            short_domain("https://m.www.example.com/"),
+            "m.www.example.com"
+        );
+        assert_eq!(short_domain("https://example.com./"), "example.com");
+        assert_eq!(short_domain("http://127.0.0.1:3000/x"), "127.0.0.1");
+        assert_eq!(short_domain("http://[::1]:80/"), "[::1]");
+    }
+
+    #[test]
+    fn short_domain_is_empty_without_a_host() {
+        for url in [
+            "",
+            "   ",
+            "about:blank",
+            "data:text/plain,hi",
+            "not a url",
+            "://x",
+        ] {
+            assert_eq!(short_domain(url), "", "{url:?}");
+        }
+    }
+
+    #[test]
+    fn display_title_rules() {
+        let mut t = tab(1, "https://www.youtube.com/");
+        t.title = "  YouTube \n – Ana\tsayfa ".into();
+        assert_eq!(t.display_title(), "YouTube – Ana sayfa");
+        t.title = "   ".into();
+        assert_eq!(t.display_title(), "youtube.com");
+        let mut blank = TabView::blank(2);
+        blank.title = String::new();
+        assert_eq!(blank.display_title(), "New tab");
+    }
+
+    #[test]
+    fn tiles_follow_tab_order_and_only_the_active_one_has_a_title() {
+        let mut vm = ViewModel::new();
+        for (id, url, title) in [
+            (1, "https://www.youtube.com/", "YouTube"),
+            (2, "https://github.com/x", "GitHub"),
+            (3, "https://example.com/", "Example Domain"),
+        ] {
+            let mut t = tab(id, url);
+            t.title = title.into();
+            vm.apply(Update::TabOpened {
+                tab: t,
+                activate: id == 2,
+            });
+        }
+        let tiles = vm.island_tiles();
+        assert_eq!(tiles.iter().map(|t| t.tab).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(
+            tiles.iter().map(|t| t.letter.as_str()).collect::<Vec<_>>(),
+            ["Y", "G", "E"]
+        );
+        assert_eq!(
+            tiles.iter().map(|t| t.active).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        assert_eq!(tiles[1].title, "GitHub");
+        assert_eq!(tiles[1].domain, "github.com");
+        assert!(tiles[0].title.is_empty() && tiles[2].domain.is_empty());
+        // Switching the tab changes who has the title, not the order.
+        vm.apply(Update::TabActivated(3));
+        let tiles = vm.island_tiles();
+        assert_eq!(tiles.iter().map(|t| t.tab).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(tiles[2].title, "Example Domain");
+        assert!(tiles[1].title.is_empty());
+        // The same site always gets the same color.
+        assert_eq!(
+            tab(9, "https://github.com/y").tile(false).color,
+            tiles[1].color
+        );
+    }
+
+    #[test]
+    fn tile_letter_falls_back_to_title_then_dot() {
+        let mut t = TabView::blank(1);
+        assert_eq!(t.tile(true).letter, "N");
+        t.title = "…".into();
+        assert_eq!(t.tile(true).letter, "•");
+        t.title = "élan".into();
+        assert_eq!(t.tile(true).letter, "É");
+    }
+
+    #[test]
+    fn begin_edit_shows_full_address_and_blocks_overwrites() {
+        let mut vm = ViewModel::new();
+        vm.begin_edit();
+        assert!(!vm.is_editing(), "no tab, nothing to edit");
+        open(&mut vm, 1, "https://a.test/page?x=1", true);
+        vm.begin_edit();
+        assert!(vm.is_editing());
+        assert_eq!(vm.address(), "https://a.test/page?x=1");
+        // A page update while the field is open (nothing typed yet) keeps the text.
+        vm.apply(Update::TabChanged(tab(1, "https://a.test/redirected")));
+        assert_eq!(vm.address(), "https://a.test/page?x=1");
+        // Typed text is kept too.
+        vm.edit_address("typed");
+        vm.apply(Update::TabChanged(tab(1, "https://a.test/again")));
+        assert_eq!(vm.address(), "typed");
+    }
+
+    #[test]
+    fn end_edit_returns_to_the_page_address() {
+        let mut vm = ViewModel::new();
+        open(&mut vm, 1, "https://a.test/", true);
+        vm.begin_edit();
+        vm.edit_address("half typed");
+        vm.apply(Update::TabChanged(tab(1, "https://a.test/next")));
+        vm.end_edit();
+        assert!(!vm.is_editing());
+        assert_eq!(vm.address(), "https://a.test/next");
+        // Updates flow again afterwards.
+        vm.apply(Update::TabChanged(tab(1, "https://a.test/last")));
+        assert_eq!(vm.address(), "https://a.test/last");
+        // Ending twice is harmless.
+        vm.end_edit();
+        assert_eq!(vm.address(), "https://a.test/last");
+    }
+
+    #[test]
+    fn submit_switch_and_close_end_the_edit() {
+        let mut vm = ViewModel::new();
+        open(&mut vm, 1, "https://a.test/", true);
+        open(&mut vm, 2, "https://b.test/", false);
+        vm.begin_edit();
+        let cmds = vm.submit_address("https://c.test/");
+        assert_eq!(cmds.len(), 1);
+        assert!(!vm.is_editing());
+        vm.begin_edit();
+        vm.apply(Update::TabActivated(2));
+        assert!(!vm.is_editing());
+        assert_eq!(vm.address(), "https://b.test/");
+        vm.begin_edit();
+        vm.apply(Update::TabClosed(2));
+        assert!(!vm.is_editing());
+        vm.apply(Update::TabClosed(1));
+        assert!(!vm.is_editing() && vm.address().is_empty());
+    }
+
+    #[test]
+    fn submit_with_empty_input_keeps_the_field_open() {
+        let mut vm = ViewModel::new();
+        open(&mut vm, 1, "https://a.test/", true);
+        vm.begin_edit();
+        assert!(vm.submit_address("  ").is_empty());
+        assert!(vm.is_editing());
     }
 }

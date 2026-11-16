@@ -4,7 +4,9 @@
 //! `strict|balanced|off`; `privacy.sites` holds `host=mode` pairs separated by `;`,
 //! sorted by host; `search.engine` holds a built-in id or `custom:<name>|<template>`;
 //! `resource.mode` holds a [`ResourceMode`] string; `downloads.dir` holds an absolute
-//! path. A key that is not stored (or whose stored value is unusable) reads as its
+//! path; `appearance.theme` holds `obsidian|graphite|polar`, `appearance.mode` holds
+//! `auto|light|dark` and `appearance.accent` holds nothing (theme accent) or `#rrggbb`
+//! in lowercase. A key that is not stored (or whose stored value is unusable) reads as its
 //! default, exactly as the running browser treats it.
 
 use std::collections::BTreeMap;
@@ -71,7 +73,31 @@ const REGISTRY: &[SettingDef] = &[
         description: "Downloads folder (absolute path); empty default means the platform Downloads folder",
         default: "",
     },
+    SettingDef {
+        key: THEME_KEY,
+        description: "Color theme: obsidian, graphite or polar",
+        default: "obsidian",
+    },
+    SettingDef {
+        key: MODE_KEY,
+        description: "Light or dark look: auto (follows the system), light or dark",
+        default: "auto",
+    },
+    SettingDef {
+        key: ACCENT_KEY,
+        description: "Custom accent color as #rrggbb; empty default means the theme's own accent",
+        default: "",
+    },
 ];
+
+/// Settings key holding the color theme.
+pub const THEME_KEY: &str = "appearance.theme";
+
+/// Settings key holding the light/dark choice.
+pub const MODE_KEY: &str = "appearance.mode";
+
+/// Settings key holding the custom accent color (`#rrggbb`, or nothing).
+pub const ACCENT_KEY: &str = "appearance.accent";
 
 /// Every known setting, in a fixed order.
 #[must_use]
@@ -94,7 +120,7 @@ fn invalid(key: &str, reason: impl Into<String>) -> AppError {
 }
 
 /// Validate `value` for `key` and return the canonical storage form. An empty string
-/// is returned for "store nothing" (only `privacy.sites`).
+/// is returned for "store nothing" (`privacy.sites`, `appearance.accent`).
 fn validate(key: &'static str, value: &str) -> Result<String, AppError> {
     match key {
         DEFAULT_KEY => value
@@ -120,6 +146,20 @@ fn validate(key: &'static str, value: &str) -> Result<String, AppError> {
             };
             choice.validate().map_err(|e| invalid(key, e.to_string()))?;
             Ok(choice.to_setting())
+        }
+        THEME_KEY => one_of(key, value, &["obsidian", "graphite", "polar"]),
+        MODE_KEY => one_of(key, value, &["auto", "light", "dark"]),
+        ACCENT_KEY => {
+            let v = value.trim();
+            if v.is_empty() {
+                return Ok(String::new());
+            }
+            let hex = v.strip_prefix('#').unwrap_or("");
+            if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                Ok(v.to_ascii_lowercase())
+            } else {
+                Err(invalid(key, format!("`{value}` is not a #rrggbb color")))
+            }
         }
         DOWNLOADS_KEY => {
             if Path::new(value).is_absolute() {
@@ -147,6 +187,19 @@ fn validate(key: &'static str, value: &str) -> Result<String, AppError> {
             Ok(privacy::format_sites(&sites))
         }
         _ => Err(AppError::UnknownSetting(key.to_owned())),
+    }
+}
+
+/// `value` (trimmed, lowercase) when it is one of `allowed`.
+fn one_of(key: &str, value: &str, allowed: &[&str]) -> Result<String, AppError> {
+    let v = value.trim().to_ascii_lowercase();
+    if allowed.contains(&v.as_str()) {
+        Ok(v)
+    } else {
+        Err(invalid(
+            key,
+            format!("`{value}` is not one of {}", allowed.join(", ")),
+        ))
     }
 }
 
@@ -225,7 +278,10 @@ mod tests {
                 "privacy.sites",
                 "search.engine",
                 "resource.mode",
-                "downloads.dir"
+                "downloads.dir",
+                "appearance.theme",
+                "appearance.mode",
+                "appearance.accent"
             ]
         );
         assert!(all.iter().all(|i| i.is_default && i.value == i.default));
@@ -295,6 +351,28 @@ mod tests {
     }
 
     #[test]
+    fn appearance_settings_validate_and_normalise() {
+        let s = storage();
+        assert_eq!(
+            set(&s, "appearance.theme", "Graphite").unwrap().value,
+            "graphite"
+        );
+        assert_eq!(set(&s, "appearance.mode", "dark").unwrap().value, "dark");
+        assert_eq!(
+            set(&s, "appearance.accent", "#3A6EA5").unwrap().value,
+            "#3a6ea5"
+        );
+        assert!(is_invalid(set(&s, "appearance.theme", "pink")));
+        assert!(is_invalid(set(&s, "appearance.mode", "sepia")));
+        for bad in ["red", "#fff", "3a6ea5", "#3a6ea5ff", "#gggggg"] {
+            assert!(is_invalid(set(&s, "appearance.accent", bad)), "{bad}");
+        }
+        // Empty accent clears the stored value.
+        assert!(set(&s, "appearance.accent", "").unwrap().is_default);
+        assert_eq!(s.get_setting("appearance.accent").unwrap(), None);
+    }
+
+    #[test]
     fn unknown_key_is_a_distinct_error() {
         let s = storage();
         assert!(matches!(get(&s, "nope"), Err(AppError::UnknownSetting(k)) if k == "nope"));
@@ -317,6 +395,9 @@ mod tests {
                 "privacy.sites" => "a.com=off",
                 "search.engine" => "brave",
                 "resource.mode" => "performance",
+                "appearance.theme" => "polar",
+                "appearance.mode" => "dark",
+                "appearance.accent" => "#3a6ea5",
                 _ => std::env::temp_dir().to_str().unwrap().to_owned().leak(),
             };
             set(&s, d.key, value).unwrap();
