@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use core_profiles::{PrivateProfile, ProfileId, ProfileRegistry};
 
-pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--profile-name <name> | --private] [--profiles-root <dir>]";
+pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--profile-name <name> | --private] [--profiles-root <dir>]";
 
 /// Which profile to open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -24,6 +24,10 @@ pub struct Options {
     pub smoke: bool,
     /// Test option: after start, activate every restored tab once (a given twice is the same).
     pub wake_tabs: bool,
+    /// TEST option: the engine uses Chromium's mock keychain (`--use-mock-keychain`), so the run
+    /// never touches the real macOS keychain and never asks for its password. Cookies and
+    /// passwords of that run are then NOT protected by the real keychain. Never on by default.
+    pub mock_keychain: bool,
     pub selection: Selection,
     /// Registry folder; default is the platform folder.
     pub root: Option<PathBuf>,
@@ -42,6 +46,7 @@ impl Options {
             match arg.as_str() {
                 "--smoke" => options.smoke = true,
                 "--wake-tabs" => options.wake_tabs = true,
+                "--mock-keychain" => options.mock_keychain = true,
                 "--private" | "--profile-name" => {
                     if chosen {
                         return Err("use only one of --profile-name and --private".to_owned());
@@ -141,6 +146,14 @@ mod tests {
         let o = parse(&["--wake-tabs", "--smoke", "--wake-tabs"]).unwrap();
         assert!(o.wake_tabs && o.smoke);
         assert!(USAGE.contains("--wake-tabs"));
+    }
+
+    #[test]
+    fn mock_keychain_is_a_test_option_off_by_default() {
+        assert!(!parse(&[]).unwrap().mock_keychain);
+        let o = parse(&["--mock-keychain", "--wake-tabs", "--mock-keychain"]).unwrap();
+        assert!(o.mock_keychain && o.wake_tabs);
+        assert!(USAGE.contains("--mock-keychain"));
     }
 
     #[test]

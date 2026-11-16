@@ -2,7 +2,9 @@
 //! built with `--features cef` it uses the real CEF engine and shows pages in
 //! the window's page area (`scripts/run-cef.sh`). Profile flags as in `oxira-cli`: `--profile-name`,
 //! `--private`, `--profiles-root`. `--wake-tabs` (test option) activates every
-//! restored tab once, about 1 s apart, then the tab that was active. `--smoke` runs for 3 s, prints what
+//! restored tab once, about 1 s apart, then the tab that was active. `--mock-keychain` (test
+//! option, CEF build) gives the engine Chromium's mock keychain: no real keychain access and no
+//! password dialog, but cookies and passwords of that run are not protected by it. `--smoke` runs for 3 s, prints what
 //! happened, then exits; on a profile with no saved tabs it first opens two.
 //!
 //! The window is the top bar of `design/tokens.md`: a band above the page with
@@ -242,7 +244,7 @@ fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::E
     // The real engine needs the main thread and the native application, so
     // it starts after the backend is selected and before the core.
     #[cfg(feature = "cef")]
-    let cef_runtime = engine_cef::CefRuntime::start(&data_dir.join("cef"))?;
+    let cef_runtime = engine_cef::CefRuntime::start(&data_dir.join("cef"), options.mock_keychain)?;
     #[cfg(feature = "cef")]
     let cef_shared = cef_runtime.shared();
     #[cfg(feature = "cef")]
