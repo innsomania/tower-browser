@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cef::args::Args;
-use cef::{CefString, LogSeverity, Settings, execute_process, initialize};
+use cef::{CefString, LogSeverity, MainArgs, Settings, execute_process, initialize};
 
 use crate::location::{self, FRAMEWORK_BINARY, FRAMEWORK_DIR_NAME, Role};
 use crate::{CefShared, EngineStartError};
@@ -54,21 +54,63 @@ pub fn run_helper() -> i32 {
 pub struct CefRuntime {
     shared: CefShared,
     // CEF keeps pointers into the arguments for the life of the process.
-    _args: Args,
+    _args: StartArgs,
+}
+
+/// Chromium switch that replaces the macOS keychain with an in-memory mock.
+const MOCK_KEYCHAIN_SWITCH: &str = "--use-mock-keychain";
+
+/// The process arguments as CEF sees them, owning the C strings behind them.
+struct StartArgs {
+    main_args: Args,
+    _source: Vec<CString>,
+    _argv: Vec<*const c_char>,
+}
+
+impl StartArgs {
+    /// The real process arguments, plus [`MOCK_KEYCHAIN_SWITCH`] when asked.
+    fn new(mock_keychain: bool) -> Self {
+        let mut list: Vec<String> = std::env::args().collect();
+        if mock_keychain && !list.iter().any(|a| a == MOCK_KEYCHAIN_SWITCH) {
+            list.push(MOCK_KEYCHAIN_SWITCH.to_owned());
+        }
+        let source: Vec<CString> = list
+            .into_iter()
+            .filter_map(|arg| CString::new(arg).ok())
+            .collect();
+        let mut argv: Vec<*const c_char> = source.iter().map(|a| a.as_ptr()).collect();
+        let main_args = MainArgs {
+            argc: i32::try_from(argv.len()).unwrap_or(i32::MAX),
+            argv: argv.as_mut_ptr().cast(),
+        };
+        Self {
+            main_args: Args::from(main_args),
+            _source: source,
+            _argv: argv,
+        }
+    }
+
+    fn main_args(&self) -> &MainArgs {
+        self.main_args.as_main_args()
+    }
 }
 
 impl CefRuntime {
     /// Loads the framework (see [`location`]), starts CEF with an external
     /// message pump and returns the runtime. `cache_dir` holds CEF's profile data.
     ///
+    /// `mock_keychain` is a TEST option: it adds Chromium's `--use-mock-keychain`, so this
+    /// run never touches the real macOS keychain (no password dialog), and its cookies and
+    /// saved passwords are not protected by it. Pass `false` for normal launches.
+    ///
     /// # Errors
     /// [`EngineStartError`] if the framework is missing or CEF refuses to start.
-    pub fn start(cache_dir: &Path) -> Result<Self, EngineStartError> {
+    pub fn start(cache_dir: &Path, mock_keychain: bool) -> Result<Self, EngineStartError> {
         let dir = location::cef_dir(Role::Browser)?;
         load_framework(&dir)?;
-        let args = Args::new();
+        let args = StartArgs::new(mock_keychain);
         // A helper that was started by mistake as the main program ends here.
-        let code = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
+        let code = execute_process(Some(args.main_args()), None, std::ptr::null_mut());
         if code >= 0 {
             std::process::exit(code);
         }
@@ -80,7 +122,7 @@ impl CefRuntime {
         }
         let mut app = crate::message_pump::app();
         if initialize(
-            Some(args.as_main_args()),
+            Some(args.main_args()),
             Some(&settings),
             Some(&mut app),
             std::ptr::null_mut(),

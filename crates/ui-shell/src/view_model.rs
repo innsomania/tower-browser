@@ -3,6 +3,11 @@
 //! Actions (user input) return the [`Command`]s the caller must send to the
 //! application core. State changes come back as [`Update`]s; actions never
 //! change the tab list themselves, so the core stays the source of truth.
+//!
+//! The island shows one tile per SITE group (see [`crate::groups`]), a view
+//! over the tab list; clicks on it only produce [`Command::ActivateTab`].
+
+use crate::groups::{self, TITLE_MIN};
 
 /// Tab identifier; task 23 maps it to the core's `TabId`.
 pub type TabId = u64;
@@ -53,7 +58,10 @@ impl TabView {
         #[allow(clippy::cast_possible_truncation)]
         let color = TILE_COLORS[(hash % TILE_COLORS.len() as u64) as usize];
         IslandTile {
-            tab: self.id,
+            group: 0,
+            badge: 0,
+            overflow: false,
+            title_max: TITLE_MIN,
             letter,
             color,
             active,
@@ -120,12 +128,19 @@ const TILE_COLORS: [[u8; 3]; 8] = [
     [0x0e, 0x74, 0x90],
 ];
 
-/// A tile in the island. Today one tab; the island is built from these so a
-/// tile can later stand for a group of tabs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A tile in the island: one site group, or the "+N" tile for the groups that
+/// did not fit.
+#[derive(Debug, Clone, PartialEq)]
 pub struct IslandTile {
-    /// The tab the tile activates.
-    pub tab: TabId,
+    /// Index of the group (see [`ViewModel::click_group`]); `usize::MAX` for
+    /// the "+N" tile.
+    pub group: usize,
+    /// Number of tabs in the group; the badge shows when it is 2 or more.
+    pub badge: usize,
+    /// The "+N" tile (`letter` is then "+N"); it has no click action yet.
+    pub overflow: bool,
+    /// Room for the title text in px (80 to 240); only the active tile has a title.
+    pub title_max: f32,
     /// One uppercase letter: the first letter of the site, else of the title.
     pub letter: String,
     pub color: [u8; 3],
@@ -134,6 +149,31 @@ pub struct IslandTile {
     pub title: String,
     /// Short domain shown instead of the title while the pointer is over it.
     pub domain: String,
+}
+
+/// One site group: its site key and its tabs in tab order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// Registrable domain (see `groups::site_of`); empty for tabs without a host.
+    pub site: String,
+    pub tabs: Vec<TabId>,
+}
+
+/// The tile letter of a site: the first letter of its registrable domain.
+fn site_letter(site: &str) -> String {
+    site.chars()
+        .find(|c| c.is_alphanumeric())
+        .map_or_else(|| "•".to_owned(), |c| c.to_uppercase().collect())
+}
+
+/// The tile color of a site (FNV-1a), the same for every tab of the site.
+fn color_of(key: &str) -> [u8; 3] {
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    #[allow(clippy::cast_possible_truncation)]
+    let i = (hash % TILE_COLORS.len() as u64) as usize;
+    TILE_COLORS[i]
 }
 
 /// What the shell asks the application core to do.
@@ -173,6 +213,10 @@ pub struct ViewModel {
     /// The island shows the address field (click on the title, Cmd+L, search
     /// pill, Cmd+K). While it does, updates never replace the text.
     editing: bool,
+    /// Fixed order of the site groups (see `groups::sync_order`).
+    group_order: Vec<String>,
+    /// Tabs by recency of activation, most recent last (interim click rule).
+    recent: Vec<TabId>,
 }
 
 impl ViewModel {
@@ -202,12 +246,91 @@ impl ViewModel {
         self.editing
     }
 
-    /// The island's tiles, in tab order (fixed; switching tabs never moves one).
-    pub fn island_tiles(&self) -> Vec<IslandTile> {
-        self.tabs
+    /// The site groups in their fixed order: each with its tabs in tab order.
+    pub fn groups(&self) -> Vec<Group> {
+        self.group_order
             .iter()
-            .map(|t| t.tile(self.active == Some(t.id)))
+            .map(|site| Group {
+                site: site.clone(),
+                tabs: self
+                    .tabs
+                    .iter()
+                    .filter(|t| groups::site_of(&t.url) == *site)
+                    .map(|t| t.id)
+                    .collect(),
+            })
             .collect()
+    }
+
+    /// The island's tiles for an island whose row has `available` px: one per
+    /// site group in fixed order (switching tabs never moves one), the
+    /// groups that do not fit as one "+N" tile at the end. The active group's
+    /// tile carries the active tab's title.
+    pub fn island_tiles(&self, available: f32) -> Vec<IslandTile> {
+        let all = self.groups();
+        let active_group = self
+            .active
+            .and_then(|id| all.iter().position(|g| g.tabs.contains(&id)));
+        let fit = groups::fit_groups(all.len(), active_group, available);
+        let mut tiles: Vec<IslandTile> = fit
+            .visible
+            .iter()
+            .map(|&i| {
+                let g = &all[i];
+                let is_active = active_group == Some(i);
+                let rep = if is_active {
+                    self.active_tab()
+                } else {
+                    self.tabs.iter().find(|t| g.tabs.first() == Some(&t.id))
+                };
+                let mut tile = rep
+                    .map(|t| t.tile(is_active))
+                    .unwrap_or_else(|| TabView::blank(0).tile(false));
+                if !g.site.is_empty() {
+                    tile.letter = site_letter(&g.site);
+                    tile.color = color_of(&g.site);
+                }
+                tile.group = i;
+                tile.badge = if g.tabs.len() >= 2 { g.tabs.len() } else { 0 };
+                tile.title_max = fit.title_max;
+                tile
+            })
+            .collect();
+        if fit.hidden > 0 {
+            tiles.push(IslandTile {
+                group: usize::MAX,
+                badge: 0,
+                overflow: true,
+                title_max: TITLE_MIN,
+                letter: format!("+{}", fit.hidden),
+                color: [0, 0, 0],
+                active: false,
+                title: String::new(),
+                domain: String::new(),
+            });
+        }
+        tiles
+    }
+
+    /// Interim click on a group tile (until the group list panel exists):
+    /// another group activates its tab that was active last (else its first
+    /// tab); the active group activates its next tab, wrapping around.
+    pub fn click_group(&mut self, group: usize) -> Vec<Command> {
+        let all = self.groups();
+        let Some(g) = all.get(group) else {
+            return Vec::new();
+        };
+        let target = match self.active.filter(|a| g.tabs.contains(a)) {
+            Some(active) => groups::next_in_group(&g.tabs, active),
+            None => self
+                .recent
+                .iter()
+                .rev()
+                .find(|id| g.tabs.contains(id))
+                .or(g.tabs.first())
+                .copied(),
+        };
+        target.map_or_else(Vec::new, |id| self.activate_tab(id))
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -321,6 +444,12 @@ impl ViewModel {
     // ---- updates (from the core) ----
 
     pub fn apply(&mut self, update: Update) {
+        self.apply_update(update);
+        let sites: Vec<String> = self.tabs.iter().map(|t| groups::site_of(&t.url)).collect();
+        groups::sync_order(&mut self.group_order, &sites);
+    }
+
+    fn apply_update(&mut self, update: Update) {
         match update {
             Update::TabOpened { tab, activate } => {
                 let id = tab.id;
@@ -337,6 +466,7 @@ impl ViewModel {
                     return;
                 };
                 self.tabs.remove(pos);
+                self.recent.retain(|t| *t != id);
                 if self.active == Some(id) {
                     // Prefer the tab that took the closed one's place, else the last.
                     let next = self.tabs.get(pos).or(self.tabs.last()).map(|t| t.id);
@@ -371,6 +501,8 @@ impl ViewModel {
     fn set_active(&mut self, id: TabId) {
         let changed = self.active != Some(id);
         self.active = Some(id);
+        self.recent.retain(|t| *t != id);
+        self.recent.push(id);
         if changed {
             self.editing = false;
             self.address_edited = false;
@@ -633,27 +765,27 @@ mod tests {
         assert_eq!(blank.display_title(), "New tab");
     }
 
+    const WIDE: f32 = 443.0;
+
+    fn open_titled(vm: &mut ViewModel, id: TabId, url: &str, title: &str, activate: bool) {
+        let mut t = tab(id, url);
+        t.title = title.into();
+        vm.apply(Update::TabOpened { tab: t, activate });
+    }
+
+    fn letters(tiles: &[IslandTile]) -> Vec<&str> {
+        tiles.iter().map(|t| t.letter.as_str()).collect()
+    }
+
     #[test]
-    fn tiles_follow_tab_order_and_only_the_active_one_has_a_title() {
+    fn tiles_follow_group_order_and_only_the_active_one_has_a_title() {
         let mut vm = ViewModel::new();
-        for (id, url, title) in [
-            (1, "https://www.youtube.com/", "YouTube"),
-            (2, "https://github.com/x", "GitHub"),
-            (3, "https://example.com/", "Example Domain"),
-        ] {
-            let mut t = tab(id, url);
-            t.title = title.into();
-            vm.apply(Update::TabOpened {
-                tab: t,
-                activate: id == 2,
-            });
-        }
-        let tiles = vm.island_tiles();
-        assert_eq!(tiles.iter().map(|t| t.tab).collect::<Vec<_>>(), [1, 2, 3]);
-        assert_eq!(
-            tiles.iter().map(|t| t.letter.as_str()).collect::<Vec<_>>(),
-            ["Y", "G", "E"]
-        );
+        open_titled(&mut vm, 1, "https://www.youtube.com/", "YouTube", false);
+        open_titled(&mut vm, 2, "https://github.com/x", "GitHub", true);
+        open_titled(&mut vm, 3, "https://example.com/", "Example Domain", false);
+        let tiles = vm.island_tiles(WIDE);
+        assert_eq!(letters(&tiles), ["Y", "G", "E"]);
+        assert_eq!(tiles.iter().map(|t| t.group).collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!(
             tiles.iter().map(|t| t.active).collect::<Vec<_>>(),
             [false, true, false]
@@ -663,8 +795,8 @@ mod tests {
         assert!(tiles[0].title.is_empty() && tiles[2].domain.is_empty());
         // Switching the tab changes who has the title, not the order.
         vm.apply(Update::TabActivated(3));
-        let tiles = vm.island_tiles();
-        assert_eq!(tiles.iter().map(|t| t.tab).collect::<Vec<_>>(), [1, 2, 3]);
+        let tiles = vm.island_tiles(WIDE);
+        assert_eq!(letters(&tiles), ["Y", "G", "E"]);
         assert_eq!(tiles[2].title, "Example Domain");
         assert!(tiles[1].title.is_empty());
         // The same site always gets the same color.
@@ -672,6 +804,135 @@ mod tests {
             tab(9, "https://github.com/y").tile(false).color,
             tiles[1].color
         );
+    }
+
+    #[test]
+    fn tabs_of_one_site_form_one_group_with_a_badge_from_two() {
+        let mut vm = ViewModel::new();
+        open_titled(&mut vm, 1, "https://en.wikipedia.org/wiki/A", "A", false);
+        open_titled(&mut vm, 2, "https://www.rust-lang.org/", "Rust", false);
+        open_titled(&mut vm, 3, "https://tr.wikipedia.org/wiki/B", "B", true);
+        open_titled(&mut vm, 4, "https://de.wikipedia.org/wiki/C", "C", false);
+        open_titled(&mut vm, 5, "https://example.com/", "Example", false);
+        let tiles = vm.island_tiles(WIDE);
+        assert_eq!(letters(&tiles), ["W", "R", "E"]);
+        assert_eq!(
+            tiles.iter().map(|t| t.badge).collect::<Vec<_>>(),
+            [3, 0, 0],
+            "a single tab is a group without a badge"
+        );
+        // The active group's tile carries the active tab's title.
+        assert!(tiles[0].active && tiles[0].title == "B");
+        assert!(tiles[1].title.is_empty() && tiles[2].title.is_empty());
+        assert_eq!(vm.groups()[0].tabs, [1, 3, 4]);
+        // Same site, same color for every tab of the group.
+        assert_eq!(tiles[0].color, color_of("wikipedia.org"));
+    }
+
+    #[test]
+    fn group_order_is_fixed_and_navigation_moves_a_tab_between_groups() {
+        let mut vm = ViewModel::new();
+        open_titled(&mut vm, 1, "https://a.com/", "a", true);
+        open_titled(&mut vm, 2, "https://b.com/", "b", false);
+        open_titled(&mut vm, 3, "https://c.com/", "c", false);
+        let sites = |vm: &ViewModel| vm.groups().into_iter().map(|g| g.site).collect::<Vec<_>>();
+        assert_eq!(sites(&vm), ["a.com", "b.com", "c.com"]);
+        for id in [3, 2, 3, 1] {
+            vm.apply(Update::TabActivated(id));
+            assert_eq!(sites(&vm), ["a.com", "b.com", "c.com"]);
+        }
+        // Tab 1 navigates to the site of tab 3: its group goes away, tab 3's
+        // group keeps its place with two tabs.
+        vm.apply(Update::TabChanged(tab(1, "https://www.c.com/x")));
+        assert_eq!(sites(&vm), ["b.com", "c.com"]);
+        assert_eq!(vm.groups()[1].tabs, [1, 3]);
+        // Navigating to a new site adds a group at the end.
+        vm.apply(Update::TabChanged(tab(2, "https://d.org/")));
+        assert_eq!(sites(&vm), ["c.com", "d.org"]);
+        vm.apply(Update::TabChanged(tab(3, "https://b.com/")));
+        assert_eq!(sites(&vm), ["c.com", "d.org", "b.com"]);
+    }
+
+    #[test]
+    fn blank_tabs_share_a_new_tab_group() {
+        let mut vm = ViewModel::new();
+        vm.apply(Update::TabOpened {
+            tab: TabView::blank(1),
+            activate: true,
+        });
+        vm.apply(Update::TabOpened {
+            tab: TabView::blank(2),
+            activate: false,
+        });
+        let tiles = vm.island_tiles(WIDE);
+        assert_eq!(tiles.len(), 1);
+        assert_eq!((tiles[0].letter.as_str(), tiles[0].badge), ("N", 2));
+        assert_eq!(tiles[0].title, "New tab");
+    }
+
+    #[test]
+    fn clicking_groups_follows_the_interim_rules() {
+        let mut vm = ViewModel::new();
+        open_titled(&mut vm, 1, "https://a.com/1", "a1", true);
+        open_titled(&mut vm, 2, "https://b.com/1", "b1", false);
+        open_titled(&mut vm, 3, "https://b.com/2", "b2", false);
+        open_titled(&mut vm, 4, "https://b.com/3", "b3", false);
+        // Another group: its first tab when none was active before.
+        assert_eq!(vm.click_group(1), vec![Command::ActivateTab(2)]);
+        vm.apply(Update::TabActivated(2));
+        // The active group: the next tab, wrapping around.
+        assert_eq!(vm.click_group(1), vec![Command::ActivateTab(3)]);
+        vm.apply(Update::TabActivated(3));
+        vm.apply(Update::TabActivated(4));
+        assert_eq!(vm.click_group(1), vec![Command::ActivateTab(2)], "wraps");
+        // Leave the group while tab 3 was its last active one.
+        vm.apply(Update::TabActivated(3));
+        vm.apply(Update::TabActivated(1));
+        assert_eq!(vm.click_group(1), vec![Command::ActivateTab(3)]);
+        // A group of one tab that is active: nothing to switch to.
+        assert!(vm.click_group(0).is_empty());
+        // Unknown group (the "+N" tile): nothing.
+        assert!(vm.click_group(usize::MAX).is_empty());
+        assert!(vm.click_group(9).is_empty());
+    }
+
+    #[test]
+    fn crowded_island_collapses_groups_into_plus_n_and_keeps_the_active_one() {
+        let mut vm = ViewModel::new();
+        for i in 0..12_u64 {
+            open_titled(&mut vm, i + 1, &format!("https://site{i}.com/"), "t", false);
+        }
+        vm.apply(Update::TabActivated(11));
+        let tiles = vm.island_tiles(WIDE);
+        let last = tiles.last().unwrap();
+        assert!(last.overflow && last.group == usize::MAX);
+        let shown = tiles.len() - 1;
+        assert_eq!(last.letter, format!("+{}", 12 - shown));
+        assert!(tiles.iter().any(|t| t.active && t.group == 10));
+        assert!(tiles.iter().filter(|t| t.active).count() == 1);
+        // Everything fits in a wide island: no "+N".
+        assert!(!vm.island_tiles(2000.0).iter().any(|t| t.overflow));
+    }
+
+    #[test]
+    fn long_titles_keep_their_first_characters() {
+        // The title slot is never narrower than 80 px (about 10 characters
+        // at 13 px) so an elided title still shows its start, not "…" alone.
+        let mut vm = ViewModel::new();
+        for i in 0..12_u64 {
+            open_titled(
+                &mut vm,
+                i + 1,
+                &format!("https://site{i}.com/"),
+                "t",
+                i == 0,
+            );
+        }
+        for width in [10.0, 150.0, 443.0] {
+            for t in vm.island_tiles(width) {
+                assert!(t.title_max >= TITLE_MIN && t.title_max <= groups::TITLE_MAX);
+            }
+        }
     }
 
     #[test]

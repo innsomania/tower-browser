@@ -6,7 +6,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::theme::{Palette, Rgba};
-use crate::view_model::{Command, TabId, ViewModel};
+use crate::view_model::{Command, ViewModel};
 
 slint::include_modules!();
 
@@ -38,13 +38,6 @@ impl Ctx {
         if let Some(ui) = self.window.upgrade() {
             render(&ui, &self.vm.borrow(), &self.tiles);
         }
-    }
-
-    /// Tab id at a tile position (one tile per tab for now), resolved before
-    /// the closure borrows mutably.
-    fn id_at(&self, i: i32) -> Option<TabId> {
-        let i = usize::try_from(i).ok()?;
-        self.vm.borrow().tabs().get(i).map(|t| t.id)
     }
 }
 
@@ -86,15 +79,14 @@ impl Shell {
             });
         });
         let c = ctx.clone();
-        window.on_close_tab(move |i| {
-            let id = c.id_at(i);
-            c.act(|m| id.map_or_else(Vec::new, |id| m.close_tab(id)));
+        window.on_close_active(move || c.act(ViewModel::close_active_tab));
+        let c = ctx.clone();
+        window.on_activate_group(move |g| {
+            let group = usize::try_from(g).unwrap_or(usize::MAX);
+            c.act(|m| m.click_group(group));
         });
         let c = ctx.clone();
-        window.on_activate_tab(move |i| {
-            let id = c.id_at(i);
-            c.act(|m| id.map_or_else(Vec::new, |id| m.activate_tab(id)));
-        });
+        window.on_row_resized(move || c.act(|_| Vec::new()));
         let c = ctx.clone();
         window.on_submit_address(move |text| c.act(|m| m.submit_address(&text)));
         let vm2 = vm.clone();
@@ -150,7 +142,7 @@ fn color(c: Rgba) -> slint::Color {
 /// running animation) instead of being rebuilt.
 fn render(ui: &ShellWindow, vm: &ViewModel, tiles: &VecModel<TileItem>) {
     let wanted: Vec<TileItem> = vm
-        .island_tiles()
+        .island_tiles(ui.get_row_available())
         .into_iter()
         .map(|t| TileItem {
             letter: SharedString::from(t.letter.as_str()),
@@ -158,8 +150,13 @@ fn render(ui: &ShellWindow, vm: &ViewModel, tiles: &VecModel<TileItem>) {
             active: t.active,
             title: SharedString::from(t.title.as_str()),
             domain: SharedString::from(t.domain.as_str()),
+            group: i32::try_from(t.group).unwrap_or(-1),
+            badge: i32::try_from(t.badge).unwrap_or(0),
+            overflow: t.overflow,
+            title_max: t.title_max,
         })
         .collect();
+    let active = wanted.iter().position(|t| t.active);
     while tiles.row_count() > wanted.len() {
         tiles.remove(tiles.row_count() - 1);
     }
@@ -172,7 +169,6 @@ fn render(ui: &ShellWindow, vm: &ViewModel, tiles: &VecModel<TileItem>) {
             tiles.push(item);
         }
     }
-    let active = vm.tabs().iter().position(|t| vm.active_id() == Some(t.id));
     ui.set_active_index(active.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
     ui.set_editing(vm.is_editing());
     if ui.get_address().as_str() != vm.address() {
