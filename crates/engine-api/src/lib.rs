@@ -61,11 +61,17 @@ pub enum EngineCommand {
     /// storage): nothing of it is written to the profile, and everything is
     /// dropped once the window closes. The engine ignores a window it already
     /// knows.
+    ///
+    /// A `protected` window (the opt-in "protected room", always `private`
+    /// too) adds limits: no cookie is ever sent or saved, no permission
+    /// (camera, microphone, location, notifications) is granted.
     OpenWindow {
         /// The new window.
         window: WindowId,
-        /// Whether the window is private.
+        /// Whether the window is private. Always true for a protected window.
         private: bool,
+        /// Whether the window is a protected room (implies `private`).
+        protected: bool,
     },
     /// The window is gone and all its views were closed: the engine drops
     /// what it kept for it (a private window's data store).
@@ -309,6 +315,15 @@ pub enum EngineEvent {
         /// View that asked.
         opener: ViewId,
         /// Requested URL.
+        url: Url,
+    },
+    /// The user chose "Open link in protected window" in a page's context
+    /// menu: the app opens a new protected window whose first tab loads `url`
+    /// (only `http` and `https`).
+    ProtectedViewRequested {
+        /// View whose menu it was.
+        opener: ViewId,
+        /// The link to open.
         url: Url,
     },
     /// The user chose "Search ... for ..." in a page's context menu: the app

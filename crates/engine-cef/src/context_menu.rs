@@ -50,6 +50,9 @@ pub(crate) enum Action {
     Print,
     /// Open the address in a new tab (through `NewViewRequested`).
     OpenInNewTab(String),
+    /// Open the address in a new protected window (through
+    /// `ProtectedViewRequested`). Only `http` and `https` links get it.
+    OpenInProtectedWindow(String),
     /// Put the text on the pasteboard.
     CopyText(String),
     /// Download the image into the downloads folder.
@@ -139,6 +142,13 @@ pub(crate) fn search_label(engine: &str, selection: &str) -> String {
     format!("Search {engine} for \u{201c}{shown}\u{201d}")
 }
 
+/// Whether the address is a web page (`http` or `https`): the only kind a
+/// protected window opens.
+fn is_web(address: &str) -> bool {
+    let lower = address.trim_start().to_ascii_lowercase();
+    lower.starts_with("http:") || lower.starts_with("https:")
+}
+
 fn link_group(link: &str) -> Vec<Entry> {
     let mut group = Vec::new();
     if let Some(mail) = mail_address(link) {
@@ -161,6 +171,12 @@ fn link_group(link: &str) -> Vec<Entry> {
         group.push(custom(
             "Open link in new tab",
             Action::OpenInNewTab(link.to_owned()),
+        ));
+    }
+    if is_web(link) {
+        group.push(custom(
+            "Open link in protected window",
+            Action::OpenInProtectedWindow(link.to_owned()),
         ));
     }
     group.push(custom(
@@ -298,7 +314,11 @@ mod tests {
         });
         assert_eq!(
             labels(&entries),
-            ["Open link in new tab", "Copy link address"]
+            [
+                "Open link in new tab",
+                "Open link in protected window",
+                "Copy link address"
+            ]
         );
         assert_eq!(
             entries[0],
@@ -307,6 +327,36 @@ mod tests {
                 Action::OpenInNewTab("https://example.com/a".to_owned())
             )
         );
+        assert_eq!(
+            entries[1],
+            custom(
+                "Open link in protected window",
+                Action::OpenInProtectedWindow("https://example.com/a".to_owned())
+            )
+        );
+    }
+
+    #[test]
+    fn protected_window_item_is_only_for_http_and_https_links() {
+        for (link, expected) in [
+            ("http://example.com/", true),
+            ("HTTPS://example.com/", true),
+            ("file:///Users/me/a.html", false),
+            ("ftp://example.com/", false),
+            ("data:text/html,hi", false),
+            ("mailto:a@example.com", false),
+            ("javascript:void(0)", false),
+        ] {
+            let entries = build(&MenuContext {
+                link: Some(link.to_owned()),
+                ..ctx()
+            });
+            assert_eq!(
+                labels(&entries).contains(&"Open link in protected window".to_owned()),
+                expected,
+                "{link}"
+            );
+        }
     }
 
     #[test]
@@ -374,6 +424,7 @@ mod tests {
             labels(&entries),
             [
                 "Open link in new tab",
+                "Open link in protected window",
                 "Copy link address",
                 "-",
                 "Open image in new tab",

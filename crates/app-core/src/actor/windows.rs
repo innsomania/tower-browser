@@ -3,14 +3,27 @@
 //! All strips allocate tab ids from one counter, so a tab id (and its view id)
 //! names exactly one tab in the whole app. Requests that name a tab find its
 //! strip here; requests that open something name a window.
+//!
+//! Three kinds of window: a normal one (saved in the session), a private one
+//! (never saved, no history, no downloads, in-memory engine store) and a
+//! protected one: the opt-in "protected room", opened from a link's context
+//! menu. A protected window IS a private window (`private` is always set for
+//! it, so every private rule applies) plus engine limits (no cookies, no
+//! permissions, see `engine-cef`'s `windows` module). Its closed tabs are not
+//! remembered at all and it never reopens any. The app has no password
+//! manager and no extension system, so there is nothing to turn off there.
 
 use core_tabs::{SessionSnapshot, Tab, TabError, TabId, TabManager, WindowId};
 use engine_api::{EngineEvent, ViewId};
 
-/// One window: a normal one is saved in the session, a private one never is.
+/// One window: a normal one is saved in the session, a private or protected
+/// one never is.
 pub(super) struct Window {
     pub(super) id: WindowId,
+    /// Private, also true for a protected window.
     pub(super) private: bool,
+    /// The protected room (implies `private`).
+    pub(super) protected: bool,
     pub(super) tabs: TabManager,
 }
 
@@ -24,12 +37,19 @@ pub(super) struct Windows {
 }
 
 impl Windows {
-    /// Opens a new, empty window and returns its id.
-    pub(super) fn add(&mut self, private: bool) -> WindowId {
+    /// Opens a new, empty window and returns its id. A protected window is
+    /// always private.
+    pub(super) fn add(&mut self, private: bool, protected: bool) -> WindowId {
+        let private = private || protected;
         let id = WindowId(self.next);
         self.next += 1;
         let tabs = self.ids.sibling(id);
-        self.list.push(Window { id, private, tabs });
+        self.list.push(Window {
+            id,
+            private,
+            protected,
+            tabs,
+        });
         id
     }
 
@@ -90,6 +110,12 @@ impl Windows {
     /// Whether `view` belongs to a private window.
     pub(super) fn is_private_view(&self, view: ViewId) -> bool {
         self.window_of(TabId(view.0)).is_some_and(|w| w.private)
+    }
+
+    /// Whether `view` belongs to a protected window (a protected window is
+    /// private too). Sponsored tiles and the like must not run there.
+    pub(super) fn is_protected_view(&self, view: ViewId) -> bool {
+        self.window_of(TabId(view.0)).is_some_and(|w| w.protected)
     }
 
     /// The strip holding tab `id`.

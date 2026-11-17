@@ -166,6 +166,13 @@ impl OxiraContextMenuHandler {
                     .emit(EngineEvent::NewViewRequested { opener: view, url }),
                 Err(_) => tracing::warn!(%address, "context menu: address did not parse"),
             },
+            Action::OpenInProtectedWindow(address) => match Url::parse(address) {
+                // The menu only offers it for http(s); checked again here.
+                Ok(url) if matches!(url.scheme(), "http" | "https") => self
+                    .inner
+                    .emit(EngineEvent::ProtectedViewRequested { opener: view, url }),
+                _ => tracing::warn!(%address, "context menu: not a web address"),
+            },
             Action::CopyText(text) => {
                 #[cfg(target_os = "macos")]
                 if !crate::native_mac::copy_text(text) {

@@ -50,6 +50,11 @@
 //! pages of a private window are created with their own in-memory
 //! `RequestContext` (empty cache path, see `windows`): no cookies, cache or
 //! storage reach the profile, and `CloseWindow` drops it.
+//!
+//! A protected window (`OpenWindow` with `protected`, opened from the link menu
+//! item "Open link in protected window" through `ProtectedViewRequested`) is a
+//! private one with more limits, see `protection`: no cookie is sent or saved,
+//! no permission is granted.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -75,6 +80,7 @@ pub mod location;
 mod message_pump;
 #[cfg(target_os = "macos")]
 mod native_mac;
+mod protection;
 mod request_handler;
 mod resource;
 mod view_map;
@@ -146,6 +152,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Inner {
+    /// Whether `view` is in a protected window (an unknown view is not).
+    pub(crate) fn is_protected_view(&self, view: ViewId) -> bool {
+        // Not held together: `known` is never locked while `windows` is.
+        let window = lock(&self.known).get(&view).copied();
+        window.is_some_and(|w| lock(&self.windows).is_protected(w))
+    }
+
     pub(crate) fn emit(&self, event: EngineEvent) {
         if matches!(
             event,
@@ -222,8 +235,12 @@ impl CefShared {
         let mut waiting = VecDeque::new();
         for command in batch {
             match command {
-                EngineCommand::OpenWindow { window, private } => {
-                    lock(&self.0.windows).open(window, private);
+                EngineCommand::OpenWindow {
+                    window,
+                    private,
+                    protected,
+                } => {
+                    lock(&self.0.windows).open(window, private, protected);
                 }
                 EngineCommand::CloseWindow { window } => self.0.close_window(window),
                 command => {
@@ -390,6 +407,7 @@ mod tests {
         e.execute(EngineCommand::OpenWindow {
             window: WindowId(0),
             private: false,
+            protected: false,
         })
         .unwrap();
         e
@@ -551,7 +569,8 @@ mod tests {
         assert!(
             e.execute(EngineCommand::OpenWindow {
                 window: w1,
-                private: true
+                private: true,
+                protected: false
             })
             .is_ok()
         );

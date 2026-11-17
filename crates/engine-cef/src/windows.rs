@@ -1,6 +1,14 @@
 //! Per-window state: the native view a window's pages go into and, for a
 //! private window, its own in-memory request context.
 //!
+//! A protected window (the opt-in "protected room") is a private window with
+//! the `protected` flag: same in-memory store, plus the limits in
+//! `protection`: no cookie is sent or saved on any request, and no permission
+//! (camera, microphone, location, notifications) is granted. Not blocked: the
+//! page's own `document.cookie` and web storage (CEF cannot set a default
+//! content setting in an incognito context); they stay in memory, are never
+//! sent (see above) and vanish with the window.
+//!
 //! A private window's pages are created with a `RequestContext` made from
 //! settings with an EMPTY `cache_path`: CEF then keeps cookies, cache and
 //! storage in memory only and writes nothing profile-specific to disk. The
@@ -20,8 +28,10 @@ use crate::PageParent;
 pub(crate) struct WindowState {
     /// Where the window's pages go; set by the app once the window exists.
     pub(crate) parent: Option<PageParent>,
-    /// Whether the window is private (`OpenWindow`).
+    /// Whether the window is private (`OpenWindow`). True for a protected one.
     pub(crate) private: bool,
+    /// Whether the window is a protected room (`OpenWindow`).
+    pub(crate) protected: bool,
     /// The in-memory store of a private window; `None` for a normal window,
     /// and for a private one whose store could not be created.
     pub(crate) context: Option<RequestContext>,
@@ -63,8 +73,9 @@ impl Registry {
     }
 
     /// `OpenWindow`: remembers the window and, if private, creates its store.
-    /// The window is not opened twice.
-    pub(crate) fn open(&mut self, window: WindowId, private: bool) {
+    /// A protected window is always private. The window is not opened twice.
+    pub(crate) fn open(&mut self, window: WindowId, private: bool, protected: bool) {
+        let private = private || protected;
         if self.closed.contains(&window) {
             return;
         }
@@ -73,6 +84,7 @@ impl Registry {
             return;
         }
         state.private = private;
+        state.protected = protected;
         if private {
             state.context = private_context();
             if state.context.is_none() {
@@ -85,6 +97,11 @@ impl Registry {
     pub(crate) fn close(&mut self, window: WindowId) {
         self.windows.remove(&window);
         self.closed.insert(window);
+    }
+
+    /// Whether `window` is a protected room.
+    pub(crate) fn is_protected(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|s| s.protected)
     }
 
     pub(crate) fn get(&self, window: WindowId) -> Option<&WindowState> {
@@ -149,5 +166,33 @@ mod tests {
         r.set_parent(a, parent(3));
         assert!(matches!(r.route(Some(a)), Route::Drop));
         assert!(r.get(a).is_none());
+    }
+
+    #[test]
+    fn protection_is_looked_up_per_window_and_ends_with_the_window() {
+        // `open` would create a real CEF store, which needs CEF running: the
+        // state is put in directly.
+        let mut r = Registry::default();
+        let (a, b) = (WindowId(0), WindowId(1));
+        r.windows.insert(
+            a,
+            WindowState {
+                private: true,
+                protected: true,
+                ..WindowState::default()
+            },
+        );
+        r.windows.insert(
+            b,
+            WindowState {
+                private: true,
+                ..WindowState::default()
+            },
+        );
+        assert!(r.is_protected(a));
+        assert!(!r.is_protected(b));
+        assert!(!r.is_protected(WindowId(9)));
+        r.close(a);
+        assert!(!r.is_protected(a));
     }
 }

@@ -214,15 +214,20 @@ impl Actor {
     /// Apply a download event from the engine. Errors have no caller: stderr.
     pub(super) fn on_download_event(&mut self, event: &EngineEvent) {
         match event {
-            // A private window leaves no entry in the downloads list: its
-            // downloads are refused (the file would otherwise be a trace).
+            // A private or protected window leaves no entry in the downloads
+            // list: its downloads are refused (the file would otherwise be a trace).
             EngineEvent::DownloadRequested {
                 id,
                 view: Some(view),
                 url,
                 ..
             } if self.windows.is_private_view(*view) => {
-                eprintln!("oxira: downloads are not available in a private window: {url}");
+                let kind = if self.windows.is_protected_view(*view) {
+                    "protected"
+                } else {
+                    "private"
+                };
+                eprintln!("oxira: downloads are not available in a {kind} window: {url}");
                 self.send_cancel(*id);
             }
             EngineEvent::DownloadRequested {

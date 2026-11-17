@@ -196,7 +196,8 @@ async fn private_window_tabs_never_reach_session_history_or_zoom_store() {
     let private = handle.new_window(true).await.unwrap();
     assert!(log.lock().unwrap().contains(&EngineCommand::OpenWindow {
         window: private,
-        private: true
+        private: true,
+        protected: false
     }));
     let secret = handle
         .open_tab_in(private, "https://secret.example/page", true)

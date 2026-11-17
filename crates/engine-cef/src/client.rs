@@ -1,10 +1,13 @@
 //! The CEF client of one view: bundles its handlers.
 
+// `wrap_client!` generates a `new` with one argument per handler.
+#![allow(clippy::too_many_arguments)]
+
 use std::sync::Arc;
 
 use cef::{
     Client, ContextMenuHandler, DisplayHandler, DownloadHandler, FindHandler, ImplClient,
-    LifeSpanHandler, LoadHandler, RequestHandler, WrapClient, *,
+    LifeSpanHandler, LoadHandler, PermissionHandler, RequestHandler, WrapClient, *,
 };
 use engine_api::ViewId;
 
@@ -15,6 +18,7 @@ use crate::download_handler::OxiraDownloadHandler;
 use crate::find_handler::OxiraFindHandler;
 use crate::life_span_handler::OxiraLifeSpanHandler;
 use crate::load_handler::OxiraLoadHandler;
+use crate::protection::OxiraPermissionHandler;
 use crate::request_handler::OxiraRequestHandler;
 
 wrap_client! {
@@ -26,6 +30,7 @@ wrap_client! {
         request: RequestHandler,
         find: FindHandler,
         context_menu: ContextMenuHandler,
+        permission: PermissionHandler,
     }
 
     impl Client {
@@ -56,6 +61,10 @@ wrap_client! {
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
             Some(self.context_menu.clone())
         }
+
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(self.permission.clone())
+        }
     }
 }
 
@@ -69,5 +78,6 @@ pub fn new_client(view: ViewId, inner: &Arc<Inner>) -> Client {
         OxiraRequestHandler::new(view, inner.clone()),
         OxiraFindHandler::new(view, inner.clone(), Arc::default()),
         OxiraContextMenuHandler::new(view, inner.clone(), Arc::default()),
+        OxiraPermissionHandler::new(view, inner.clone()),
     )
 }

@@ -531,7 +531,9 @@ impl BrowserEngine for MockEngine {
         {
             let mut views = lock(&self.views);
             match command {
-                EngineCommand::OpenWindow { window, private } => {
+                EngineCommand::OpenWindow {
+                    window, private, ..
+                } => {
                     lock(&self.windows).entry(window).or_insert(private);
                 }
                 EngineCommand::CloseWindow { window } => {

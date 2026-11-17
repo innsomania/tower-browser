@@ -64,6 +64,10 @@ pub(crate) enum Request {
         private: bool,
         reply: Reply<WindowId>,
     },
+    NewProtectedWindow {
+        url: Url,
+        reply: Reply<WindowId>,
+    },
     CloseWindow {
         window: WindowId,
         reply: Reply<()>,
@@ -448,12 +452,12 @@ impl Actor {
                 continue;
             }
             restored += snapshot.tabs.len();
-            let window = self.add_window(false)?;
+            let window = self.add_window(false, false)?;
             let cmds = self.strip(window)?.restore(snapshot);
             self.exec(cmds)?;
         }
         if self.windows.all().is_empty() {
-            let window = self.add_window(false)?;
+            let window = self.add_window(false, false)?;
             let home = self.config.home_url.clone();
             let (_, cmds) = self.strip(window)?.open(home, true);
             self.exec(cmds)?;
@@ -484,12 +488,14 @@ impl Actor {
 
     /// Opens a window and tells the engine. On an engine error the window is
     /// removed again.
-    fn add_window(&mut self, private: bool) -> Result<WindowId, AppError> {
+    fn add_window(&mut self, private: bool, protected: bool) -> Result<WindowId, AppError> {
+        let private = private || protected;
         let had_private = self.windows.has_private();
-        let id = self.windows.add(private);
+        let id = self.windows.add(private, protected);
         if let Err(err) = self.exec(vec![EngineCommand::OpenWindow {
             window: id,
             private,
+            protected,
         }]) {
             self.windows.remove(id);
             return Err(err);
@@ -502,9 +508,25 @@ impl Actor {
 
     /// Opens a window with one blank (home) tab, active.
     fn new_window(&mut self, private: bool) -> Result<WindowId, AppError> {
-        let id = self.add_window(private)?;
         let home = self.config.home_url.clone();
-        let (tab, cmds) = self.strip(id)?.open(home, true);
+        self.open_window_at(private, false, home)
+    }
+
+    /// Opens a protected window (also private) whose first tab loads `url`.
+    fn new_protected_window(&mut self, url: Url) -> Result<WindowId, AppError> {
+        let url = self.clean(url);
+        self.open_window_at(true, true, url)
+    }
+
+    /// Opens a window with one active tab loading `first`.
+    fn open_window_at(
+        &mut self,
+        private: bool,
+        protected: bool,
+        first: Url,
+    ) -> Result<WindowId, AppError> {
+        let id = self.add_window(private, protected)?;
+        let (tab, cmds) = self.strip(id)?.open(first, true);
         self.touch(tab);
         let executed = self.exec(cmds);
         let saved = self.save();
@@ -549,6 +571,7 @@ impl Actor {
             .map(|w| WindowInfo {
                 id: w.id,
                 private: w.private,
+                protected: w.protected,
                 tabs: w.tabs.len(),
             })
             .collect()
@@ -770,6 +793,10 @@ impl Actor {
     /// private) as `window`, at its old place in that window, and activate it.
     fn reopen_closed(&mut self, window: Option<WindowId>) -> Result<Option<TabId>, AppError> {
         let window = self.window_or_default(window)?;
+        // A protected window remembers and reopens nothing.
+        if self.windows.get(window).is_some_and(|w| w.protected) {
+            return Ok(None);
+        }
         let private = self.windows.get(window).is_some_and(|w| w.private);
         let Some(at) = self.closed.iter().rposition(|c| c.private == private) else {
             return Ok(None);
@@ -1012,6 +1039,14 @@ impl Actor {
             Request::NewWindow { private, reply } => {
                 let _ = reply.send(self.new_window(private));
             }
+            Request::NewProtectedWindow { url, reply } => {
+                let result = if matches!(url.scheme(), "http" | "https") {
+                    self.new_protected_window(url)
+                } else {
+                    Err(AppError::NotWebAddress(url.to_string()))
+                };
+                let _ = reply.send(result);
+            }
             Request::CloseWindow { window, reply } => {
                 let _ = reply.send(self.close_window(window));
             }
@@ -1023,12 +1058,15 @@ impl Actor {
                     && let Some(index) = window.tabs.tabs().iter().position(|t| t.id == id)
                 {
                     let tab = &window.tabs.tabs()[index];
-                    self.closed.push_back(ClosedTab {
-                        url: tab.url.clone(),
-                        index,
-                        pinned: tab.pinned,
-                        private: window.private,
-                    });
+                    // A protected window keeps no record of what it showed.
+                    if !window.protected {
+                        self.closed.push_back(ClosedTab {
+                            url: tab.url.clone(),
+                            index,
+                            pinned: tab.pinned,
+                            private: window.private,
+                        });
+                    }
                     while self.closed.len() > CLOSED_LIMIT {
                         self.closed.pop_front();
                     }
@@ -1348,6 +1386,7 @@ impl Actor {
             .map(|(w, t)| TabInfo {
                 window: w.id,
                 private: w.private,
+                protected: w.protected,
                 id: t.id,
                 url: t.url.clone(),
                 title: t.title.clone(),
@@ -1429,6 +1468,15 @@ impl Actor {
             }
             EngineEvent::NewViewRequested { opener, url } => {
                 self.open_background(*opener, url.clone(), "requested view");
+            }
+            EngineEvent::ProtectedViewRequested { url, .. } => {
+                // Only web links; the engine already filters, this is the
+                // second check.
+                if matches!(url.scheme(), "http" | "https")
+                    && let Err(err) = self.new_protected_window(url.clone())
+                {
+                    eprintln!("oxira: opening a protected window failed: {err}");
+                }
             }
             EngineEvent::SearchRequested { opener, text } => {
                 let url = self.clean(search_url(&self.search, text));

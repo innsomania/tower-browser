@@ -26,6 +26,16 @@
 //! windows is one window). A private window is never stored and leaves no
 //! history; its engine views use an in-memory data store.
 //!
+//! A protected window is the opt-in "protected room": a private window plus
+//! engine limits (no cookies, no permissions). It is only opened when the user
+//! picks "Open link in protected window" in a link's context menu
+//! (`EngineEvent::ProtectedViewRequested`), or with
+//! [`BrowserHandle::new_protected_window`]. It opens on that link, not on the
+//! home page, is never saved or remembered (no history, downloads refused, its
+//! closed tabs are not kept) and everything is dropped when it closes. The app
+//! has no password manager and no extension system, so there is nothing to
+//! turn off there.
+//!
 //! The actor is a single task owning one SQLite connection and calls storage
 //! synchronously; that is fine for M1 and keeps all state single-owner.
 
@@ -109,6 +119,9 @@ pub enum AppError {
         /// Why the value was rejected.
         reason: String,
     },
+    /// A protected window only opens `http` and `https` addresses.
+    #[error("not a web address: {0}")]
+    NotWebAddress(String),
     /// The browser was shut down.
     #[error("browser is closed")]
     Closed,
@@ -205,6 +218,8 @@ pub struct TabInfo {
     pub window: WindowId,
     /// Whether that window is private (its tabs are never saved).
     pub private: bool,
+    /// Whether that window is a protected room (also `private`).
+    pub protected: bool,
     /// Tab id.
     pub id: TabId,
     /// Current URL.
@@ -238,8 +253,10 @@ pub struct TabInfo {
 pub struct WindowInfo {
     /// Window id.
     pub id: WindowId,
-    /// Whether the window is private.
+    /// Whether the window is private (also true for a protected window).
     pub private: bool,
+    /// Whether the window is a protected room.
+    pub protected: bool,
     /// Number of tabs in it.
     pub tabs: usize,
 }
@@ -415,6 +432,18 @@ impl BrowserHandle {
     /// [`AppError`] on engine or storage failure, or [`AppError::Closed`].
     pub async fn new_window(&self, private: bool) -> Result<WindowId, AppError> {
         self.call(|reply| Request::NewWindow { private, reply })
+            .await
+    }
+
+    /// Open a protected window (the "protected room": private, plus no cookies
+    /// and no permissions) whose first tab loads `url`. Only `http` and
+    /// `https` addresses are accepted.
+    ///
+    /// # Errors
+    /// [`AppError::NotWebAddress`] for any other scheme, [`AppError`] on
+    /// engine failure, or [`AppError::Closed`].
+    pub async fn new_protected_window(&self, url: Url) -> Result<WindowId, AppError> {
+        self.call(|reply| Request::NewProtectedWindow { url, reply })
             .await
     }
 

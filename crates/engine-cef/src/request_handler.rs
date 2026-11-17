@@ -25,6 +25,7 @@ use engine_api::{
     Url, ViewId,
 };
 
+use crate::protection::RefuseCookies;
 use crate::warning_page::{self, Gate, Verdict};
 use crate::{Inner, lock};
 
@@ -126,6 +127,18 @@ wrap_resource_request_handler! {
     }
 
     impl ResourceRequestHandler {
+        // A protected window never sends or saves a cookie (see `protection`).
+        fn cookie_access_filter(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+        ) -> Option<CookieAccessFilter> {
+            self.inner
+                .is_protected_view(self.view)
+                .then(|| RefuseCookies::new(true))
+        }
+
         fn on_before_resource_load(
             &self,
             browser: Option<&mut Browser>,
