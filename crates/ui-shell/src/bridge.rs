@@ -61,6 +61,9 @@ fn tab_view(info: &TabInfo) -> TabView {
         favicon: info.favicon.clone(),
         zoom: info.zoom,
         find: info.find.map(|f| (f.count, f.active)),
+        pinned: info.pinned,
+        muted: info.muted,
+        audible: info.audible,
     }
 }
 
@@ -101,6 +104,20 @@ impl Mirror {
             if !new.iter().any(|t| t.id == old.id) {
                 out.push(Update::TabClosed(old.id));
             }
+        }
+        // Tabs both lists know keep their order unless the core moved one
+        // (a drag, a pin, a reopened tab).
+        let kept_old = self
+            .tabs
+            .iter()
+            .map(|t| t.id)
+            .filter(|id| new.iter().any(|t| t.id == *id));
+        let kept_new = new
+            .iter()
+            .map(|t| t.id)
+            .filter(|id| self.tabs.iter().any(|t| t.id == *id));
+        if kept_old.ne(kept_new) {
+            out.push(Update::TabsReordered(new.iter().map(|t| t.id).collect()));
         }
         self.tabs = new;
         self.active = new_active;
@@ -236,5 +253,9 @@ async fn execute(handle: &BrowserHandle, command: Command) -> Result<(), AppErro
         Command::StopFinding(id) => handle.stop_finding(to_core(id)).await,
         Command::Print(id) => handle.print(to_core(id)).await,
         Command::Zoom { tab, action } => handle.zoom(to_core(tab), action).await,
+        Command::ReopenClosed => handle.reopen_closed_tab().await.map(|_| ()),
+        Command::MoveTab { tab, index } => handle.move_tab(to_core(tab), index).await,
+        Command::SetPinned { tab, pinned } => handle.set_pinned(to_core(tab), pinned).await,
+        Command::SetMuted { tab, muted } => handle.set_muted(to_core(tab), muted).await,
     }
 }

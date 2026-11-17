@@ -206,6 +206,11 @@ pub struct TabInfo {
     pub zoom: u16,
     /// Result of the tab's find-in-page search, once the engine reported one.
     pub find: Option<FindStatus>,
+    /// Whether the user muted the tab (memory only).
+    pub muted: bool,
+    /// Whether the page plays sound now, as the engine reported (memory only;
+    /// a muted page still counts).
+    pub audible: bool,
 }
 
 /// Result of a find-in-page search.
@@ -447,6 +452,46 @@ impl BrowserHandle {
     /// [`AppError`] on unknown tab, storage or engine failure, or closed core.
     pub async fn zoom(&self, id: TabId, action: ZoomAction) -> Result<(), AppError> {
         self.call(|reply| Request::Zoom { id, action, reply }).await
+    }
+
+    /// Reopen the most recently closed tab (the last 25 are kept): same
+    /// address, at its old place when possible, pinned as it was, and active.
+    /// Every call goes one tab further back. `None` when nothing was closed.
+    ///
+    /// # Errors
+    /// [`AppError`] on engine or storage failure, or closed core.
+    pub async fn reopen_closed_tab(&self) -> Result<Option<TabId>, AppError> {
+        self.call(|reply| Request::ReopenClosed { reply }).await
+    }
+
+    /// Move a tab to `index` in the strip and save the order. Pinned tabs stay
+    /// in the pinned block at the start and the others behind it, so the index
+    /// is moved into the tab's own block.
+    ///
+    /// # Errors
+    /// [`AppError`] on unknown tab or storage failure, or closed core.
+    pub async fn move_tab(&self, id: TabId, index: usize) -> Result<(), AppError> {
+        self.call(|reply| Request::MoveTab { id, index, reply })
+            .await
+    }
+
+    /// Pin or unpin a tab and save it. A pinned tab goes behind the other
+    /// pinned tabs; an unpinned one becomes the first of the rest.
+    ///
+    /// # Errors
+    /// [`AppError`] on unknown tab or storage failure, or closed core.
+    pub async fn set_pinned(&self, id: TabId, pinned: bool) -> Result<(), AppError> {
+        self.call(|reply| Request::SetPinned { id, pinned, reply })
+            .await
+    }
+
+    /// Mute or unmute the sound of a tab (not saved: a restart unmutes).
+    ///
+    /// # Errors
+    /// [`AppError`] on unknown tab or engine failure, or closed core.
+    pub async fn set_muted(&self, id: TabId, muted: bool) -> Result<(), AppError> {
+        self.call(|reply| Request::SetMuted { id, muted, reply })
+            .await
     }
 
     /// Freeze a background tab.

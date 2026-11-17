@@ -25,6 +25,11 @@ export struct TileItem {
     // else the colored letter tile.
     icon: image,
     has-icon: bool,
+    // A pinned tab: icon only, no title and no close button.
+    pinned: bool,
+    // Speaker badge: shown when a tab of the tile plays sound or is muted.
+    audible: bool,
+    muted: bool,
 }
 
 // One row of the suggestion panel (`SuggestWindow`). `kind`: 0 go to address,
@@ -131,6 +136,11 @@ component TileEntry inherits Rectangle {
     callback activate();
     callback edit-title();
     callback close();
+    // Right-click on the icon (the tab menu), a drag of the icon by this
+    // many px (negative: left), and a click on the speaker badge.
+    callback context();
+    callback drag(length);
+    callback toggle-mute();
     // Room always kept for the close button at the right end of the title
     // (16 px button plus 4 px gap), so the island does not jump on hover.
     property <length> close-w: 20px;
@@ -138,10 +148,10 @@ component TileEntry inherits Rectangle {
     // after the close button's room (the 80 px title minimum of src/groups.rs
     // is then shared with it).
     property <length> text-w: clamp(measure.preferred-width, 60px, max(60px, root.item.title-max - root.close-w));
-    property <length> slot-w: root.item.active ? root.text-w + 8px + root.close-w : 0px;
+    property <length> slot-w: root.item.active && !root.item.pinned ? root.text-w + 8px + root.close-w : 0px;
     // The pointer is over the title area (title, or the close button on it).
     property <bool> over-title: hover-area.has-hover || close-area.has-hover;
-    property <bool> show-close: root.item.active && !root.editing && (root.over-title || Theme.close-always-visible);
+    property <bool> show-close: root.item.active && !root.item.pinned && !root.editing && (root.over-title || Theme.close-always-visible);
     animate slot-w {
         duration: Theme.island-ms;
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -199,13 +209,69 @@ component TileEntry inherits Rectangle {
             vertical-alignment: center;
         }
     }
+    if root.item.pinned : Rectangle {
+        x: 0px;
+        y: 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Theme.accent;
+        Image {
+            source: @image-url("icons/pin.svg");
+            colorize: Theme.accent-on;
+            image-fit: contain;
+            width: 8px;
+            height: 8px;
+            x: 2px;
+            y: 2px;
+        }
+    }
     TouchArea {
         x: 0px;
         y: 0px;
         width: 29px;
         height: root.height;
         enabled: !root.item.overflow;
-        clicked => { root.activate(); }
+        property <length> press-x;
+        property <bool> was-dragged: false;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                self.press-x = self.mouse-x;
+                self.was-dragged = false;
+            } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                root.context();
+            } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                if (abs(self.mouse-x - self.press-x) >= 20px) {
+                    self.was-dragged = true;
+                    root.drag(self.mouse-x - self.press-x);
+                }
+            }
+        }
+        clicked => {
+            if (!self.was-dragged) { root.activate(); }
+            self.was-dragged = false;
+        }
+    }
+    // Speaker badge at the icon's bottom-right; a click mutes or unmutes.
+    if (root.item.audible || root.item.muted) && !root.item.overflow : Rectangle {
+        x: 14px;
+        y: 19px;
+        width: 15px;
+        height: 15px;
+        border-radius: 7.5px;
+        background: speaker-area.has-hover ? Theme.accent : Theme.glass-solid;
+        border-width: 1px;
+        border-color: Theme.glass-border;
+        Image {
+            source: root.item.muted ? @image-url("icons/speaker-off.svg") : @image-url("icons/speaker.svg");
+            colorize: speaker-area.has-hover ? Theme.accent-on : Theme.text;
+            image-fit: contain;
+            width: 9px;
+            height: 9px;
+            x: 3px;
+            y: 3px;
+        }
+        speaker-area := TouchArea { clicked => { root.toggle-mute(); } }
     }
     Text {
         x: 32px;
@@ -238,7 +304,7 @@ component TileEntry inherits Rectangle {
         y: 0px;
         width: root.slot-w;
         height: root.height;
-        enabled: root.item.active && !root.editing;
+        enabled: root.item.active && !root.item.pinned && !root.editing;
         clicked => { root.edit-title(); }
     }
     // Close button: 16 px round hit area at the right end of the active
@@ -253,7 +319,7 @@ component TileEntry inherits Rectangle {
         border-radius: 8px;
         background: close-area.has-hover ? Theme.accent-soft : transparent;
         opacity: root.show-close ? 1 : 0;
-        visible: root.item.active;
+        visible: root.item.active && !root.item.pinned;
         animate opacity { duration: Theme.hover-ms; easing: ease-out; }
         Image {
             source: @image-url("icons/close.svg");
@@ -265,10 +331,29 @@ component TileEntry inherits Rectangle {
             y: (parent.height - self.height) / 2;
         }
         close-area := TouchArea {
-            enabled: root.item.active && !root.editing;
+            enabled: root.item.active && !root.item.pinned && !root.editing;
             clicked => { root.close(); }
         }
     }
+}
+
+// One button of the island's tab menu.
+component MenuButton inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 26px;
+    width: label-text.preferred-width + 20px;
+    border-radius: 8px;
+    background: area.has-hover ? Theme.accent-soft : transparent;
+    label-text := Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea { clicked => { root.clicked(); } }
 }
 
 component RoundPill inherits Rectangle {
@@ -416,6 +501,11 @@ export component ShellWindow inherits Window {
     // Zoom of the active tab's site in percent; the right pill shows a badge
     // when it is not 100.
     in property <int> zoom-percent: 100;
+    // The tab menu (right-click on a tile) replaces the island's row while
+    // it is open; the labels follow the tab's state.
+    in property <bool> menu-open: false;
+    in property <bool> menu-pinned: false;
+    in property <bool> menu-muted: false;
 
     // Navigation pill: its left edge (right of the left pill, set from the
     // native window buttons), and what the active tab allows.
@@ -435,7 +525,7 @@ export component ShellWindow inherits Window {
     property <length> edit-w: root.island-max + 20px;
     property <length> normal-w: clamp(row.preferred-width + 17px, 38px, root.island-max);
     // The find bar takes the island's place and size, like the address field.
-    property <float> edit-t: (root.editing || root.finding) ? 1.0 : 0.0;
+    property <float> edit-t: (root.editing || root.finding || root.menu-open) ? 1.0 : 0.0;
     animate edit-t {
         duration: Theme.island-ms;
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -451,6 +541,17 @@ export component ShellWindow inherits Window {
     callback new-tab();
     callback close-active();
     callback activate-group(int);
+    // ⌘⇧T reopens the last closed tab.
+    callback reopen-closed();
+    // Right-click on a group's tile, a drag of it by some px, a click on its
+    // speaker badge, and the buttons of the tab menu.
+    callback tile-menu(int);
+    callback tile-drag(int, length);
+    callback tile-mute(int);
+    callback menu-pin();
+    callback menu-mute();
+    callback menu-close();
+    callback menu-end();
     // The window got narrower or wider: the island may need a "+N" tile.
     callback row-resized();
     callback submit-address(string);
@@ -475,8 +576,9 @@ export component ShellWindow inherits Window {
     callback find-next();
     callback find-prev();
     callback find-end();
-    // ⌘+ / ⌘- / ⌘0 and a click on the zoom badge.
+    // ⌘P prints the active tab.
     callback print();
+    // ⌘+ / ⌘- / ⌘0 and a click on the zoom badge.
     callback zoom-in();
     callback zoom-out();
     callback zoom-reset();
@@ -518,6 +620,10 @@ export component ShellWindow inherits Window {
                 if (event.modifiers.shift) { root.find-prev(); } else { root.find-next(); }
                 return accept;
             }
+            if (root.menu-open && event.text == Key.Escape) {
+                root.menu-end();
+                return accept;
+            }
             if (root.finding && event.text == Key.Escape) {
                 root.find-end();
                 fs.focus();
@@ -532,6 +638,10 @@ export component ShellWindow inherits Window {
                 return accept;
             }
             if (event.modifiers.meta) {
+                if ((event.text == "t" || event.text == "T") && event.modifiers.shift) {
+                    root.reopen-closed();
+                    return accept;
+                }
                 if (event.text == "t") { root.new-tab(); return accept; }
                 if (event.text == "w") {
                     root.close-active();
@@ -594,6 +704,9 @@ export component ShellWindow inherits Window {
                         activate => { root.activate-group(tile.group); }
                         edit-title => { root.start-edit(); }
                         close => { root.close-active(); }
+                        context => { root.tile-menu(tile.group); }
+                        drag(dx) => { root.tile-drag(tile.group, dx); }
+                        toggle-mute => { root.tile-mute(tile.group); }
                     }
                 }
             }
@@ -604,7 +717,7 @@ export component ShellWindow inherits Window {
                 width: parent.width - 17px;
                 height: parent.height;
                 opacity: root.edit-t;
-                visible: root.edit-t > 0.01 && !root.finding;
+                visible: root.edit-t > 0.01 && !root.finding && !root.menu-open;
                 Tile {
                     x: 0px;
                     y: 7px;
@@ -639,6 +752,38 @@ export component ShellWindow inherits Window {
                         changed has-focus => {
                             if (!self.has-focus && root.editing) { root.edit-end(); }
                         }
+                    }
+                }
+            }
+
+            // Tab menu: pin, mute, close and a cancel button.
+            Rectangle {
+                x: 7px;
+                width: parent.width - 17px;
+                height: parent.height;
+                opacity: root.edit-t;
+                visible: root.menu-open && root.edit-t > 0.01;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 4px;
+                    y: 6px;
+                    height: 26px;
+                    MenuButton {
+                        label: root.menu-pinned ? "Unpin tab" : "Pin tab";
+                        clicked => { root.menu-pin(); }
+                    }
+                    MenuButton {
+                        label: root.menu-muted ? "Unmute tab" : "Mute tab";
+                        clicked => { root.menu-mute(); }
+                    }
+                    MenuButton {
+                        label: "Close tab";
+                        clicked => { root.menu-close(); }
+                    }
+                    NavButton {
+                        y: -1px;
+                        glyph: @image-url("icons/close.svg");
+                        clicked => { root.menu-end(); }
                     }
                 }
             }

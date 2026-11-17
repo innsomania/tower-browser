@@ -69,6 +69,22 @@ pub fn island_x(window_w: f32, island_w: f32, nav_x: f32) -> f32 {
     ((window_w - island_w) / 2.0).max(nav_x + NAV_W + NAV_GAP + SEARCH_OFFSET)
 }
 
+/// Start of the group key of a pinned tab (a pinned tab is a group of its
+/// own); the control character cannot be part of a site.
+pub const PIN_PREFIX: &str = "\u{1}pin:";
+
+/// The group key of the pinned tab `id`.
+#[must_use]
+pub fn pin_key(id: TabId) -> String {
+    format!("{PIN_PREFIX}{id}")
+}
+
+/// Whether `key` is the key of a pinned tab's group.
+#[must_use]
+pub fn is_pin_key(key: &str) -> bool {
+    key.starts_with(PIN_PREFIX)
+}
+
 /// The site key of an address: the registrable domain, the host itself for IP
 /// addresses and single-label hosts, `""` without a host.
 #[must_use]

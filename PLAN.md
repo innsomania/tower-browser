@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8 done; B9 running; B2 and R6 wait for the Developer ID certificate), B6-B20 next, then M7 Design D3d1 (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
+Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9 done; B9b running; B2 and R6 wait for the Developer ID certificate), B6-B20 next, then M7 Design D3d1 (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -157,6 +157,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-17: B6 done (find in page, zoom per host). Planner checks: fmt, both clippy runs, 381 workspace tests + 34 engine-cef tests, screenshots checked. Next: B7.
 - 2026-11-17: B7 done (right-click menu). Planner checks: fmt, both clippy runs, 383 workspace tests + 48 engine-cef tests, page loads with the new handler. Next: B8.
 - 2026-11-17: B8 done (print, PDF viewer). Planner checks: fmt, both clippy runs, 385 workspace tests + 48 engine-cef tests, dummy.pdf shows in the viewer, downloads folder empty. Next: B9.
+- 2026-11-17: B9 done (closed-tab reopen, drag, pin, mute). Planner checks: fmt, both clippy runs, 399 workspace tests + 48 engine-cef tests. User asked for pinned tabs in their own pill next to the left area. Next: B9b.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -198,7 +199,8 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - [x] B6. Find in page (Cmd+F) and zoom (Cmd+plus/minus/0) (check: tests, screenshot) — worker: focused Result: find bar replaces the island in the band ("1 of 46" with highlights); Chrome zoom steps per host, kept in the profile setting `zoom.sites`; "150 %" badge in the right pill (click resets); test options `--find-text`, `--zoom-percent`. Tab switch or navigation closes the bar. Limit: shortcuts may not arrive while keyboard focus is inside the page. Not tested: typing, clicks, shortcuts by hand.
 - [x] B7. Right-click menu: open link in new tab, copy, save image, back/reload (check: builds, tests) — worker: heavy. Result: Chrome-like menu per link, image, selection, text field, page; search item uses the chosen engine; CEF print, view source, inspect, spell-check items removed; menu clicks not yet tested by hand.
 - [x] B8. Print (Cmd+P) and PDF viewing (check: a PDF URL renders) — worker: focused. Result: Cmd+P and right-click "Print…" open the system print dialog (CEF print()); PDFs show in Chromium's viewer with no change; print dialog by hand not yet tested
-- [ ] B9. Reopen closed tab (Cmd+Shift+T), drag to reorder, pin, mute tab (check: tests) — worker: heavy
+- [x] B9. Reopen closed tab (Cmd+Shift+T), drag to reorder, pin, mute tab (check: tests) — worker: heavy. Result: Cmd+Shift+T walks back 25 closed tabs, drag moves a site group, right-click on a tile opens a tab menu (pin, mute, close), pin and order survive restart; hand test pending
+- [ ] B9b. Pinned tabs leave the island: one shared round pill next to the left pills, one icon per pinned tab (user 2026-11-17); remove the CEF audio capture handler (it may silence page sound), speaker badge shows only for muted tabs (check: tests, screenshot) — worker: ui
 - [ ] B10. Multiple windows and private window (check: tests, screenshot) — worker: heavy
 - [ ] B11. Full-screen video (check: in-app) — worker: focused
 - [ ] B12. Bookmarks: Cmd+D add, list (storage exists) (check: tests, screenshot) — worker: heavy

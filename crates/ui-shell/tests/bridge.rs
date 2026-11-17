@@ -316,3 +316,72 @@ async fn wait_serves_commands_until_a_sender_quits() {
     send.quit();
     waiting.await.unwrap().unwrap();
 }
+
+/// B9: a drag, a pin and ⌘⇧T go through the bridge, and pin and order survive a restart.
+#[tokio::test]
+async fn drag_pin_and_reopen_reach_the_core_and_survive_a_restart() {
+    let dir = TempDir::new();
+    let s = open(dir.path()).await;
+    until(&s, "home tab", |vm| vm.tabs().len() == 1).await;
+    for (n, url) in ["https://a.test/", "https://b.test/", "https://c.test/"]
+        .into_iter()
+        .enumerate()
+    {
+        s.act(ViewModel::new_tab);
+        until(&s, "tab opened", |vm| {
+            vm.tabs().len() == n + 2 && vm.active_id() == Some(vm.tabs()[n + 1].id)
+        })
+        .await;
+        s.act(|vm| vm.submit_address(url));
+        until(&s, "loaded", |vm| {
+            vm.active_tab().is_some_and(|t| t.url == url)
+        })
+        .await;
+    }
+    let home = s.tabs()[0].id;
+    s.act(|vm| vm.close_tab(home));
+    until(&s, "home closed", |vm| vm.tabs().len() == 3).await;
+    assert_eq!(
+        s.urls(),
+        ["https://a.test/", "https://b.test/", "https://c.test/"]
+    );
+
+    // Drag the last tile two places left: the core order follows.
+    let groups = s.vm.lock().unwrap().groups().len();
+    assert_eq!(groups, 3);
+    s.act(|vm| vm.move_group(2, -2));
+    until(&s, "c first", |vm| vm.tabs()[0].url == "https://c.test/").await;
+    // Pin the second tab (a): it goes behind nothing else pinned, i.e. first.
+    s.act(|vm| vm.pin_tab_at(1));
+    until(&s, "a pinned first", |vm| {
+        vm.tabs()[0].url == "https://a.test/" && vm.tabs()[0].pinned
+    })
+    .await;
+    assert_eq!(
+        s.urls(),
+        ["https://a.test/", "https://c.test/", "https://b.test/"]
+    );
+
+    // Close b, then ⌘⇧T brings it back at the end.
+    let b = s.tabs()[2].id;
+    s.act(|vm| vm.close_tab(b));
+    until(&s, "b closed", |vm| vm.tabs().len() == 2).await;
+    s.act(ViewModel::reopen_closed);
+    until(&s, "b reopened", |vm| {
+        vm.tabs().len() == 3 && vm.active_tab().is_some_and(|t| t.url == "https://b.test/")
+    })
+    .await;
+    s.bridge.shutdown().await.unwrap();
+
+    let s2 = open(dir.path()).await;
+    until(&s2, "restored", |vm| vm.tabs().len() == 3).await;
+    assert_eq!(
+        s2.urls(),
+        ["https://a.test/", "https://c.test/", "https://b.test/"]
+    );
+    assert_eq!(
+        s2.tabs().iter().map(|t| t.pinned).collect::<Vec<_>>(),
+        [true, false, false]
+    );
+    s2.bridge.shutdown().await.unwrap();
+}

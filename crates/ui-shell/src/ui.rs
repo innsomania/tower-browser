@@ -248,6 +248,39 @@ impl Shell {
             c.act(|m| m.click_group(group));
         });
         let c = ctx.clone();
+        window.on_reopen_closed(move || c.act(ViewModel::reopen_closed));
+        let c = ctx.clone();
+        window.on_tile_menu(move |g| {
+            let group = usize::try_from(g).unwrap_or(usize::MAX);
+            c.act(|m| {
+                m.open_menu(group);
+                Vec::new()
+            });
+        });
+        let c = ctx.clone();
+        window.on_tile_drag(move |g, dx| {
+            let group = usize::try_from(g).unwrap_or(usize::MAX);
+            c.act(|m| m.move_group(group, drag_steps(dx)));
+        });
+        let c = ctx.clone();
+        window.on_tile_mute(move |g| {
+            let group = usize::try_from(g).unwrap_or(usize::MAX);
+            c.act(|m| m.toggle_group_mute(group));
+        });
+        let c = ctx.clone();
+        window.on_menu_pin(move || c.act(ViewModel::menu_pin));
+        let c = ctx.clone();
+        window.on_menu_mute(move || c.act(ViewModel::menu_mute));
+        let c = ctx.clone();
+        window.on_menu_close(move || c.act(ViewModel::menu_close));
+        let c = ctx.clone();
+        window.on_menu_end(move || {
+            c.act(|m| {
+                m.close_menu();
+                Vec::new()
+            });
+        });
+        let c = ctx.clone();
         window.on_row_resized(move || c.act(|_| Vec::new()));
         let c = ctx.clone();
         window.on_submit_address(move |text| {
@@ -405,6 +438,11 @@ impl Shell {
         self.ctx.act(|m| m.zoom(ZoomAction::Set(percent)));
     }
 
+    /// TEST option `--pin-tab`: pins the `n`-th tab of the strip (1 is the first).
+    pub fn pin_tab_number(&self, n: usize) {
+        self.ctx.act(|m| m.pin_tab_at(n.saturating_sub(1)));
+    }
+
     /// Whether the active tab has loaded a page (a test option waits for it).
     pub fn active_page_loaded(&self) -> bool {
         self.vm
@@ -498,6 +536,15 @@ fn color(c: Rgba) -> slint::Color {
     slint::Color::from_argb_u8(c.alpha_u8(), c.r, c.g, c.b)
 }
 
+/// How many tiles a drag of `dx` px moves a tile: one tile is 29 px wide plus
+/// the 10 px gap (the active tile is wider, so a drag over it counts a little
+/// short).
+fn drag_steps(dx: f32) -> i32 {
+    #[allow(clippy::cast_possible_truncation)]
+    let steps = (dx / (crate::groups::TILE_W + crate::groups::GAP)).round() as i32;
+    steps
+}
+
 /// Copies view-model state into the Slint properties. The tile model is
 /// updated row by row, so a tile that stays keeps its element (and its
 /// running animation) instead of being rebuilt.
@@ -527,6 +574,9 @@ fn render(
             badge: i32::try_from(t.badge).unwrap_or(0),
             overflow: t.overflow,
             title_max: t.title_max,
+            pinned: t.pinned,
+            audible: t.audible,
+            muted: t.muted,
         })
         .collect();
     cache.images.retain(|k, _| used.contains(k));
@@ -555,6 +605,10 @@ fn render(
         ui.set_find_text(SharedString::from(vm.find_text()));
     }
     ui.set_zoom_percent(i32::from(vm.zoom_percent()));
+    let menu = vm.menu();
+    ui.set_menu_open(menu.is_some());
+    ui.set_menu_pinned(menu.is_some_and(|m| m.pinned));
+    ui.set_menu_muted(menu.is_some_and(|m| m.muted));
     if ui.get_address().as_str() != vm.address() {
         ui.set_address(SharedString::from(vm.address()));
     }

@@ -110,6 +110,9 @@ impl Inner {
                 // The system print dialog (with "Save as PDF") for this page.
                 self.with_browser_host(view, "print", |h| h.print());
             }
+            EngineCommand::SetMuted { view, muted } => {
+                self.with_browser_host(view, "mute", |h| h.set_audio_muted(i32::from(muted)));
+            }
             EngineCommand::SetVisible { view, visible } => {
                 lock(&self.slots).set_visible(view, visible);
                 if let Some(host) = self.views.browser(view).and_then(|b| b.host()) {

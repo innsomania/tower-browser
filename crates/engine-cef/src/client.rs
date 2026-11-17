@@ -1,14 +1,18 @@
 //! The CEF client of one view: bundles its handlers.
 
+// `wrap_client!` makes one constructor argument per handler (8 now).
+#![allow(clippy::too_many_arguments)]
+
 use std::sync::Arc;
 
 use cef::{
-    Client, ContextMenuHandler, DisplayHandler, DownloadHandler, FindHandler, ImplClient,
-    LifeSpanHandler, LoadHandler, RequestHandler, WrapClient, *,
+    AudioHandler, Client, ContextMenuHandler, DisplayHandler, DownloadHandler, FindHandler,
+    ImplClient, LifeSpanHandler, LoadHandler, RequestHandler, WrapClient, *,
 };
 use engine_api::ViewId;
 
 use crate::Inner;
+use crate::audio_handler::OxiraAudioHandler;
 use crate::context_menu_handler::OxiraContextMenuHandler;
 use crate::display_handler::OxiraDisplayHandler;
 use crate::download_handler::OxiraDownloadHandler;
@@ -26,6 +30,7 @@ wrap_client! {
         request: RequestHandler,
         find: FindHandler,
         context_menu: ContextMenuHandler,
+        audio: AudioHandler,
     }
 
     impl Client {
@@ -56,6 +61,10 @@ wrap_client! {
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
             Some(self.context_menu.clone())
         }
+
+        fn audio_handler(&self) -> Option<AudioHandler> {
+            Some(self.audio.clone())
+        }
     }
 }
 
@@ -69,5 +78,6 @@ pub fn new_client(view: ViewId, inner: &Arc<Inner>) -> Client {
         OxiraRequestHandler::new(view, inner.clone()),
         OxiraFindHandler::new(view, inner.clone(), Arc::default()),
         OxiraContextMenuHandler::new(view, inner.clone(), Arc::default()),
+        OxiraAudioHandler::new(view, inner.clone()),
     )
 }

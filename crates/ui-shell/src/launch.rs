@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use core_profiles::{PrivateProfile, ProfileId, ProfileRegistry};
 
-pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--show-close-button] [--suggest-text <text>] [--find-text <text>] [--zoom-percent <n>] [--profile-name <name> | --private] [--profiles-root <dir>]";
+pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--show-close-button] [--suggest-text <text>] [--find-text <text>] [--zoom-percent <n>] [--pin-tab <n>] [--profile-name <name> | --private] [--profiles-root <dir>]";
 
 /// Which profile to open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -41,6 +41,9 @@ pub struct Options {
     /// TEST option: once the active tab has loaded, its site is zoomed to this percent (one of
     /// the zoom steps, 25 to 500). Never on by default.
     pub zoom_percent: Option<u16>,
+    /// TEST option: about 2 s after start the n-th tab of the strip (1 is the first) is pinned,
+    /// so a screenshot shows a pinned tile without a mouse. Never on by default.
+    pub pin_tab: Option<usize>,
     pub selection: Selection,
     /// Registry folder; default is the platform folder.
     pub root: Option<PathBuf>,
@@ -96,6 +99,19 @@ impl Options {
                         ));
                     }
                     options.zoom_percent = Some(percent);
+                }
+                "--pin-tab" => {
+                    if options.pin_tab.is_some() {
+                        return Err("--pin-tab given twice".to_owned());
+                    }
+                    let value = rest.next().ok_or("--pin-tab needs a number")?;
+                    let n: usize = value
+                        .parse()
+                        .map_err(|_| format!("--pin-tab needs a number, not {value:?}"))?;
+                    if n == 0 {
+                        return Err("--pin-tab counts from 1".to_owned());
+                    }
+                    options.pin_tab = Some(n);
                 }
                 "--private" | "--profile-name" => {
                     if chosen {
@@ -248,6 +264,17 @@ mod tests {
         assert!(parse(&["--zoom-percent", "abc"]).is_err());
         assert!(parse(&["--zoom-percent", "133"]).is_err());
         assert!(parse(&["--zoom-percent", "100", "--zoom-percent", "110"]).is_err());
+    }
+
+    #[test]
+    fn pin_tab_is_a_test_option_off_by_default() {
+        assert_eq!(parse(&[]).unwrap().pin_tab, None);
+        assert_eq!(parse(&["--pin-tab", "2"]).unwrap().pin_tab, Some(2));
+        assert!(USAGE.contains("--pin-tab"));
+        assert!(parse(&["--pin-tab"]).is_err());
+        assert!(parse(&["--pin-tab", "0"]).is_err());
+        assert!(parse(&["--pin-tab", "x"]).is_err());
+        assert!(parse(&["--pin-tab", "1", "--pin-tab", "2"]).is_err());
     }
 
     #[test]

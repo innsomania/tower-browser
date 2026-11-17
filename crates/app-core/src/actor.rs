@@ -1,6 +1,6 @@
 //! The actor task: sole owner of the tab manager, storage and engine.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -32,6 +32,17 @@ pub(crate) const RESOURCE_KEY: &str = "resource.mode";
 
 /// Settings key holding the downloads folder (an absolute path).
 pub(crate) const DOWNLOADS_KEY: &str = "downloads.dir";
+
+/// How many closed tabs ⌘⇧T can walk back through.
+pub(crate) const CLOSED_LIMIT: usize = 25;
+
+/// A tab that was closed, kept so it can be reopened.
+#[derive(Clone, Debug)]
+struct ClosedTab {
+    url: Url,
+    index: usize,
+    pinned: bool,
+}
 
 type Reply<T> = oneshot::Sender<Result<T, AppError>>;
 
@@ -89,6 +100,24 @@ pub(crate) enum Request {
     Zoom {
         id: TabId,
         action: ZoomAction,
+        reply: Reply<()>,
+    },
+    ReopenClosed {
+        reply: Reply<Option<TabId>>,
+    },
+    MoveTab {
+        id: TabId,
+        index: usize,
+        reply: Reply<()>,
+    },
+    SetPinned {
+        id: TabId,
+        pinned: bool,
+        reply: Reply<()>,
+    },
+    SetMuted {
+        id: TabId,
+        muted: bool,
         reply: Reply<()>,
     },
     Freeze {
@@ -321,6 +350,13 @@ pub(crate) struct Actor {
     zoom_sent: HashMap<ViewId, u16>,
     /// Latest find-in-page result of each view.
     find: HashMap<ViewId, FindStatus>,
+    /// Closed tabs, the most recent last (at most [`CLOSED_LIMIT`]).
+    closed: VecDeque<ClosedTab>,
+    /// Views the user muted; sent again after a load because a revived view
+    /// starts unmuted.
+    muted: HashSet<ViewId>,
+    /// Views that play sound now (as the engine reported).
+    audible: HashSet<ViewId>,
     /// Current tab list for [`crate::BrowserHandle::watch_tabs`].
     tabs_tx: watch::Sender<Vec<TabInfo>>,
 }
@@ -360,6 +396,9 @@ impl Actor {
             zoom: initial_zoom(&storage),
             zoom_sent: HashMap::new(),
             find: HashMap::new(),
+            closed: VecDeque::new(),
+            muted: HashSet::new(),
+            audible: HashSet::new(),
             tabs_tx: watch::channel(Vec::new()).0,
             config,
             search,
@@ -532,6 +571,86 @@ impl Actor {
         self.exec(vec![EngineCommand::StopFinding { view }])
     }
 
+    /// The tab strip keeps pinned tabs first; this is how many there are.
+    fn pinned_count(&self) -> usize {
+        self.tabs.tabs().iter().filter(|t| t.pinned).count()
+    }
+
+    /// Where `index` may be for a tab: pinned tabs stay in the pinned block at
+    /// the start, the others after it. `len` is the number of tabs.
+    fn clamp_index(pinned: bool, index: usize, len: usize, pinned_others: usize) -> usize {
+        if pinned {
+            index.min(pinned_others)
+        } else {
+            index.clamp(pinned_others, len.saturating_sub(1))
+        }
+    }
+
+    /// Move tab `id` to `index` (kept inside its block) and save the order.
+    fn move_tab(&mut self, id: TabId, index: usize) -> Result<(), AppError> {
+        let tab = self
+            .tabs
+            .get(id)
+            .ok_or(AppError::Tab(TabError::UnknownTab(id)))?;
+        let pinned = tab.pinned;
+        let len = self.tabs.len();
+        let pinned_others = self.pinned_count() - usize::from(pinned);
+        let target = Self::clamp_index(pinned, index, len, pinned_others);
+        self.tabs.move_tab(id, target)?;
+        self.save()
+    }
+
+    /// Pin or unpin tab `id`. A pinned tab goes to the end of the pinned
+    /// block, an unpinned one to the start of the others.
+    fn set_pinned(&mut self, id: TabId, pinned: bool) -> Result<(), AppError> {
+        let tab = self
+            .tabs
+            .get(id)
+            .ok_or(AppError::Tab(TabError::UnknownTab(id)))?;
+        if tab.pinned == pinned {
+            return Ok(());
+        }
+        self.tabs.set_pinned(id, pinned)?;
+        let pinned_others = self.pinned_count() - usize::from(pinned);
+        // Pinned: after the other pinned tabs. Unpinned: first of the rest.
+        self.tabs.move_tab(id, pinned_others)?;
+        self.save()
+    }
+
+    /// Mute or unmute the sound of tab `id`.
+    fn mute_tab(&mut self, id: TabId, muted: bool) -> Result<(), AppError> {
+        let (view, _) = self.tab_page(id)?;
+        if muted {
+            self.muted.insert(view);
+        } else {
+            self.muted.remove(&view);
+        }
+        self.exec(vec![EngineCommand::SetMuted { view, muted }])
+    }
+
+    /// Reopen the most recently closed tab at its old place and activate it.
+    fn reopen_closed(&mut self) -> Result<Option<TabId>, AppError> {
+        let Some(closed) = self.closed.pop_back() else {
+            return Ok(None);
+        };
+        let previous = self.active_id();
+        let (id, cmds) = self.tabs.open(closed.url, true);
+        self.touch(id);
+        if let Some(previous) = previous {
+            self.touch(previous);
+        }
+        let executed = self.exec(cmds);
+        if closed.pinned {
+            self.tabs.set_pinned(id, true)?;
+        }
+        let len = self.tabs.len();
+        let pinned_others = self.pinned_count() - usize::from(closed.pinned);
+        let target = Self::clamp_index(closed.pinned, closed.index, len, pinned_others);
+        self.tabs.move_tab(id, target)?;
+        let saved = self.save();
+        executed.and(saved).map(|()| Some(id))
+    }
+
     fn print_tab(&mut self, id: TabId) -> Result<(), AppError> {
         let (view, _) = self.tab_page(id)?;
         self.exec(vec![EngineCommand::Print { view }])
@@ -593,6 +712,15 @@ impl Actor {
             percent: wanted,
         }]) {
             eprintln!("oxira: setting the zoom failed: {err}");
+        }
+    }
+
+    /// A revived view starts unmuted: tell it again once it has loaded.
+    fn resend_mute(&self, view: ViewId) {
+        if self.muted.contains(&view)
+            && let Err(err) = self.exec(vec![EngineCommand::SetMuted { view, muted: true }])
+        {
+            eprintln!("oxira: muting the tab failed: {err}");
         }
     }
 
@@ -717,6 +845,17 @@ impl Actor {
                 let _ = reply.send(executed.and(saved).map(|()| id));
             }
             Request::Close { id, reply } => {
+                if let Some(index) = self.tabs.tabs().iter().position(|t| t.id == id) {
+                    let tab = &self.tabs.tabs()[index];
+                    self.closed.push_back(ClosedTab {
+                        url: tab.url.clone(),
+                        index,
+                        pinned: tab.pinned,
+                    });
+                    while self.closed.len() > CLOSED_LIMIT {
+                        self.closed.pop_front();
+                    }
+                }
                 let result = self.tab_op(true, |t| t.close(id));
                 self.last_use.remove(&id);
                 self.privacy.reset_view(id.view());
@@ -776,11 +915,27 @@ impl Actor {
             Request::Zoom { id, action, reply } => {
                 let _ = reply.send(self.zoom_tab(id, action));
             }
+            Request::ReopenClosed { reply } => {
+                let _ = reply.send(self.reopen_closed());
+            }
+            Request::MoveTab { id, index, reply } => {
+                let _ = reply.send(self.move_tab(id, index));
+            }
+            Request::SetPinned { id, pinned, reply } => {
+                let _ = reply.send(self.set_pinned(id, pinned));
+            }
+            Request::SetMuted { id, muted, reply } => {
+                let _ = reply.send(self.mute_tab(id, muted));
+            }
             Request::Freeze { id, reply } => {
                 let _ = reply.send(self.tab_op(false, |t| t.freeze(id)));
             }
             Request::Discard { id, reply } => {
-                let _ = reply.send(self.tab_op(false, |t| t.discard(id)));
+                let result = self.tab_op(false, |t| t.discard(id));
+                if result.is_ok() {
+                    self.audible.remove(&id.view());
+                }
+                let _ = reply.send(result);
             }
             Request::Tabs { reply } => {
                 let _ = reply.send(Ok(self.tab_infos()));
@@ -1002,6 +1157,8 @@ impl Actor {
                 favicon: self.tabs.favicon(t.id).cloned(),
                 zoom: zoom::host_of(&t.url).map_or(zoom::DEFAULT_PERCENT, |h| self.zoom.level(&h)),
                 find: self.find.get(&t.id.view()).copied(),
+                muted: self.muted.contains(&t.id.view()),
+                audible: self.audible.contains(&t.id.view()),
             })
             .collect()
     }
@@ -1024,9 +1181,21 @@ impl Actor {
             EngineEvent::ViewClosed { view } => {
                 self.zoom_sent.remove(view);
                 self.find.remove(view);
+                self.muted.remove(view);
+                self.audible.remove(view);
+            }
+            EngineEvent::AudioStateChanged { view, playing } => {
+                if *playing {
+                    self.audible.insert(*view);
+                } else {
+                    self.audible.remove(view);
+                }
             }
             EngineEvent::UrlChanged { view, .. } => self.sync_zoom(*view, false),
-            EngineEvent::LoadFinished { view, .. } => self.sync_zoom(*view, true),
+            EngineEvent::LoadFinished { view, .. } => {
+                self.sync_zoom(*view, true);
+                self.resend_mute(*view);
+            }
             _ => {}
         }
         match &event {
