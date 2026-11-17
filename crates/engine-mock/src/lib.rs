@@ -190,7 +190,7 @@ pub struct MockEngine {
     /// no event (the view's page and history stay as they were).
     refused: Mutex<Vec<(ViewId, Url)>>,
     downloads: Mutex<DownloadTable>,
-    /// `Find`, `StopFinding`, `SetZoom`, `Print`, `SetMuted` and `ExitFullscreen` commands in the order they arrived.
+    /// `Find`, `StopFinding`, `SetZoom`, `Print`, `SetMuted`, `ExitFullscreen` and `FillLogin` commands in the order they arrived.
     page_commands: Mutex<Vec<EngineCommand>>,
     /// Last name given to `set_search_engine_name`.
     search_name: Mutex<Option<String>>,
@@ -240,7 +240,7 @@ impl MockEngine {
         lock(&self.search_name).clone()
     }
 
-    /// Test control: the `Find`, `StopFinding`, `SetZoom`, `Print`, `SetMuted` and `ExitFullscreen` commands this
+    /// Test control: the `Find`, `StopFinding`, `SetZoom`, `Print`, `SetMuted`, `ExitFullscreen` and `FillLogin` commands this
     /// engine accepted, in order (a command for an unknown view is not kept).
     pub fn page_commands(&self) -> Vec<EngineCommand> {
         lock(&self.page_commands).clone()
@@ -695,6 +695,21 @@ impl BrowserEngine for MockEngine {
                 EngineCommand::ExitFullscreen { view } => {
                     get(&mut views, view)?;
                     lock(&self.page_commands).push(EngineCommand::ExitFullscreen { view });
+                }
+                EngineCommand::FillLogin {
+                    view,
+                    origin,
+                    username,
+                    password,
+                } => {
+                    // The mock has no page: it only records the fill.
+                    get(&mut views, view)?;
+                    lock(&self.page_commands).push(EngineCommand::FillLogin {
+                        view,
+                        origin,
+                        username,
+                        password,
+                    });
                 }
                 EngineCommand::SetVisible { view, visible } => {
                     get(&mut views, view)?.visible = visible;

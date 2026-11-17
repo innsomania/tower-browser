@@ -46,6 +46,16 @@
 //! windows may fill but never save, protected windows do neither. Passwords
 //! are never logged and never written to disk in plain text.
 //!
+//! Pages reach the core through two engine events: `LoginFormSeen` (the page
+//! has a login form; with saved logins for its origin the tab gets
+//! [`TabInfo::logins_available`]) and `LoginSubmitted` (the tab gets a
+//! [`TabInfo::login_offer`] unless the window is private or protected, or the
+//! same login is already saved). The pending password lives in the actor's
+//! memory only; [`BrowserHandle::save_login_offer`] stores it,
+//! [`BrowserHandle::dismiss_login_offer`] drops it, and the offer also ends
+//! when the tab closes or goes to another origin. Nothing is ever filled
+//! without [`BrowserHandle::fill_login`], which the user triggers.
+//!
 //! # History
 //!
 //! A normal window records a visit when a page finishes loading. The handle
@@ -298,6 +308,28 @@ pub struct TabInfo {
     pub fullscreen: bool,
     /// Whether the tab's current address has a bookmark (the star is filled).
     pub bookmarked: bool,
+    /// Whether the page showed a login form AND saved logins exist for its
+    /// origin: the address pill offers the key button. Never true in a
+    /// protected window. Reset when a new load starts or the origin changes
+    /// (memory only).
+    pub logins_available: bool,
+    /// A login the user just submitted on this tab, waiting for "Save" or
+    /// "Not now" (see [`BrowserHandle::save_login_offer`]). Never carries the
+    /// password. Never set in a private or protected window.
+    pub login_offer: Option<LoginOffer>,
+}
+
+/// A submitted login the app offers to save (or update). The password stays
+/// inside the core; only the user's "Save" stores it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginOffer {
+    /// The origin the login was typed on (`https://example.com`).
+    pub origin: String,
+    /// The user name (may be empty).
+    pub username: String,
+    /// True when this user name is already saved for the origin with another
+    /// password ("Update password"); false for a new login ("Save password").
+    pub update: bool,
 }
 
 /// A saved login offered for filling: the user name only, never the password.
@@ -932,6 +964,46 @@ impl BrowserHandle {
             view,
             id,
             url,
+            reply,
+        })
+        .await
+    }
+
+    /// Stores the login offered on tab `id` ([`TabInfo::login_offer`]) and
+    /// clears the offer. `Ok(false)` (and the offer is dropped) when it cannot
+    /// be saved or there is no offer.
+    ///
+    /// # Errors
+    /// [`AppError::Tab`] for an unknown tab, [`AppError::Passwords`] if the key
+    /// is unavailable, [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn save_login_offer(&self, id: TabId) -> Result<bool, AppError> {
+        self.call(|reply| Request::SaveLoginOffer { id, reply })
+            .await
+    }
+
+    /// Drops the login offered on tab `id` without saving ("Not now").
+    ///
+    /// # Errors
+    /// [`AppError::Closed`] when the core is shut down.
+    pub async fn dismiss_login_offer(&self, id: TabId) -> Result<(), AppError> {
+        self.call(|reply| Request::DismissLoginOffer { id, reply })
+            .await
+    }
+
+    /// Fills saved login `login_id` into the page of tab `id`: the password is
+    /// read only when the login belongs to the tab's current origin, and the
+    /// engine fills only if the page still has that origin. `Ok(false)`
+    /// when it is refused (protected window, other origin, unknown login,
+    /// address that is not fillable). The form is never submitted.
+    ///
+    /// # Errors
+    /// [`AppError::Tab`] for an unknown tab, [`AppError::Passwords`] if the key
+    /// is unavailable, [`AppError::Storage`], [`AppError::Engine`] or
+    /// [`AppError::Closed`].
+    pub async fn fill_login(&self, id: TabId, login_id: i64) -> Result<bool, AppError> {
+        self.call(|reply| Request::FillLogin {
+            id,
+            login_id,
             reply,
         })
         .await

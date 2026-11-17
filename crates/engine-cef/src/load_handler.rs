@@ -5,10 +5,26 @@ use std::sync::Arc;
 use cef::{Browser, CefString, Errorcode, Frame, ImplFrame, LoadHandler, TransitionType, *};
 use engine_api::{EngineEvent, Url, ViewId};
 
-use crate::{Inner, error_page, lock};
+use crate::{Inner, error_page, lock, login_bridge};
 
 fn main_frame_url(frame: &Frame) -> Option<Url> {
     Url::parse(&CefString::from(&frame.url()).to_string()).ok()
+}
+
+impl OxiraLoadHandler {
+    /// Puts the login bridge script into the main frame of a web page of an
+    /// unprotected view, with a new nonce; any other page gets no script and
+    /// no nonce (its bridge messages are then ignored).
+    fn inject_login_bridge(&self, frame: &Frame, url: &Url) {
+        if !login_bridge::should_inject(self.inner.is_protected_view(self.view), url) {
+            lock(&self.inner.login_nonces).remove(&self.view);
+            return;
+        }
+        let nonce = login_bridge::new_nonce();
+        let script = login_bridge::bridge_script(&nonce);
+        lock(&self.inner.login_nonces).insert(self.view, nonce);
+        frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+    }
 }
 
 wrap_load_handler! {
@@ -72,6 +88,7 @@ wrap_load_handler! {
                     .get(&self.view)
                     .is_some_and(|failed| url.scheme() == "data" || url == *failed);
                 if !hidden {
+                    self.inject_login_bridge(frame, &url);
                     self.inner.emit(EngineEvent::LoadFinished { view: self.view, url });
                 }
             }

@@ -52,6 +52,13 @@ export struct HistoryRowItem {
     has-icon: bool,
 }
 
+// One row of the key button's list (`PopWindow` mode 3): a saved login of the
+// site; `id` is its storage id (src/panels.rs `login_rows`).
+export struct LoginRowItem {
+    id: int,
+    label: string,
+}
+
 // One row of the downloads panel. `progress` is 0..1 and drawn when
 // `show-progress`; `indeterminate` is a bar without a known size.
 export struct DownloadRowItem {
@@ -585,7 +592,9 @@ component PopChip inherits Rectangle {
     chip-area := TouchArea { clicked => { root.clicked(); } }
 }
 
-// The history (⌘Y, mode 0) and the downloads (mode 1) panels: ONE borderless,
+// The history (⌘Y, mode 0), the downloads (mode 1), the save prompt (mode 2,
+// "Save password for …?" after a login was submitted) and the saved logins
+// (mode 3, the key button's list) panels: ONE borderless,
 // transparent window above the live page, hosted like the suggestion panel
 // (src/chrome_native.rs, `pop_install`) but taking the mouse and the keyboard
 // itself. The native host sizes it (`panels::layout`); content follows the
@@ -604,6 +613,15 @@ export component PopWindow inherits Window {
     in property <[DownloadRowItem]> download-rows;
     in property <string> empty-text: "No history";
     in property <bool> history-loaded: false;
+    // Save prompt (mode 2): the title and the user name; the password is
+    // never given to the UI, only dots are shown.
+    in property <string> save-title;
+    in property <string> save-username;
+    in property <string> save-dots;
+    // Saved logins (mode 3): the rows, and whether they were read yet.
+    in property <[LoginRowItem]> login-rows;
+    in property <bool> logins-loaded: false;
+    in property <string> logins-empty-text;
     in-out property <string> query;
     // 0 nothing, 1 choosing the range, 2 asking to confirm it.
     in-out property <int> clear-step: 0;
@@ -620,6 +638,11 @@ export component PopWindow inherits Window {
     callback cancel(int);
     callback reveal(int);
     callback open-file(int);
+    // "Save" and "Not now" of the save prompt; a pick in the saved logins list.
+    callback save-login();
+    callback not-now();
+    callback pick-login(int);
+    // Esc or a click outside (the save prompt then counts as "Not now").
     callback dismiss();
     // The same shortcut again (⌘Y or ⌘⌥L) closes it.
     callback toggle-history();
@@ -1075,6 +1098,151 @@ export component PopWindow inherits Window {
                 }
             }
         }
+
+        // ---------------------------------------------------- save password
+        VerticalLayout {
+            visible: root.mode == 2;
+            padding: 16px;
+            padding-top: 16px;
+            spacing: 10px;
+            Text {
+                text: root.save-title;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                wrap: word-wrap;
+                height: 40px;
+                vertical-alignment: top;
+            }
+            Rectangle {
+                height: 34px;
+                border-radius: 10px;
+                background: Theme.accent-soft;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Text {
+                        text: "User name";
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        width: 64px;
+                    }
+                    Text {
+                        text: root.save-username;
+                        color: Theme.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+            Rectangle {
+                height: 34px;
+                border-radius: 10px;
+                background: Theme.accent-soft;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Text {
+                        text: "Password";
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        width: 64px;
+                    }
+                    Text {
+                        text: root.save-dots;
+                        color: Theme.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                PopChip { label: "Not now"; clicked => { root.not-now(); } }
+                PopChip { label: "Save"; strong: true; clicked => { root.save-login(); } }
+            }
+        }
+
+        // ------------------------------------------------- saved logins list
+        VerticalLayout {
+            visible: root.mode == 3;
+            padding: 8px;
+            padding-top: 0px;
+            Rectangle {
+                height: 46px;
+                Text {
+                    text: "Saved passwords";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    x: 10px;
+                    y: 14px;
+                }
+            }
+            if root.login-rows.length == 0 : Rectangle {
+                vertical-stretch: 1;
+                Text {
+                    text: root.logins-loaded ? root.logins-empty-text : "";
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: parent.width;
+                    height: parent.height;
+                    wrap: word-wrap;
+                }
+            }
+            if root.login-rows.length > 0 : Flickable {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    for row in root.login-rows : Rectangle {
+                        height: 44px;
+                        border-radius: 10px;
+                        background: login-area.has-hover ? Theme.accent-soft : transparent;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 13px;
+                                background: Theme.accent-soft;
+                                Image {
+                                    source: @image-url("icons/key.svg");
+                                    colorize: Theme.text;
+                                    image-fit: contain;
+                                    width: 13px;
+                                    height: 13px;
+                                    x: 6.5px;
+                                    y: 6.5px;
+                                }
+                            }
+                            Text {
+                                text: row.label;
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        login-area := TouchArea { clicked => { root.pick-login(row.id); } }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1108,8 +1276,11 @@ export component ShellWindow inherits Window {
     in property <bool> can-bookmark: false;
     // Ring on the download icon: 0 none, 1 progress (`download-path`), 2 turning (no known size).
     in property <int> download-ring: 0;
-    // The history or downloads panel is open (Esc then closes it).
+    // The history, downloads, save-password or saved-logins panel is open (Esc then closes it).
     in property <bool> pop-open: false;
+    // The key button at the trailing end of the address field: the page has a
+    // login form and saved logins exist for the site (never in a protected window).
+    in property <bool> login-key: false;
     in property <string> download-path: "";
     // The tab menu (right-click on a tile) replaces the island's row while
     // it is open; the labels follow the tab's state.
@@ -1221,6 +1392,8 @@ export component ShellWindow inherits Window {
     callback toggle-downloads();
     // Esc while the history / downloads panel is open (and the main window has the keyboard).
     callback dismiss-pop();
+    // The key button: list the saved logins of the page.
+    callback show-logins();
     // ⌘+ / ⌘- / ⌘0 and a click on the zoom badge.
     callback zoom-in();
     callback zoom-out();
@@ -1402,7 +1575,7 @@ export component ShellWindow inherits Window {
                     border-color: Theme.accent-ring;
                     addr := TextInput {
                         x: 8px;
-                        width: parent.width - 16px;
+                        width: parent.width - 16px - (root.login-key ? 24px : 0px);
                         height: parent.height;
                         text <=> root.address;
                         color: Theme.text;
@@ -1419,6 +1592,25 @@ export component ShellWindow inherits Window {
                         changed has-focus => {
                             if (!self.has-focus && root.editing) { root.edit-end(); }
                         }
+                    }
+                    // Key button (Chrome's omnibox key): fills a saved login of this site.
+                    if root.login-key : Rectangle {
+                        x: parent.width - 26px;
+                        y: (parent.height - self.height) / 2;
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: key-area.has-hover ? Theme.accent : transparent;
+                        Image {
+                            source: @image-url("icons/key.svg");
+                            colorize: key-area.has-hover ? Theme.accent-on : Theme.text-secondary;
+                            image-fit: contain;
+                            width: 13px;
+                            height: 13px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        key-area := TouchArea { clicked => { root.show-logins(); } }
                     }
                 }
             }

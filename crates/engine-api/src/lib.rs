@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 pub use url::Url;
+use zeroize::Zeroize;
 
 /// Identifies one web view (one tab's page); allocated by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -18,6 +19,44 @@ pub struct WindowId(pub u64);
 /// Identifies one download; assigned by the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DownloadId(pub u64);
+
+/// A secret text (a password) that never shows up in logs: its `Debug`
+/// prints `<redacted>`, and its memory is overwritten when it is dropped.
+/// Read it only where it must be used, with [`Secret::expose`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    /// Wraps `value`.
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The secret text. Never log it.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether the secret is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 /// A decoded page icon (favicon): `width` x `height` pixels, 4 bytes per
 /// pixel in the order red, green, blue, alpha, alpha NOT premultiplied,
@@ -168,6 +207,22 @@ pub enum EngineCommand {
     ExitFullscreen {
         /// Target view.
         view: ViewId,
+    },
+    /// Fill the page's login form with a saved login. The engine fills only
+    /// when the origin (scheme, host, port) of the view's main frame, read
+    /// again by the engine itself, equals `origin`; otherwise it does nothing.
+    /// It sets the first visible password field and its username field and
+    /// sends the page `input` and `change` events. It never submits the form.
+    /// Ignored in a protected view and when no field is found.
+    FillLogin {
+        /// Target view.
+        view: ViewId,
+        /// Origin the login belongs to, like `https://example.com`.
+        origin: String,
+        /// Username to put in the username field (may be empty).
+        username: String,
+        /// Password to put in the password field.
+        password: Secret,
     },
     /// Show or hide the view.
     SetVisible {
@@ -329,6 +384,31 @@ pub enum EngineEvent {
         view: ViewId,
         /// Whether the page is now in full screen.
         fullscreen: bool,
+    },
+    /// The main frame of the view has at least one visible password field (a
+    /// login form). Sent at most once per page load, after the page's own
+    /// scripts ran; the engine never reports it for a protected view or for a
+    /// page that is not `http` or `https`. Iframes are not looked at.
+    ///
+    /// The report comes from a script inside the page, so a page can fake it;
+    /// it only ever concerns the page's own origin.
+    LoginFormSeen {
+        /// The view.
+        view: ViewId,
+    },
+    /// The user submitted a login form in the main frame of the view. Sent
+    /// once per submit. `url` is the main frame's address, read by the engine
+    /// itself (never taken from the page), so the login can only be offered
+    /// for the origin the user is on. The page may have faked the rest.
+    LoginSubmitted {
+        /// The view.
+        view: ViewId,
+        /// Address of the main frame when the form was submitted.
+        url: Url,
+        /// Username as typed (may be empty).
+        username: String,
+        /// Password as typed (not empty); its `Debug` is redacted.
+        password: Secret,
     },
     /// The page asked to open a new view (popup, target=_blank).
     NewViewRequested {
@@ -607,6 +687,28 @@ pub trait BrowserEngine: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_are_redacted_in_debug_output() {
+        let secret = Secret::new("hunter2-secret");
+        assert_eq!(secret.expose(), "hunter2-secret");
+        assert!(!format!("{secret:?}").contains("hunter2"));
+        let submitted = EngineEvent::LoginSubmitted {
+            view: ViewId(1),
+            url: Url::parse("https://example.com/").unwrap(),
+            username: "ann".into(),
+            password: Secret::new("hunter2-secret"),
+        };
+        assert!(!format!("{submitted:?}").contains("hunter2"));
+        let fill = EngineCommand::FillLogin {
+            view: ViewId(1),
+            origin: "https://example.com".into(),
+            username: "ann".into(),
+            password: Secret::new("hunter2-secret"),
+        };
+        assert!(!format!("{fill:?}").contains("hunter2"));
+        assert!(!format!("{:#?}", fill.clone()).contains("hunter2"));
+    }
 
     #[test]
     fn total_bytes_sums_processes() {

@@ -49,6 +49,16 @@
 //! (`chrome_native::pop_install`, only one panel at a time); unlike the suggestion panel it is
 //! interactive (mouse and keyboard). Its worker (`panels::spawn_worker`, on the core thread) reads
 //! the history and polls the downloads; private and protected windows only show a note there.
+//!
+//! Saved logins use the same overlay window (two more panels). When a page reports a submitted
+//! login (`TabInfo::login_offer`) the active tab shows "Save password for <site>?" with the user
+//! name and dots (the UI never receives the password) and the buttons "Save" and "Not now"; Esc
+//! or a click outside is "Not now", a tab switch only hides it (the offer stays on its tab until
+//! it navigates to another site or closes). A key button at the trailing end of the address field
+//! (visible when the page has a login form and saved logins exist; never in a protected window,
+//! and a private window may fill) opens the list of saved user names of the site (read on the
+//! core thread, `panels::Request::Logins`); a pick fills the page (`BrowserHandle::fill_login`)
+//! and never submits it. Private windows get no save prompt. Full screen hides these panels too.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

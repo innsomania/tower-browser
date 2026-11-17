@@ -22,6 +22,7 @@ reqwest.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 url.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 engine-mock.workspace = true

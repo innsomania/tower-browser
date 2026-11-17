@@ -24,6 +24,10 @@
 //! link, image, selection, text field and page items; "Open ... in new tab" goes
 //! through `NewViewRequested`, "Search ..." through `SearchRequested`.
 //!
+//! Saved logins (the page side): see `login_bridge`. The engine reports
+//! `LoginFormSeen` and `LoginSubmitted` for main frames of web pages in normal
+//! and private views, and `FillLogin` fills a login on the user's choice.
+//!
 //! Downloads work: see `download_handler`.
 //!
 //! Resource management works: see `resource` and the README (freeze,
@@ -77,6 +81,7 @@ mod find_handler;
 mod life_span_handler;
 mod load_handler;
 pub mod location;
+mod login_bridge;
 mod message_pump;
 #[cfg(target_os = "macos")]
 mod native_mac;
@@ -135,6 +140,9 @@ pub(crate) struct Inner {
     /// "Try again" and by a reload). Left at the next real navigation.
     pub(crate) error_pages: Mutex<HashMap<ViewId, engine_api::Url>>,
     pub(crate) windows: Mutex<windows::Registry>,
+    /// Nonce of the login bridge script in each view's current page (see
+    /// `login_bridge`); a view without an entry has no script.
+    pub(crate) login_nonces: Mutex<HashMap<ViewId, String>>,
     downloads: Mutex<download_handler::Downloads>,
     pub(crate) slots: Mutex<resource::Slots>,
     pub(crate) policy: Mutex<Option<Arc<dyn RequestPolicy>>>,
@@ -172,6 +180,7 @@ impl Inner {
         if let EngineEvent::ViewClosed { view } = &event {
             lock(&self.known).remove(view);
             lock(&self.error_pages).remove(view);
+            lock(&self.login_nonces).remove(view);
             lock(&self.gate).forget(*view);
             lock(&self.slots).remove(*view);
         }
@@ -203,6 +212,7 @@ impl CefShared {
             open_windows: Mutex::new(HashSet::new()),
             error_pages: Mutex::new(HashMap::new()),
             windows: Mutex::new(windows::Registry::default()),
+            login_nonces: Mutex::new(HashMap::new()),
             downloads: Mutex::new(download_handler::Downloads::default()),
             slots: Mutex::new(resource::Slots::default()),
             policy: Mutex::new(None),
@@ -349,6 +359,7 @@ impl BrowserEngine for CefEngine {
                 | EngineCommand::Print { view }
                 | EngineCommand::SetMuted { view, .. }
                 | EngineCommand::ExitFullscreen { view }
+                | EngineCommand::FillLogin { view, .. }
                 | EngineCommand::SetVisible { view, .. }
                 | EngineCommand::Freeze { view }
                 | EngineCommand::Unfreeze { view }

@@ -12,3 +12,4 @@ workspace = true
 [dependencies]
 thiserror.workspace = true
 url.workspace = true
+zeroize.workspace = true

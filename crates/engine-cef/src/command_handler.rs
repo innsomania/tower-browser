@@ -52,6 +52,7 @@ impl Inner {
             | EngineCommand::Print { view }
             | EngineCommand::SetMuted { view, .. }
             | EngineCommand::ExitFullscreen { view }
+            | EngineCommand::FillLogin { view, .. }
             | EngineCommand::SetVisible { view, .. }
             | EngineCommand::Freeze { view }
             | EngineCommand::Unfreeze { view }
@@ -168,6 +169,12 @@ impl Inner {
                 // then reports it. `1`: the size changes, the app resizes.
                 self.with_browser_host(view, "exit full screen", |h| h.exit_fullscreen(1));
             }
+            EngineCommand::FillLogin {
+                view,
+                origin,
+                username,
+                password,
+            } => self.fill_login(view, &origin, &username, &password),
             EngineCommand::SetVisible { view, visible } => {
                 lock(&self.slots).set_visible(view, visible);
                 if let Some(host) = self.views.browser(view).and_then(|b| b.host()) {
@@ -208,6 +215,29 @@ impl Inner {
             EngineCommand::CancelDownload { id } => self.cancel_download(id),
             // Everything else is rejected in `execute` before it is queued.
             _ => {}
+        }
+    }
+
+    /// `FillLogin`: re-reads the main frame's URL and fills only when its
+    /// origin is `origin` (see `login_bridge`). Never logs the values.
+    fn fill_login(
+        &self,
+        view: ViewId,
+        origin: &str,
+        username: &str,
+        password: &engine_api::Secret,
+    ) {
+        let Some(frame) = self.views.browser(view).and_then(|b| b.main_frame()) else {
+            tracing::warn!("fill login: view {view:?} has no browser");
+            return;
+        };
+        let url = CefString::from(&frame.url()).to_string();
+        let protected = self.is_protected_view(view);
+        match crate::login_bridge::fill_script_for(&url, origin, protected, username, password) {
+            Some(script) => {
+                frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+            }
+            None => tracing::debug!("fill login refused for {view:?}: not the login's page"),
         }
     }
 

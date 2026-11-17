@@ -15,6 +15,7 @@ use cef::{
 use engine_api::{EngineEvent, Url, ViewId};
 
 use crate::favicon::{self, FaviconDownload};
+use crate::login_bridge::{self, Message};
 use crate::{Inner, lock};
 
 wrap_display_handler! {
@@ -54,6 +55,51 @@ wrap_display_handler! {
                     title: title.to_string(),
                 });
             }
+        }
+
+        /// A console message of any frame. Messages of the login bridge (see
+        /// `login_bridge`) are always swallowed (they carry a password) and
+        /// never logged; every other message keeps CEF's normal handling.
+        fn on_console_message(
+            &self,
+            browser: Option<&mut Browser>,
+            _level: LogSeverity,
+            message: Option<&CefString>,
+            _source: Option<&CefString>,
+            _line: i32,
+        ) -> i32 {
+            let Some(message) = message else {
+                return 0;
+            };
+            let mut text = message.to_string();
+            let nonce = lock(&self.inner.login_nonces).get(&self.view).cloned();
+            let parsed = login_bridge::parse_message(&text, nonce.as_deref());
+            zeroize::Zeroize::zeroize(&mut text);
+            if parsed == Message::NotOurs {
+                return 0;
+            }
+            // The origin comes from the main frame, read here, never from the page.
+            let url = browser
+                .and_then(|b| b.main_frame())
+                .and_then(|f| login_bridge::frame_url(&f))
+                .filter(|u| {
+                    login_bridge::should_inject(self.inner.is_protected_view(self.view), u)
+                });
+            match (parsed, url) {
+                (Message::FormSeen, Some(_)) => {
+                    self.inner.emit(EngineEvent::LoginFormSeen { view: self.view });
+                }
+                (Message::Submit { username, password }, Some(url)) => {
+                    self.inner.emit(EngineEvent::LoginSubmitted {
+                        view: self.view,
+                        url,
+                        username,
+                        password,
+                    });
+                }
+                _ => {}
+            }
+            1
         }
 
         /// The page entered or left full screen.

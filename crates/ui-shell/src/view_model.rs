@@ -42,6 +42,23 @@ pub struct TabView {
     pub bookmarked: bool,
     /// The tab is in a protected window, which saves nothing (no bookmarks).
     pub protected: bool,
+    /// The page has a login form and saved logins exist for its site: the
+    /// key button shows (never true in a protected window).
+    pub logins_available: bool,
+    /// A login the user just submitted, waiting for "Save" or "Not now".
+    /// It never holds the password.
+    pub login_offer: Option<LoginOfferView>,
+}
+
+/// What the save prompt shows about a submitted login (no password).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginOfferView {
+    /// The origin the login was typed on, like `https://www.example.com`.
+    pub origin: String,
+    /// The user name (may be empty).
+    pub username: String,
+    /// The user name is already saved with another password.
+    pub update: bool,
 }
 
 impl TabView {
@@ -110,6 +127,8 @@ impl TabView {
             fullscreen: false,
             bookmarked: false,
             protected: false,
+            logins_available: false,
+            login_offer: None,
         }
     }
 
@@ -283,6 +302,16 @@ pub enum Command {
     },
     /// The star (⌘D): bookmark the tab's page, or remove its bookmark.
     ToggleBookmark(TabId),
+    /// "Save" in the save prompt: store the login the tab offered.
+    SaveLoginOffer(TabId),
+    /// "Not now" in the save prompt: drop the login the tab offered.
+    DismissLoginOffer(TabId),
+    /// Fill saved login `login_id` into the tab's page (the user picked it
+    /// from the key button's list).
+    FillLogin {
+        tab: TabId,
+        login_id: i64,
+    },
     /// Change the zoom of the tab's site.
     Zoom {
         tab: TabId,
@@ -871,6 +900,28 @@ impl ViewModel {
     /// Whether the star of the active page is usable.
     pub fn can_bookmark(&self) -> bool {
         self.active_tab().is_some_and(TabView::can_bookmark)
+    }
+
+    // ---- saved logins ----
+
+    /// Whether the key button shows in the address field: the active page has
+    /// a login form and saved logins (see `panels::key_button_visible`).
+    pub fn login_key_visible(&self) -> bool {
+        self.active_tab()
+            .is_some_and(|t| crate::panels::key_button_visible(t.logins_available, t.protected))
+    }
+
+    /// The active tab and the login it offers to save, if any.
+    pub fn login_offer(&self) -> Option<(TabId, &LoginOfferView)> {
+        self.active_tab()
+            .and_then(|t| t.login_offer.as_ref().map(|o| (t.id, o)))
+    }
+
+    /// The active tab and its address, when the key button may list logins.
+    pub fn login_list_target(&self) -> Option<(TabId, String)> {
+        self.active_tab()
+            .filter(|t| crate::panels::key_button_visible(t.logins_available, t.protected))
+            .map(|t| (t.id, t.url.clone()))
     }
 
     // ---- zoom ----
@@ -1733,6 +1784,41 @@ mod tests {
             ..tab(1, "https://a.example/")
         }));
         assert_eq!(vm.zoom_percent(), 150);
+    }
+
+    #[test]
+    fn the_key_and_the_save_prompt_follow_the_active_tab() {
+        let mut vm = ViewModel::new();
+        assert!(!vm.login_key_visible() && vm.login_offer().is_none());
+        assert!(vm.login_list_target().is_none());
+        open(&mut vm, 1, "https://a.example/login", true);
+        open(&mut vm, 2, "https://b.example/", false);
+        let offer = LoginOfferView {
+            origin: "https://a.example".into(),
+            username: "ann".into(),
+            update: false,
+        };
+        vm.apply(Update::TabChanged(TabView {
+            logins_available: true,
+            login_offer: Some(offer.clone()),
+            ..tab(1, "https://a.example/login")
+        }));
+        assert!(vm.login_key_visible());
+        assert_eq!(vm.login_offer(), Some((1, &offer)));
+        assert_eq!(
+            vm.login_list_target(),
+            Some((1, "https://a.example/login".to_owned()))
+        );
+        // A protected window never shows the key, whatever the tab says.
+        vm.apply(Update::TabChanged(TabView {
+            logins_available: true,
+            protected: true,
+            ..tab(1, "https://a.example/login")
+        }));
+        assert!(!vm.login_key_visible() && vm.login_list_target().is_none());
+        // Only the active tab counts: the other tab has nothing.
+        vm.apply(Update::TabActivated(2));
+        assert!(!vm.login_key_visible() && vm.login_offer().is_none());
     }
 
     #[test]

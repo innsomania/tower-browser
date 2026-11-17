@@ -27,7 +27,7 @@ use app_core::{AppError, BrowserHandle, Lifecycle, TabId as CoreTabId, TabInfo, 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::view_model::{Command, TabId, TabView, Update};
+use crate::view_model::{Command, LoginOfferView, TabId, TabView, Update};
 
 /// View-model id of an app-core tab.
 #[must_use]
@@ -75,6 +75,12 @@ fn tab_view(info: &TabInfo) -> TabView {
         fullscreen: info.fullscreen,
         bookmarked: info.bookmarked,
         protected: info.protected,
+        logins_available: info.logins_available,
+        login_offer: info.login_offer.as_ref().map(|o| LoginOfferView {
+            origin: o.origin.clone(),
+            username: o.username.clone(),
+            update: o.update,
+        }),
     }
 }
 
@@ -357,6 +363,11 @@ async fn execute(
         Command::StopFinding(id) => handle.stop_finding(to_core(id)).await,
         Command::Print(id) => handle.print(to_core(id)).await,
         Command::ToggleBookmark(id) => handle.toggle_bookmark(to_core(id)).await.map(|_| ()),
+        Command::SaveLoginOffer(id) => handle.save_login_offer(to_core(id)).await.map(|_| ()),
+        Command::DismissLoginOffer(id) => handle.dismiss_login_offer(to_core(id)).await,
+        Command::FillLogin { tab, login_id } => {
+            handle.fill_login(to_core(tab), login_id).await.map(|_| ())
+        }
         Command::Zoom { tab, action } => handle.zoom(to_core(tab), action).await,
         Command::ReopenClosed => match window {
             Some(window) => handle.reopen_closed_tab_in(window).await.map(|_| ()),

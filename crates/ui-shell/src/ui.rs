@@ -12,7 +12,7 @@ use engine_api::Favicon;
 use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
 use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind};
 use crate::theme::{Palette, Rgba};
-use crate::view_model::{Command, TabView, ViewModel, short_domain};
+use crate::view_model::{Command, LoginOfferView, TabId, TabView, ViewModel, short_domain};
 
 slint::include_modules!();
 
@@ -37,7 +37,7 @@ pub struct Shell {
     suggest: Suggest,
     pop: Pop,
     /// The active tab as of the last update (a switch closes the panels).
-    last_active: Cell<Option<crate::view_model::TabId>>,
+    last_active: Cell<Option<TabId>>,
     ctx: Ctx,
     /// Whether the active tab's page is in full screen, as last told to
     /// `fullscreen_host`.
@@ -67,10 +67,20 @@ struct PopState {
     downloads: Vec<app_core::DownloadInfo>,
     /// Private and protected windows list nothing.
     private: bool,
+    /// The login the save prompt shows (no password), while it is open.
+    offer: Option<LoginOfferView>,
+    /// The tab the save prompt or the saved logins list belongs to.
+    login_tab: Option<TabId>,
+    /// The rows of the saved logins list, and whether they were read yet.
+    login_rows: Vec<panels::LoginRow>,
+    logins_loaded: bool,
+    /// A tab whose offer the user just answered: the prompt does not open
+    /// again for it until the core has dropped the offer.
+    suppressed: Option<TabId>,
 }
 
-/// The history and downloads panel (see `panels`): one overlay window, one
-/// panel at a time. Cheap to clone.
+/// The history, downloads and saved-login panels (see `panels`): one overlay
+/// window, one panel at a time. Cheap to clone.
 #[derive(Clone)]
 struct Pop {
     window: slint::Weak<PopWindow>,
@@ -78,6 +88,7 @@ struct Pop {
     state: Rc<RefCell<PopState>>,
     history_rows: Rc<VecModel<HistoryRowItem>>,
     download_rows: Rc<VecModel<DownloadRowItem>>,
+    login_rows: Rc<VecModel<LoginRowItem>>,
     icons: Rc<RefCell<IconCache>>,
     /// Sends a request to the panel worker (the window is added by the caller).
     ask: Rc<dyn Fn(panels::Request)>,
@@ -162,6 +173,79 @@ impl Pop {
         }
     }
 
+    /// Opens the save prompt for the login `tab` offers (it shows the user
+    /// name and dots, never the password).
+    fn open_save_prompt(&self, tab: TabId, offer: LoginOfferView, tabs: &[TabView]) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.offer = Some(offer);
+            st.login_tab = Some(tab);
+        }
+        self.open(PopMode::SaveLogin, tabs);
+    }
+
+    /// Opens the key button's list for `tab`; the rows come with
+    /// [`Pop::on_logins`].
+    fn open_logins(&self, tab: TabId, tabs: &[TabView]) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.login_tab = Some(tab);
+            st.login_rows.clear();
+            st.logins_loaded = false;
+        }
+        self.open(PopMode::Logins, tabs);
+    }
+
+    /// The saved logins the worker read for `tab`.
+    fn on_logins(&self, tab: u64, entries: &[app_core::LoginEntry], tabs: &[TabView]) {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.mode != Some(PopMode::Logins) || st.login_tab != Some(tab) {
+                return;
+            }
+            st.login_rows = panels::login_rows(entries);
+            st.logins_loaded = true;
+        }
+        self.render(tabs);
+    }
+
+    /// Opens, refreshes or closes the save prompt to match the active tab's
+    /// offer. It never interrupts another panel, never opens while the
+    /// address field is open or the page is in full screen, and does not open
+    /// again for an offer the user just answered.
+    fn sync_login_prompt(&self, vm: &ViewModel) {
+        let offer = vm.login_offer().map(|(tab, o)| (tab, o.clone()));
+        let mode = self.state.borrow().mode;
+        let Some((tab, offer)) = offer else {
+            self.state.borrow_mut().suppressed = None;
+            if mode == Some(PopMode::SaveLogin) {
+                self.close();
+            }
+            return;
+        };
+        if self.state.borrow().suppressed == Some(tab) {
+            return;
+        }
+        match mode {
+            None if !vm.is_editing() && vm.fullscreen_tab().is_none() => {
+                self.open_save_prompt(tab, offer, vm.tabs());
+            }
+            Some(PopMode::SaveLogin) => {
+                let changed = {
+                    let mut st = self.state.borrow_mut();
+                    let changed = st.offer.as_ref() != Some(&offer) || st.login_tab != Some(tab);
+                    st.offer = Some(offer);
+                    st.login_tab = Some(tab);
+                    changed
+                };
+                if changed {
+                    self.render(vm.tabs());
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Copies the open panel's state into its window and tells the host.
     fn render(&self, tabs: &[TabView]) {
         let Some(window) = self.window.upgrade() else {
@@ -241,6 +325,34 @@ impl Pop {
                 };
                 rows_for_host = rows.len();
                 set_model(&self.download_rows, rows);
+            }
+            PopMode::SaveLogin => {
+                window.set_mode(2);
+                window.set_note(SharedString::default());
+                if let Some(offer) = &st.offer {
+                    window.set_save_title(SharedString::from(panels::save_prompt_title(
+                        &offer.origin,
+                        offer.update,
+                    )));
+                    window.set_save_username(SharedString::from(offer.username.as_str()));
+                }
+                window.set_save_dots(SharedString::from(panels::PASSWORD_DOTS));
+            }
+            PopMode::Logins => {
+                window.set_mode(3);
+                window.set_note(SharedString::default());
+                window.set_logins_loaded(st.logins_loaded);
+                window.set_logins_empty_text(SharedString::from(panels::NO_LOGINS_NOTE));
+                let rows: Vec<LoginRowItem> = st
+                    .login_rows
+                    .iter()
+                    .map(|r| LoginRowItem {
+                        id: i32::try_from(r.id).unwrap_or(i32::MAX),
+                        label: SharedString::from(r.label.as_str()),
+                    })
+                    .collect();
+                rows_for_host = rows.len();
+                set_model(&self.login_rows, rows);
             }
         }
         drop(st);
@@ -456,6 +568,68 @@ impl Ctx {
             render(&ui, &self.vm.borrow(), &self.tiles, &self.icons);
         }
         self.suggest.render();
+        self.pop.sync_login_prompt(&self.vm.borrow());
+    }
+
+    /// Esc, a click outside or "Not now": closes the open panel; the save
+    /// prompt also drops the login it offered.
+    fn cancel_pop(&self) {
+        let tab = {
+            let mut st = self.pop.state.borrow_mut();
+            let tab = (st.mode == Some(PopMode::SaveLogin))
+                .then_some(st.login_tab)
+                .flatten();
+            st.suppressed = tab.or(st.suppressed);
+            tab
+        };
+        if let Some(tab) = tab {
+            (self.sink)(Command::DismissLoginOffer(tab));
+        }
+        self.pop.close();
+    }
+
+    /// "Save" in the save prompt.
+    fn save_offered_login(&self) {
+        let tab = {
+            let mut st = self.pop.state.borrow_mut();
+            let tab = (st.mode == Some(PopMode::SaveLogin))
+                .then_some(st.login_tab)
+                .flatten();
+            st.suppressed = tab.or(st.suppressed);
+            tab
+        };
+        if let Some(tab) = tab {
+            (self.sink)(Command::SaveLoginOffer(tab));
+        }
+        self.pop.close();
+    }
+
+    /// The key button: lists the saved logins of the active page.
+    fn open_logins(&self) {
+        let target = self.vm.borrow().login_list_target();
+        let Some((tab, url)) = target else {
+            return;
+        };
+        self.leave_editing();
+        (self.pop.ask)(panels::Request::Logins { tab, url });
+        self.pop.open_logins(tab, self.vm.borrow().tabs());
+    }
+
+    /// A pick in the saved logins list: fills it into the page.
+    fn fill_login(&self, login_id: i32) {
+        let tab = {
+            let st = self.pop.state.borrow();
+            (st.mode == Some(PopMode::Logins))
+                .then_some(st.login_tab)
+                .flatten()
+        };
+        if let Some(tab) = tab {
+            (self.sink)(Command::FillLogin {
+                tab,
+                login_id: i64::from(login_id),
+            });
+        }
+        self.pop.close();
     }
 
     /// Closes the address field (and so its suggestion panel) before the
@@ -573,8 +747,14 @@ fn suggest_row(row: &Row, cache: &mut IconCache, used: &mut Vec<usize>) -> Sugge
 
 /// Connects the history / downloads panel's callbacks.
 fn wire_pop(window: &PopWindow, ctx: &Ctx) {
-    let pop = ctx.pop.clone();
-    window.on_dismiss(move || pop.close());
+    let c = ctx.clone();
+    window.on_dismiss(move || c.cancel_pop());
+    let c = ctx.clone();
+    window.on_not_now(move || c.cancel_pop());
+    let c = ctx.clone();
+    window.on_save_login(move || c.save_offered_login());
+    let c = ctx.clone();
+    window.on_pick_login(move |id| c.fill_login(id));
     let c = ctx.clone();
     window.on_toggle_history(move || {
         let vm = c.vm.borrow();
@@ -654,6 +834,8 @@ impl Shell {
         let pop_window = PopWindow::new()?;
         let history_rows = Rc::new(VecModel::<HistoryRowItem>::default());
         let download_rows = Rc::new(VecModel::<DownloadRowItem>::default());
+        let login_rows = Rc::new(VecModel::<LoginRowItem>::default());
+        pop_window.set_login_rows(ModelRc::from(login_rows.clone()));
         pop_window.set_history_rows(ModelRc::from(history_rows.clone()));
         pop_window.set_download_rows(ModelRc::from(download_rows.clone()));
         let pop = Pop {
@@ -664,9 +846,15 @@ impl Shell {
                 history: HistoryView::new(seq_base),
                 downloads: Vec::new(),
                 private: false,
+                offer: None,
+                login_tab: None,
+                login_rows: Vec::new(),
+                logins_loaded: false,
+                suppressed: None,
             })),
             history_rows,
             download_rows,
+            login_rows,
             icons: Rc::new(RefCell::new(IconCache::default())),
             ask: Rc::new(on_panels),
             host: Rc::new(RefCell::new(None)),
@@ -844,7 +1032,9 @@ impl Shell {
             c.pop.toggle(PopMode::Downloads, vm.tabs());
         });
         let c = ctx.clone();
-        window.on_dismiss_pop(move || c.pop.close());
+        window.on_dismiss_pop(move || c.cancel_pop());
+        let c = ctx.clone();
+        window.on_show_logins(move || c.open_logins());
         wire_pop(&pop_window, &ctx);
         let c = ctx.clone();
         window.on_zoom_in(move || c.act(|m| m.zoom(ZoomAction::In)));
@@ -932,12 +1122,15 @@ impl Shell {
                 .pop
                 .on_history((seq, limit, offset, entries), vm.tabs()),
             panels::Reply::Downloads(list) => self.pop.on_downloads(list, vm.tabs()),
+            panels::Reply::Logins { tab, entries, .. } => {
+                self.pop.on_logins(tab, &entries, vm.tabs());
+            }
         }
     }
 
     /// A click on the page while a panel shows (reported by the native host).
     pub fn pop_outside(&self) {
-        self.pop.close();
+        self.ctx.cancel_pop();
     }
 
     /// Whether the history or downloads panel is open.
@@ -945,9 +1138,9 @@ impl Shell {
         self.pop.is_open()
     }
 
-    /// Closes the history / downloads panel.
+    /// Closes the open panel (the save prompt counts as "Not now").
     pub fn pop_close(&self) {
-        self.pop.close();
+        self.ctx.cancel_pop();
     }
 
     /// An answer from the suggestion worker; answers for older text are dropped.
@@ -1154,6 +1347,9 @@ impl Shell {
             self.pop.close();
         }
         self.sync_fullscreen();
+        // A tab with a submitted login shows the save prompt (not while the
+        // address field is open, in full screen or over another panel).
+        self.pop.sync_login_prompt(&self.vm.borrow());
     }
 
     /// Tells the native host when the active page entered or left full screen.
@@ -1264,6 +1460,7 @@ fn render(
     ui.set_zoom_percent(i32::from(vm.zoom_percent()));
     ui.set_bookmarked(vm.is_bookmarked());
     ui.set_can_bookmark(vm.can_bookmark());
+    ui.set_login_key(vm.login_key_visible());
     let menu = vm.menu();
     ui.set_menu_open(menu.is_some());
     ui.set_menu_pinned(menu.is_some_and(|m| m.pinned));

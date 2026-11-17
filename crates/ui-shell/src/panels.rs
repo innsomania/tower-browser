@@ -1,7 +1,8 @@
-//! The history panel (⌘Y) and the downloads panel (the right pill's download
-//! button, ⌘⌥L): the logic behind them without any window.
+//! The history panel (⌘Y), the downloads panel (the right pill's download
+//! button, ⌘⌥L) and the two saved-login popovers (the save prompt and the
+//! key button's list): the logic behind them without any window.
 //!
-//! Both panels live in one overlay window per browser window (`PopWindow` in
+//! All panels live in one overlay window per browser window (`PopWindow` in
 //! `ui/shell.slint`, hosted by `chrome_native::pop_install`), one at a time.
 //! This module holds what can be tested without a window:
 //!
@@ -11,6 +12,11 @@
 //!   buttons a row has ([`row_actions`]), the combined progress ring on the
 //!   right pill's download icon ([`ring_state`], [`ring_path`]), and the
 //!   arguments of "Show in Finder" / "open" ([`reveal_args`], [`open_args`]);
+//! * the saved logins: the save prompt's text ([`save_prompt_title`],
+//!   [`PASSWORD_DOTS`]: the UI never receives a password), when the key
+//!   button shows ([`key_button_visible`]) and the rows of its list
+//!   ([`login_rows`]); the list is read on the worker
+//!   ([`Request::Logins`] / [`Reply::Logins`]), never on the UI thread;
 //! * the panel sizes ([`layout`]) the native host and the tests share;
 //! * the worker ([`spawn_worker`]) that talks to app-core on the core thread,
 //!   never on the UI thread. It polls the downloads about every 500 ms while
@@ -26,7 +32,9 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-use app_core::{BrowserHandle, DownloadInfo, DownloadState, HistoryEntry, HistoryRange, WindowId};
+use app_core::{
+    BrowserHandle, DownloadInfo, DownloadState, HistoryEntry, HistoryRange, LoginEntry, WindowId,
+};
 use tokio::sync::mpsc;
 
 use crate::view_model::short_domain;
@@ -52,6 +60,10 @@ pub enum PopMode {
     History,
     /// The downloads (the right pill's download button, ⌘⌥L).
     Downloads,
+    /// "Save password for …?" after a login was submitted.
+    SaveLogin,
+    /// The saved logins of the site (the key button in the address field).
+    Logins,
 }
 
 /// Whether a window lists the history (not private, not protected).
@@ -64,6 +76,67 @@ pub fn history_available(private: bool) -> bool {
 #[must_use]
 pub fn downloads_available(private: bool) -> bool {
     !private
+}
+
+// ----------------------------------------------------------- saved logins
+
+/// The password in the save prompt: always the same dots, whatever the
+/// length. The UI never receives the password.
+pub const PASSWORD_DOTS: &str = "••••••••";
+
+/// Shown for a saved login without a user name.
+pub const NO_USERNAME_LABEL: &str = "No user name";
+
+/// Shown in the key button's list when the site has no saved login any more.
+pub const NO_LOGINS_NOTE: &str = "No saved passwords for this site";
+
+/// Whether the key button shows in the address field: the page has a login
+/// form and saved logins exist for the site (`logins_available`), and the
+/// window is not protected. A private window shows it (filling is allowed
+/// there); only saving is not.
+#[must_use]
+pub fn key_button_visible(logins_available: bool, protected: bool) -> bool {
+    logins_available && !protected
+}
+
+/// The title of the save prompt for the login typed on `origin`: "Save
+/// password for example.com?", or "Update password for example.com?" when the
+/// user name is already saved with another password.
+#[must_use]
+pub fn save_prompt_title(origin: &str, update: bool) -> String {
+    let domain = short_domain(origin);
+    let site = if domain.is_empty() {
+        "this site"
+    } else {
+        domain.as_str()
+    };
+    let verb = if update { "Update" } else { "Save" };
+    format!("{verb} password for {site}?")
+}
+
+/// One row of the key button's list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginRow {
+    /// Storage id; `fill_login` takes it.
+    pub id: i64,
+    /// What the row shows: the user name, or [`NO_USERNAME_LABEL`].
+    pub label: String,
+}
+
+/// The rows for the saved logins of a site, in the order given.
+#[must_use]
+pub fn login_rows(entries: &[LoginEntry]) -> Vec<LoginRow> {
+    entries
+        .iter()
+        .map(|e| LoginRow {
+            id: e.id,
+            label: if e.username.trim().is_empty() {
+                NO_USERNAME_LABEL.to_owned()
+            } else {
+                e.username.clone()
+            },
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------- layout
@@ -89,6 +162,22 @@ pub mod layout {
     pub const DOWNLOADS_EMPTY: f64 = 130.0;
     /// Padding under the downloads list.
     pub const DOWNLOADS_PAD_BOTTOM: f64 = 8.0;
+    /// Width of the two saved-login popovers.
+    pub const LOGIN_WIDTH: f64 = 340.0;
+    /// Distance of the saved-login popovers from the window's top edge.
+    pub const LOGIN_TOP: f64 = 56.0;
+    /// Height of the save prompt (title, user name, password, buttons).
+    pub const SAVE_LOGIN_HEIGHT: f64 = 196.0;
+    /// Header of the key button's list.
+    pub const LOGINS_HEADER: f64 = 46.0;
+    /// Height of one login row.
+    pub const LOGIN_ROW: f64 = 44.0;
+    /// Rows shown before the list scrolls.
+    pub const LOGINS_VISIBLE: usize = 6;
+    /// Height of the list's body when it is empty.
+    pub const LOGINS_EMPTY: f64 = 60.0;
+    /// Padding under the list.
+    pub const LOGINS_PAD_BOTTOM: f64 = 8.0;
     /// History panel's widest width.
     pub const HISTORY_MAX_WIDTH: f64 = 640.0;
     /// Distance of the history panel from the window's top edge.
@@ -114,7 +203,9 @@ pub mod layout {
     }
 
     /// Where the panel `mode` goes in a window `win_w` x `win_h` wide, with
-    /// `rows` downloads listed (ignored for the history).
+    /// `rows` downloads or logins listed (ignored for the history and the
+    /// save prompt). The two login popovers hang under the middle of the top
+    /// bar, where the address field opens.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
     pub fn frame(mode: PopMode, rows: usize, win_w: f64, win_h: f64) -> Frame {
@@ -131,6 +222,25 @@ pub mod layout {
                     top: DOWNLOADS_TOP,
                     width,
                     height: DOWNLOADS_HEADER + body + DOWNLOADS_PAD_BOTTOM,
+                }
+            }
+            PopMode::SaveLogin | PopMode::Logins => {
+                let width = LOGIN_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
+                let height = if mode == PopMode::SaveLogin {
+                    SAVE_LOGIN_HEIGHT
+                } else {
+                    let body = if rows == 0 {
+                        LOGINS_EMPTY
+                    } else {
+                        rows.min(LOGINS_VISIBLE) as f64 * LOGIN_ROW
+                    };
+                    LOGINS_HEADER + body + LOGINS_PAD_BOTTOM
+                };
+                Frame {
+                    left: ((win_w - width) / 2.0).max(0.0),
+                    top: LOGIN_TOP,
+                    width,
+                    height,
                 }
             }
             PopMode::History => {
@@ -682,6 +792,14 @@ pub enum Request {
     /// A panel of the window opened (true) or closed (false): the downloads
     /// poll fast while one is open.
     Visible(bool),
+    /// The saved logins for the page of tab `tab` at `url` (the key button's
+    /// list); answered with [`Reply::Logins`] to the asking window.
+    Logins {
+        /// The tab's id.
+        tab: u64,
+        /// The tab's address.
+        url: String,
+    },
 }
 
 /// What the worker answers.
@@ -700,6 +818,15 @@ pub enum Reply {
     },
     /// The downloads, newest first (to every window, when they changed or were asked for).
     Downloads(Vec<DownloadInfo>),
+    /// The saved logins for a tab's page (only to the window that asked).
+    Logins {
+        /// The tab's id, as asked.
+        tab: u64,
+        /// The address, as asked.
+        url: String,
+        /// The saved user names, never the passwords.
+        entries: Vec<LoginEntry>,
+    },
 }
 
 /// Sends requests to the worker.
@@ -752,6 +879,12 @@ pub fn spawn_worker(
                                 entries,
                             },
                         );
+                        continue;
+                    }
+                    Request::Logins { tab, url } => {
+                        let view = app_core::TabId(tab).view();
+                        let entries = handle.logins_for(view, &url).await.unwrap_or_default();
+                        sink(Some(window), Reply::Logins { tab, url, entries });
                         continue;
                     }
                     Request::DeleteUrl(url) => {
@@ -850,6 +983,86 @@ mod tests {
             error: None,
             live,
         }
+    }
+
+    #[test]
+    fn the_save_prompt_names_the_short_domain() {
+        assert_eq!(
+            save_prompt_title("https://www.example.com", false),
+            "Save password for example.com?"
+        );
+        assert_eq!(
+            save_prompt_title("https://accounts.example.com:8443", true),
+            "Update password for accounts.example.com?"
+        );
+        assert_eq!(
+            save_prompt_title("http://localhost:3000", false),
+            "Save password for localhost?"
+        );
+        assert_eq!(save_prompt_title("", false), "Save password for this site?");
+        // The prompt never holds a real password.
+        assert!(PASSWORD_DOTS.chars().all(|c| c == '•'));
+    }
+
+    #[test]
+    fn the_key_button_shows_with_a_form_and_logins_but_never_when_protected() {
+        // A normal window.
+        assert!(key_button_visible(true, false));
+        assert!(!key_button_visible(false, false));
+        // A private window is not protected: filling is allowed there, so it
+        // looks the same as a normal one.
+        assert!(key_button_visible(true, false));
+        // A protected window never shows it.
+        assert!(!key_button_visible(true, true));
+        assert!(!key_button_visible(false, true));
+    }
+
+    #[test]
+    fn login_rows_show_the_user_name_or_a_placeholder() {
+        let entries = [
+            LoginEntry {
+                id: 7,
+                username: "ann@example.com".into(),
+            },
+            LoginEntry {
+                id: 3,
+                username: "  ".into(),
+            },
+        ];
+        assert_eq!(
+            login_rows(&entries),
+            [
+                LoginRow {
+                    id: 7,
+                    label: "ann@example.com".into()
+                },
+                LoginRow {
+                    id: 3,
+                    label: NO_USERNAME_LABEL.into()
+                },
+            ]
+        );
+        assert!(login_rows(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_login_popovers_hang_under_the_top_bar_and_fit_small_windows() {
+        let save = layout::frame(PopMode::SaveLogin, 0, 1100.0, 760.0);
+        assert!((save.left - (1100.0 - layout::LOGIN_WIDTH) / 2.0).abs() < 1e-9);
+        assert!((save.top - layout::LOGIN_TOP).abs() < 1e-9);
+        assert!((save.height - layout::SAVE_LOGIN_HEIGHT).abs() < 1e-9);
+        let two = layout::frame(PopMode::Logins, 2, 1100.0, 760.0);
+        let none = layout::frame(PopMode::Logins, 0, 1100.0, 760.0);
+        let many = layout::frame(PopMode::Logins, 40, 1100.0, 760.0);
+        assert!(none.height < two.height);
+        assert!(
+            (many.height
+                - (layout::LOGINS_HEADER + 6.0 * layout::LOGIN_ROW + layout::LOGINS_PAD_BOTTOM))
+                .abs()
+                < 1e-9
+        );
+        let small = layout::frame(PopMode::SaveLogin, 0, 300.0, 400.0);
+        assert!(small.left >= 0.0 && small.width <= 300.0 - 2.0 * layout::MARGIN);
     }
 
     #[test]

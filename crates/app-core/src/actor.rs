@@ -216,6 +216,19 @@ pub(crate) enum Request {
         url: String,
         reply: Reply<Option<String>>,
     },
+    SaveLoginOffer {
+        id: TabId,
+        reply: Reply<bool>,
+    },
+    DismissLoginOffer {
+        id: TabId,
+        reply: Reply<()>,
+    },
+    FillLogin {
+        id: TabId,
+        login_id: i64,
+        reply: Reply<bool>,
+    },
     SavedLogins {
         reply: Reply<Vec<LoginSummary>>,
     },
@@ -450,6 +463,13 @@ pub(crate) struct Actor {
     bookmarked: HashSet<String>,
     /// The password key, loaded from the key store on the first password call.
     password_key: Option<core_passwords::Key>,
+    /// Origins that have at least one saved login (kept in step with storage,
+    /// so the tab list never queries it and never needs the key).
+    login_origins: HashSet<String>,
+    /// Views whose page reported a login form, with the origin it was on.
+    login_forms: HashMap<ViewId, String>,
+    /// Logins waiting for the user's "Save" (passwords stay in memory only).
+    login_offers: HashMap<ViewId, passwords::PendingLogin>,
     /// Current tab list for [`crate::BrowserHandle::watch_tabs`].
     tabs_tx: watch::Sender<Vec<TabInfo>>,
 }
@@ -499,6 +519,9 @@ impl Actor {
             fullscreen: HashSet::new(),
             bookmarked: bookmarked_set(&storage),
             password_key: None,
+            login_origins: passwords::login_origins_of(&storage),
+            login_forms: HashMap::new(),
+            login_offers: HashMap::new(),
             tabs_tx: watch::channel(Vec::new()).0,
             config,
             search,
@@ -625,6 +648,7 @@ impl Actor {
             self.muted.remove(&view);
             // The views are closed with the window: nothing to tell them.
             self.fullscreen.remove(&view);
+            self.forget_login_state(view);
         }
         cmds.push(EngineCommand::CloseWindow { window });
         if gone.private && !self.windows.has_private() {
@@ -1189,6 +1213,7 @@ impl Actor {
                 let result = self.tab_op(true, id, |t| t.close(id));
                 self.last_use.remove(&id);
                 self.privacy.reset_view(id.view());
+                self.forget_login_state(id.view());
                 let _ = reply.send(result);
             }
             Request::Activate { id, reply } => {
@@ -1341,11 +1366,27 @@ impl Actor {
             } => {
                 let _ = reply.send(self.login_password(view, id, &url));
             }
+            Request::SaveLoginOffer { id, reply } => {
+                let _ = reply.send(self.save_login_offer(id));
+            }
+            Request::DismissLoginOffer { id, reply } => {
+                self.login_offers.remove(&id.view());
+                let _ = reply.send(Ok(()));
+            }
+            Request::FillLogin {
+                id,
+                login_id,
+                reply,
+            } => {
+                let _ = reply.send(self.fill_login(id, login_id));
+            }
             Request::SavedLogins { reply } => {
                 let _ = reply.send(self.saved_logins());
             }
             Request::DeleteLogin { id, reply } => {
-                let _ = reply.send(self.storage.delete_login(id).map_err(AppError::from));
+                let result = self.storage.delete_login(id).map_err(AppError::from);
+                self.refresh_login_origins();
+                let _ = reply.send(result);
             }
             Request::SearchEngine { reply } => {
                 let _ = reply.send(Ok(self.search.clone()));
@@ -1625,6 +1666,8 @@ impl Actor {
                 muted: self.muted.contains(&t.id.view()),
                 fullscreen: self.fullscreen.contains(&t.id.view()),
                 bookmarked: self.bookmarked.contains(t.url.as_str()),
+                logins_available: self.logins_available(w.protected, t.id.view(), &t.url),
+                login_offer: self.login_offers.get(&t.id.view()).map(|p| p.offer()),
             })
             .collect()
     }
@@ -1649,8 +1692,17 @@ impl Actor {
                 self.find.remove(view);
                 self.muted.remove(view);
                 self.fullscreen.remove(view);
+                self.forget_login_state(*view);
             }
-            EngineEvent::UrlChanged { view, .. } => self.sync_zoom(*view, false),
+            EngineEvent::LoadStarted { view, .. } => {
+                // A new page: its login form is not known yet.
+                self.login_forms.remove(view);
+                self.sync_login_state(*view);
+            }
+            EngineEvent::UrlChanged { view, .. } => {
+                self.sync_zoom(*view, false);
+                self.sync_login_state(*view);
+            }
             EngineEvent::LoadFinished { view, .. } => {
                 self.sync_zoom(*view, true);
                 self.resend_mute(*view);
@@ -1698,6 +1750,13 @@ impl Actor {
                     self.fullscreen.remove(view);
                 }
             }
+            EngineEvent::LoginFormSeen { view } => self.on_login_form_seen(*view),
+            EngineEvent::LoginSubmitted {
+                view,
+                url,
+                username,
+                password,
+            } => self.on_login_submitted(*view, url, username, password),
             EngineEvent::NewViewRequested { opener, url } => {
                 self.open_background(*opener, url.clone(), "requested view");
             }
