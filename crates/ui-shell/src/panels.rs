@@ -1,0 +1,1181 @@
+//! The history panel (⌘Y) and the downloads panel (the right pill's download
+//! button, ⌘⌥L): the logic behind them without any window.
+//!
+//! Both panels live in one overlay window per browser window (`PopWindow` in
+//! `ui/shell.slint`, hosted by `chrome_native::pop_install`), one at a time.
+//! This module holds what can be tested without a window:
+//!
+//! * the history list: day grouping ([`day_label`]), paging and search with
+//!   stale answers dropped by sequence number ([`HistoryView`]);
+//! * the downloads: status text ([`download_status`], [`format_size`]), which
+//!   buttons a row has ([`row_actions`]), the combined progress ring on the
+//!   right pill's download icon ([`ring_state`], [`ring_path`]), and the
+//!   arguments of "Show in Finder" / "open" ([`reveal_args`], [`open_args`]);
+//! * the panel sizes ([`layout`]) the native host and the tests share;
+//! * the worker ([`spawn_worker`]) that talks to app-core on the core thread,
+//!   never on the UI thread. It polls the downloads about every 500 ms while
+//!   one is live or a panel is open, and every 2 s otherwise (a cheap query
+//!   that only notices a new download, so the ring can start by itself).
+//!
+//! Private and protected windows show no history and no downloads
+//! ([`history_available`], [`downloads_available`]); their panels only show a
+//! note ([`PRIVATE_HISTORY_NOTE`], [`PRIVATE_DOWNLOADS_NOTE`]).
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::Path;
+use std::time::Duration;
+
+use app_core::{BrowserHandle, DownloadInfo, DownloadState, HistoryEntry, HistoryRange, WindowId};
+use tokio::sync::mpsc;
+
+use crate::view_model::short_domain;
+
+/// Pages shown per history page ("Show more" loads the next ones).
+pub const PAGE: usize = 100;
+/// Downloads listed in the panel.
+pub const DOWNLOAD_LIMIT: usize = 20;
+/// Poll interval while a download is live or a panel is open.
+pub const POLL: Duration = Duration::from_millis(500);
+/// Poll interval otherwise (only notices a new download).
+pub const IDLE_POLL: Duration = Duration::from_secs(2);
+
+/// Shown in the history panel of a private or protected window.
+pub const PRIVATE_HISTORY_NOTE: &str = "History is not saved in this window";
+/// Shown in the downloads panel of a private or protected window.
+pub const PRIVATE_DOWNLOADS_NOTE: &str = "Downloads are off in this window";
+
+/// Which panel is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopMode {
+    /// The history (⌘Y).
+    History,
+    /// The downloads (the right pill's download button, ⌘⌥L).
+    Downloads,
+}
+
+/// Whether a window lists the history (not private, not protected).
+#[must_use]
+pub fn history_available(private: bool) -> bool {
+    !private
+}
+
+/// Whether a window lists downloads (they are refused in private and protected windows).
+#[must_use]
+pub fn downloads_available(private: bool) -> bool {
+    !private
+}
+
+// ---------------------------------------------------------------- layout
+
+/// Sizes of the overlay panels, in logical pixels from the main window's
+/// top-left corner. The native host and the tests use the same numbers.
+pub mod layout {
+    use super::PopMode;
+
+    /// Downloads panel width (`design/mockups/downloads.html`: 380).
+    pub const DOWNLOADS_WIDTH: f64 = 380.0;
+    /// Distance of the downloads panel from the window's top edge (mockup: 56).
+    pub const DOWNLOADS_TOP: f64 = 56.0;
+    /// Distance of the downloads panel from the window's right edge (mockup: 14).
+    pub const DOWNLOADS_RIGHT: f64 = 14.0;
+    /// Downloads panel header height.
+    pub const DOWNLOADS_HEADER: f64 = 46.0;
+    /// Height of one download row.
+    pub const DOWNLOAD_ROW: f64 = 58.0;
+    /// Rows shown before the list scrolls.
+    pub const DOWNLOADS_VISIBLE: usize = 7;
+    /// Height of the body when there is no download (the empty state).
+    pub const DOWNLOADS_EMPTY: f64 = 130.0;
+    /// Padding under the downloads list.
+    pub const DOWNLOADS_PAD_BOTTOM: f64 = 8.0;
+    /// History panel's widest width.
+    pub const HISTORY_MAX_WIDTH: f64 = 640.0;
+    /// Distance of the history panel from the window's top edge.
+    pub const HISTORY_TOP: f64 = 70.0;
+    /// Room kept free below the history panel and at the window's sides.
+    pub const MARGIN: f64 = 20.0;
+    /// History panel's smallest and largest height.
+    pub const HISTORY_MIN_HEIGHT: f64 = 240.0;
+    /// See [`HISTORY_MIN_HEIGHT`].
+    pub const HISTORY_MAX_HEIGHT: f64 = 640.0;
+
+    /// A rectangle from the window's top-left corner.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Frame {
+        /// Distance from the window's left edge.
+        pub left: f64,
+        /// Distance from the window's top edge.
+        pub top: f64,
+        /// Width.
+        pub width: f64,
+        /// Height.
+        pub height: f64,
+    }
+
+    /// Where the panel `mode` goes in a window `win_w` x `win_h` wide, with
+    /// `rows` downloads listed (ignored for the history).
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn frame(mode: PopMode, rows: usize, win_w: f64, win_h: f64) -> Frame {
+        match mode {
+            PopMode::Downloads => {
+                let width = DOWNLOADS_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
+                let body = if rows == 0 {
+                    DOWNLOADS_EMPTY
+                } else {
+                    rows.min(DOWNLOADS_VISIBLE) as f64 * DOWNLOAD_ROW
+                };
+                Frame {
+                    left: (win_w - DOWNLOADS_RIGHT - width).max(0.0),
+                    top: DOWNLOADS_TOP,
+                    width,
+                    height: DOWNLOADS_HEADER + body + DOWNLOADS_PAD_BOTTOM,
+                }
+            }
+            PopMode::History => {
+                let width = HISTORY_MAX_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
+                let room = win_h - HISTORY_TOP - MARGIN;
+                Frame {
+                    left: ((win_w - width) / 2.0).max(0.0),
+                    top: HISTORY_TOP,
+                    width,
+                    height: room.clamp(HISTORY_MIN_HEIGHT, HISTORY_MAX_HEIGHT),
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- history
+
+const HOUR_MS: i64 = 3_600_000;
+const DAY_MS: i64 = 24 * HOUR_MS;
+
+/// Days since 1970-01-01 for a Unix-millisecond time shifted to local time.
+fn local_day(ms: i64, utc_offset_ms: i64) -> i64 {
+    ms.saturating_add(utc_offset_ms).div_euclid(DAY_MS)
+}
+
+/// Year, month (1-12) and day of month of a day count since 1970-01-01.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    // Howard Hinnant's algorithm.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = u32::try_from(doy - (153 * mp + 2) / 5 + 1).unwrap_or(1);
+    let month = u32::try_from(if mp < 10 { mp + 3 } else { mp - 9 }).unwrap_or(1);
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// The group title of a visit: "Today", "Yesterday", else the date ("Mon, 5 Jan",
+/// with the year when it is not this year's). `utc_offset_ms` is the local
+/// time zone's offset.
+#[must_use]
+pub fn day_label(visit_ms: i64, now_ms: i64, utc_offset_ms: i64) -> String {
+    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let day = local_day(visit_ms, utc_offset_ms);
+    let today = local_day(now_ms, utc_offset_ms);
+    if day == today {
+        return "Today".to_owned();
+    }
+    if day == today - 1 {
+        return "Yesterday".to_owned();
+    }
+    let (year, month, of_month) = civil_from_days(day);
+    // 1970-01-01 was a Thursday.
+    let weekday = WEEKDAYS[usize::try_from((day + 4).rem_euclid(7)).unwrap_or(0)];
+    let month_name = MONTHS[usize::try_from(month - 1).unwrap_or(0).min(11)];
+    let this_year = civil_from_days(today).0;
+    if year == this_year {
+        format!("{weekday}, {of_month} {month_name}")
+    } else {
+        format!("{weekday}, {of_month} {month_name} {year}")
+    }
+}
+
+/// "14:05": the local time of day of a visit.
+#[must_use]
+pub fn time_label(visit_ms: i64, utc_offset_ms: i64) -> String {
+    let minutes = visit_ms.saturating_add(utc_offset_ms).rem_euclid(DAY_MS) / 60_000;
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// What one list line of the history panel is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    /// A day heading.
+    Day,
+    /// One visited page.
+    Page,
+    /// The "Show more" line.
+    More,
+}
+
+/// One line of the history list as the panel shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryItem {
+    /// What the line is.
+    pub kind: ItemKind,
+    /// The day heading, or the page title (the address when it has none).
+    pub title: String,
+    /// The page's domain (pages only).
+    pub domain: String,
+    /// Local time of the latest visit (pages only).
+    pub time: String,
+    /// The page address (pages only); what a click opens and ✕ deletes.
+    pub url: String,
+}
+
+/// The history list's state: what is loaded, the search text and the
+/// sequence number that makes stale answers harmless.
+#[derive(Debug, Default)]
+pub struct HistoryView {
+    seq: u64,
+    query: String,
+    entries: Vec<HistoryEntry>,
+    more: bool,
+    /// Whether the first answer for the current query has arrived.
+    loaded: bool,
+}
+
+/// What the history list asks the worker for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryAsk {
+    /// Sequence number; the answer carries it back.
+    pub seq: u64,
+    /// Search text (empty: the plain list).
+    pub query: String,
+    /// At most this many pages.
+    pub limit: usize,
+    /// Skip this many (plain list only).
+    pub offset: usize,
+}
+
+impl HistoryView {
+    /// An empty list; `seq_base` keeps sequence numbers apart between windows.
+    #[must_use]
+    pub fn new(seq_base: u64) -> Self {
+        Self {
+            seq: seq_base,
+            ..Self::default()
+        }
+    }
+
+    fn ask(&mut self, limit: usize, offset: usize) -> HistoryAsk {
+        self.seq += 1;
+        HistoryAsk {
+            seq: self.seq,
+            query: self.query.clone(),
+            limit,
+            offset,
+        }
+    }
+
+    /// The panel opens: forget the old list and the search text, ask for the first page.
+    pub fn open(&mut self) -> HistoryAsk {
+        self.query.clear();
+        self.restart()
+    }
+
+    /// Asks for the first page of the current query again (after a clear).
+    pub fn restart(&mut self) -> HistoryAsk {
+        self.entries.clear();
+        self.more = false;
+        self.loaded = false;
+        self.ask(PAGE, 0)
+    }
+
+    /// The search text changed. The list stays until the answer arrives.
+    pub fn set_query(&mut self, text: &str) -> HistoryAsk {
+        text.clone_into(&mut self.query);
+        self.loaded = false;
+        self.ask(PAGE, 0)
+    }
+
+    /// "Show more": the next page of the plain list, or (a search has no
+    /// offset) a longer search. `None` when there is nothing more.
+    pub fn show_more(&mut self) -> Option<HistoryAsk> {
+        if !self.more {
+            return None;
+        }
+        let have = self.entries.len();
+        Some(if self.query.trim().is_empty() {
+            self.ask(PAGE, have)
+        } else {
+            self.ask(have + PAGE, 0)
+        })
+    }
+
+    /// An answer from the worker. Answers to anything but the latest request
+    /// are dropped (returns false); otherwise the list is replaced (offset 0)
+    /// or extended, and true is returned.
+    pub fn on_reply(
+        &mut self,
+        seq: u64,
+        limit: usize,
+        offset: usize,
+        entries: Vec<HistoryEntry>,
+    ) -> bool {
+        if seq != self.seq {
+            return false;
+        }
+        // A full page means there may be more (the plain list asks `limit`
+        // pages after `offset`; a search asks `limit` pages from the start).
+        self.more = limit > 0 && entries.len() >= limit;
+        if offset == 0 {
+            self.entries = entries;
+        } else {
+            self.entries.extend(entries);
+        }
+        self.loaded = true;
+        true
+    }
+
+    /// Forgets `url` locally (after ✕ asked the worker to delete it).
+    pub fn remove_url(&mut self, url: &str) {
+        self.entries.retain(|e| e.url.as_str() != url);
+    }
+
+    /// Whether the first answer for the current query is in.
+    #[must_use]
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    /// The current search text.
+    #[must_use]
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// Whether the list has no page.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The list lines: day headings, pages newest first, and "Show more" when
+    /// there are more pages. `utc_offset_ms` is the local time zone's offset.
+    #[must_use]
+    pub fn items(&self, now_ms: i64, utc_offset_ms: i64) -> Vec<HistoryItem> {
+        let mut sorted: Vec<&HistoryEntry> = self.entries.iter().collect();
+        // A search answers by relevance; the list always reads newest first.
+        sorted.sort_by_key(|e| std::cmp::Reverse(e.last_visit));
+        let mut out = Vec::with_capacity(sorted.len() + 8);
+        let mut last_day = None;
+        for entry in sorted {
+            let day = local_day(entry.last_visit, utc_offset_ms);
+            if last_day != Some(day) {
+                last_day = Some(day);
+                out.push(HistoryItem {
+                    kind: ItemKind::Day,
+                    title: day_label(entry.last_visit, now_ms, utc_offset_ms),
+                    domain: String::new(),
+                    time: String::new(),
+                    url: String::new(),
+                });
+            }
+            let url = entry.url.to_string();
+            let domain = short_domain(&url);
+            let title = if entry.title.trim().is_empty() {
+                if domain.is_empty() {
+                    url.clone()
+                } else {
+                    domain.clone()
+                }
+            } else {
+                entry.title.clone()
+            };
+            out.push(HistoryItem {
+                kind: ItemKind::Page,
+                title,
+                domain,
+                time: time_label(entry.last_visit, utc_offset_ms),
+                url,
+            });
+        }
+        if self.more {
+            out.push(HistoryItem {
+                kind: ItemKind::More,
+                title: "Show more".to_owned(),
+                domain: String::new(),
+                time: String::new(),
+                url: String::new(),
+            });
+        }
+        out
+    }
+}
+
+// -------------------------------------------------------------- downloads
+
+/// "3.2 MB": a size with decimal units (as Finder shows them), one decimal
+/// below 100 and none above, a trailing ".0" dropped.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 999.95 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    let number = if value >= 99.95 {
+        format!("{value:.0}")
+    } else {
+        let text = format!("{value:.1}");
+        text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
+    };
+    format!("{number} {}", UNITS[unit])
+}
+
+/// The status line of a download row.
+#[must_use]
+pub fn download_status(info: &DownloadInfo) -> String {
+    match info.state {
+        DownloadState::Completed => format_size(info.total.unwrap_or(info.received)),
+        DownloadState::Paused => "Paused".to_owned(),
+        DownloadState::Interrupted => "Interrupted".to_owned(),
+        DownloadState::Cancelled => "Cancelled".to_owned(),
+        DownloadState::Failed => match info.error.as_deref().map(str::trim) {
+            Some(error) if !error.is_empty() => format!("Failed: {error}"),
+            _ => "Failed".to_owned(),
+        },
+        DownloadState::InProgress => match info.total {
+            Some(total) if total > 0 => format!(
+                "{} of {}",
+                format_size(info.received.min(total)),
+                format_size(total)
+            ),
+            _ => format_size(info.received),
+        },
+    }
+}
+
+/// The share of one download received, when its size is known.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn progress_fraction(info: &DownloadInfo) -> Option<f64> {
+    match info.state {
+        DownloadState::Completed => Some(1.0),
+        _ => info
+            .total
+            .filter(|t| *t > 0)
+            .map(|t| (info.received as f64 / t as f64).clamp(0.0, 1.0)),
+    }
+}
+
+/// Whether a row is transferring or paused in this session (what the ring
+/// shows and what the fast poll waits for).
+fn is_live(info: &DownloadInfo) -> bool {
+    info.live
+        && matches!(
+            info.state,
+            DownloadState::InProgress | DownloadState::Paused
+        )
+}
+
+/// Whether any download is live.
+#[must_use]
+pub fn any_live(downloads: &[DownloadInfo]) -> bool {
+    downloads.iter().any(is_live)
+}
+
+/// What the ring on the right pill's download icon shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ring {
+    /// No download is live: no ring.
+    Hidden,
+    /// The combined progress of the live downloads (0..=1).
+    Known(f64),
+    /// A live download has no known size: a turning ring.
+    Unknown,
+}
+
+/// The ring for a list of downloads: the live ones' received bytes over their
+/// total bytes, or [`Ring::Unknown`] when one of them has no known total.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn ring_state(downloads: &[DownloadInfo]) -> Ring {
+    let live: Vec<&DownloadInfo> = downloads.iter().filter(|d| is_live(d)).collect();
+    if live.is_empty() {
+        return Ring::Hidden;
+    }
+    if live.iter().any(|d| d.total.is_none_or(|t| t == 0)) {
+        return Ring::Unknown;
+    }
+    let total: u64 = live.iter().filter_map(|d| d.total).sum();
+    let received: u64 = live
+        .iter()
+        .map(|d| d.received.min(d.total.unwrap_or(0)))
+        .sum();
+    Ring::Known((received as f64 / total as f64).clamp(0.0, 1.0))
+}
+
+/// The SVG path of the ring's arc in a 26 x 26 box (radius 12, starting at
+/// the top, clockwise) for `fraction` of a full turn. At least a small arc
+/// shows so a started download is visible; a full turn is two half circles.
+#[must_use]
+pub fn ring_path(fraction: f64) -> String {
+    let fraction = if fraction.is_nan() {
+        0.0
+    } else {
+        fraction.clamp(0.03, 1.0)
+    };
+    if fraction >= 0.999 {
+        return "M 13 1 A 12 12 0 1 1 13 25 A 12 12 0 1 1 13 1".to_owned();
+    }
+    let angle = fraction * std::f64::consts::TAU;
+    let (x, y) = (13.0 + 12.0 * angle.sin(), 13.0 - 12.0 * angle.cos());
+    let large = i32::from(angle > std::f64::consts::PI);
+    format!("M 13 1 A 12 12 0 {large} 1 {x:.3} {y:.3}")
+}
+
+/// Which buttons a download row has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowActions {
+    /// Pause (live and transferring).
+    pub pause: bool,
+    /// Resume (paused, or interrupted by an earlier session).
+    pub resume: bool,
+    /// Cancel (live).
+    pub cancel: bool,
+    /// "Show in Finder" (saved completely, with a path).
+    pub reveal: bool,
+    /// A click on the row opens the file (saved completely, with a path).
+    pub open: bool,
+}
+
+/// The buttons of a row.
+#[must_use]
+pub fn row_actions(info: &DownloadInfo) -> RowActions {
+    let saved = info.state == DownloadState::Completed && info.path.is_some();
+    RowActions {
+        pause: info.live && info.state == DownloadState::InProgress,
+        resume: (info.live && info.state == DownloadState::Paused)
+            || info.state == DownloadState::Interrupted,
+        cancel: info.live
+            && matches!(
+                info.state,
+                DownloadState::InProgress | DownloadState::Paused
+            ),
+        reveal: saved,
+        open: saved,
+    }
+}
+
+/// The file type badge of a row: the extension in capitals, at most four
+/// characters ("PDF"), or empty.
+#[must_use]
+pub fn extension_badge(file_name: &str) -> String {
+    Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.chars().take(4).collect::<String>().to_uppercase())
+        .unwrap_or_default()
+}
+
+/// Arguments of `open` that show `path` in Finder (`open -R <path>`). Only
+/// an absolute path is accepted, so the argument can never be taken for an
+/// option. The caller runs it without a shell ([`run_open`]).
+#[must_use]
+pub fn reveal_args(path: &Path) -> Option<Vec<OsString>> {
+    path.is_absolute()
+        .then(|| vec![OsString::from("-R"), path.as_os_str().to_owned()])
+}
+
+/// Arguments of `open` that open the file at `path` (`open <path>`), for an
+/// absolute path of a kind that is safe to open by a click. Programs and
+/// scripts are shown in Finder instead ([`open_or_reveal_args`]).
+#[must_use]
+pub fn open_args(path: &Path) -> Option<Vec<OsString>> {
+    (path.is_absolute() && !runs_code(path)).then(|| vec![path.as_os_str().to_owned()])
+}
+
+/// [`open_args`], or [`reveal_args`] for a file that would run code when
+/// opened (an app, a script, an installer): a click never starts those.
+#[must_use]
+pub fn open_or_reveal_args(path: &Path) -> Option<Vec<OsString>> {
+    open_args(path).or_else(|| reveal_args(path))
+}
+
+/// Whether opening the file would run code.
+fn runs_code(path: &Path) -> bool {
+    const RISKY: [&str; 24] = [
+        "app",
+        "command",
+        "sh",
+        "bash",
+        "zsh",
+        "csh",
+        "tool",
+        "pkg",
+        "mpkg",
+        "jar",
+        "scpt",
+        "scptd",
+        "workflow",
+        "action",
+        "terminal",
+        "py",
+        "pl",
+        "rb",
+        "php",
+        "webloc",
+        "inetloc",
+        "url",
+        "mobileconfig",
+        "osax",
+    ];
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_none_or(|e| RISKY.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Runs `/usr/bin/open` with `args`, without a shell, and does not wait.
+///
+/// # Errors
+/// When the process cannot be started.
+pub fn run_open(args: &[OsString]) -> std::io::Result<()> {
+    std::process::Command::new("/usr/bin/open")
+        .args(args)
+        .spawn()
+        .map(drop)
+}
+
+// ----------------------------------------------------------------- worker
+
+/// What the UI asks the panel worker for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// The history list or a search (see [`HistoryAsk`]).
+    History(HistoryAsk),
+    /// Remove one page from the history.
+    DeleteUrl(String),
+    /// Clear a time range of the history; `utc_offset_ms` is the local offset.
+    Clear {
+        /// Which visits.
+        range: HistoryRange,
+        /// The local time zone's offset from UTC, in ms.
+        utc_offset_ms: i64,
+    },
+    /// Refresh the downloads now.
+    Downloads,
+    /// Pause the live download with this storage row.
+    Pause(i64),
+    /// Resume the download with this storage row.
+    Resume(i64),
+    /// Cancel the download with this storage row.
+    Cancel(i64),
+    /// A panel of the window opened (true) or closed (false): the downloads
+    /// poll fast while one is open.
+    Visible(bool),
+}
+
+/// What the worker answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// A history page (only to the window that asked).
+    History {
+        /// The request's sequence number.
+        seq: u64,
+        /// The request's limit.
+        limit: usize,
+        /// The request's offset.
+        offset: usize,
+        /// The pages.
+        entries: Vec<HistoryEntry>,
+    },
+    /// The downloads, newest first (to every window, when they changed or were asked for).
+    Downloads(Vec<DownloadInfo>),
+}
+
+/// Sends requests to the worker.
+#[derive(Clone)]
+pub struct RequestSender {
+    tx: mpsc::UnboundedSender<(WindowId, Request)>,
+}
+
+impl RequestSender {
+    /// Queues `request` from `window`; requests are served in order.
+    pub fn send(&self, window: WindowId, request: Request) {
+        let _ = self.tx.send((window, request));
+    }
+}
+
+/// Starts the worker on the current tokio runtime. `sink` gets every answer
+/// with the window it belongs to (`None`: every window).
+pub fn spawn_worker(
+    handle: BrowserHandle,
+    sink: impl Fn(Option<WindowId>, Reply) + Send + Sync + 'static,
+) -> RequestSender {
+    let (tx, mut rx) = mpsc::unbounded_channel::<(WindowId, Request)>();
+    tokio::spawn(async move {
+        let mut visible: BTreeSet<WindowId> = BTreeSet::new();
+        let mut live = false;
+        let mut last: Option<Vec<DownloadInfo>> = None;
+        loop {
+            let wait = if live || !visible.is_empty() {
+                POLL
+            } else {
+                IDLE_POLL
+            };
+            let mut force = false;
+            match tokio::time::timeout(wait, rx.recv()).await {
+                Ok(None) => return,
+                Ok(Some((window, request))) => match request {
+                    Request::History(ask) => {
+                        let found = if ask.query.trim().is_empty() {
+                            handle.recent_history(ask.limit, ask.offset).await
+                        } else {
+                            handle.search_history(&ask.query, ask.limit).await
+                        };
+                        let entries = found.unwrap_or_default();
+                        sink(
+                            Some(window),
+                            Reply::History {
+                                seq: ask.seq,
+                                limit: ask.limit,
+                                offset: ask.offset,
+                                entries,
+                            },
+                        );
+                        continue;
+                    }
+                    Request::DeleteUrl(url) => {
+                        if let Ok(url) = url.parse() {
+                            let _ = handle.delete_history_url(&url).await;
+                        }
+                        continue;
+                    }
+                    Request::Clear {
+                        range,
+                        utc_offset_ms,
+                    } => {
+                        if let Err(err) = handle.clear_history(range, utc_offset_ms).await {
+                            eprintln!("oxira: clearing history failed: {err}");
+                        }
+                        continue;
+                    }
+                    Request::Visible(on) => {
+                        if on {
+                            visible.insert(window);
+                        } else {
+                            visible.remove(&window);
+                        }
+                        force = on;
+                    }
+                    Request::Downloads => force = true,
+                    Request::Pause(row) => {
+                        if let Err(err) = handle.pause_download(row).await {
+                            eprintln!("oxira: pause failed: {err}");
+                        }
+                        force = true;
+                    }
+                    Request::Resume(row) => {
+                        if let Err(err) = handle.resume_download(row).await {
+                            eprintln!("oxira: resume failed: {err}");
+                        }
+                        force = true;
+                    }
+                    Request::Cancel(row) => {
+                        if let Err(err) = handle.cancel_download(row).await {
+                            eprintln!("oxira: cancel failed: {err}");
+                        }
+                        force = true;
+                    }
+                },
+                Err(_) => {}
+            }
+            match handle.downloads(DOWNLOAD_LIMIT).await {
+                Ok(list) => {
+                    live = any_live(&list);
+                    if force || last.as_ref() != Some(&list) {
+                        last = Some(list.clone());
+                        sink(None, Reply::Downloads(list));
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    });
+    RequestSender { tx }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use app_core::Url;
+
+    use super::*;
+
+    const NOON: i64 = 1_704_196_800_000; // 2024-01-02 12:00 UTC, a Tuesday
+
+    fn entry(url: &str, title: &str, last_visit: i64) -> HistoryEntry {
+        HistoryEntry {
+            url: Url::parse(url).unwrap(),
+            title: title.to_owned(),
+            visit_count: 1,
+            last_visit,
+        }
+    }
+
+    fn download(
+        state: DownloadState,
+        received: u64,
+        total: Option<u64>,
+        live: bool,
+    ) -> DownloadInfo {
+        DownloadInfo {
+            row_id: 1,
+            url: "https://example.com/file.zip".to_owned(),
+            file_name: "file.zip".to_owned(),
+            path: Some(PathBuf::from("/Users/x/Downloads/file.zip")),
+            state,
+            received,
+            total,
+            error: None,
+            live,
+        }
+    }
+
+    #[test]
+    fn day_labels_today_yesterday_and_dates() {
+        assert_eq!(day_label(NOON - HOUR_MS, NOON, 0), "Today");
+        assert_eq!(day_label(NOON - DAY_MS, NOON, 0), "Yesterday");
+        assert_eq!(day_label(NOON - 2 * DAY_MS, NOON, 0), "Sun, 31 Dec 2023");
+        assert_eq!(day_label(NOON - 30 * DAY_MS, NOON, 0), "Sun, 3 Dec 2023");
+        // Same year: no year. 2024-01-02 minus nothing; use a date in 2024.
+        let march = NOON + 60 * DAY_MS; // 2024-03-02, Saturday
+        assert_eq!(day_label(march, march, 0), "Today");
+        assert_eq!(day_label(march - 10 * DAY_MS, march, 0), "Wed, 21 Feb");
+    }
+
+    #[test]
+    fn day_labels_follow_the_local_offset() {
+        // 23:30 UTC on the 1st is 02:30 on the 2nd in UTC+3: "Today" at noon of the 2nd.
+        let late = NOON - 13 * HOUR_MS + HOUR_MS / 2;
+        assert_eq!(day_label(late, NOON, 0), "Yesterday");
+        assert_eq!(day_label(late, NOON, 3 * HOUR_MS), "Today");
+    }
+
+    #[test]
+    fn time_labels_are_local_clock_times() {
+        assert_eq!(time_label(NOON, 0), "12:00");
+        assert_eq!(time_label(NOON + 5 * 60_000, 3 * HOUR_MS), "15:05");
+        assert_eq!(time_label(NOON, -13 * HOUR_MS), "23:00");
+    }
+
+    #[test]
+    fn history_items_group_by_day_newest_first() {
+        let mut view = HistoryView::new(0);
+        let ask = view.open();
+        let entries = vec![
+            entry("https://old.example/", "", NOON - 3 * DAY_MS),
+            entry("https://www.today.example/a", "Today A", NOON - HOUR_MS),
+            entry(
+                "https://yesterday.example/",
+                "Yesterday page",
+                NOON - DAY_MS,
+            ),
+            entry("https://today.example/b", "Today B", NOON - 2 * HOUR_MS),
+        ];
+        assert!(view.on_reply(ask.seq, ask.limit, ask.offset, entries));
+        let items = view.items(NOON, 0);
+        let shape: Vec<(ItemKind, &str)> =
+            items.iter().map(|i| (i.kind, i.title.as_str())).collect();
+        assert_eq!(
+            shape,
+            [
+                (ItemKind::Day, "Today"),
+                (ItemKind::Page, "Today A"),
+                (ItemKind::Page, "Today B"),
+                (ItemKind::Day, "Yesterday"),
+                (ItemKind::Page, "Yesterday page"),
+                (ItemKind::Day, "Sat, 30 Dec 2023"),
+                (ItemKind::Page, "old.example"),
+            ]
+        );
+        assert_eq!(items[1].domain, "today.example");
+        assert_eq!(items[1].time, "11:00");
+        assert_eq!(items[1].url, "https://www.today.example/a");
+    }
+
+    #[test]
+    fn stale_history_answers_are_dropped() {
+        let mut view = HistoryView::new(10);
+        let first = view.set_query("ru");
+        let second = view.set_query("rust");
+        assert!(second.seq > first.seq);
+        let old = vec![entry("https://ru.example/", "ru", 1)];
+        assert!(!view.on_reply(first.seq, first.limit, 0, old));
+        assert!(view.is_empty() && !view.is_loaded());
+        let new = vec![entry("https://rust.example/", "rust", 2)];
+        assert!(view.on_reply(second.seq, second.limit, 0, new));
+        assert!(view.is_loaded());
+        assert_eq!(view.items(NOON, 0).len(), 2); // a day heading and the page
+        // Another window's sequence numbers never collide.
+        assert_ne!(HistoryView::new(1 << 32).set_query("x").seq, second.seq);
+    }
+
+    #[test]
+    fn show_more_pages_the_plain_list_and_lengthens_a_search() {
+        let mut view = HistoryView::new(0);
+        let ask = view.open();
+        assert_eq!((ask.limit, ask.offset), (PAGE, 0));
+        let page: Vec<HistoryEntry> = (0..PAGE)
+            .map(|i| {
+                entry(
+                    &format!("https://e.example/{i}"),
+                    "",
+                    NOON - i64::try_from(i).unwrap(),
+                )
+            })
+            .collect();
+        assert!(view.on_reply(ask.seq, ask.limit, ask.offset, page));
+        assert_eq!(view.items(NOON, 0).last().unwrap().kind, ItemKind::More);
+        let more = view.show_more().unwrap();
+        assert_eq!((more.limit, more.offset), (PAGE, PAGE));
+        let tail = vec![entry("https://e.example/tail", "", 5)];
+        assert!(view.on_reply(more.seq, more.limit, more.offset, tail));
+        assert!(view.show_more().is_none(), "a short page is the last one");
+        assert_eq!(
+            view.items(NOON, 0)
+                .iter()
+                .filter(|i| i.kind == ItemKind::Page)
+                .count(),
+            PAGE + 1
+        );
+        // A search has no offset: it asks for a longer list.
+        let mut search = HistoryView::new(0);
+        let ask = search.set_query("e");
+        let full: Vec<HistoryEntry> = (0..PAGE)
+            .map(|i| {
+                entry(
+                    &format!("https://s.example/{i}"),
+                    "e",
+                    10 + i64::try_from(i).unwrap(),
+                )
+            })
+            .collect();
+        assert!(search.on_reply(ask.seq, ask.limit, 0, full));
+        let longer = search.show_more().unwrap();
+        assert_eq!((longer.limit, longer.offset), (2 * PAGE, 0));
+    }
+
+    #[test]
+    fn removing_a_url_drops_it_from_the_list() {
+        let mut view = HistoryView::new(0);
+        let ask = view.open();
+        view.on_reply(
+            ask.seq,
+            ask.limit,
+            0,
+            vec![
+                entry("https://a.example/", "A", 2),
+                entry("https://b.example/", "B", 1),
+            ],
+        );
+        view.remove_url("https://a.example/");
+        let pages: Vec<String> = view
+            .items(NOON, 0)
+            .into_iter()
+            .filter(|i| i.kind == ItemKind::Page)
+            .map(|i| i.title)
+            .collect();
+        assert_eq!(pages, ["B"]);
+    }
+
+    #[test]
+    fn private_and_protected_windows_have_no_history_or_downloads() {
+        assert!(history_available(false) && downloads_available(false));
+        assert!(!history_available(true) && !downloads_available(true));
+        assert_eq!(PRIVATE_HISTORY_NOTE, "History is not saved in this window");
+        assert_eq!(PRIVATE_DOWNLOADS_NOTE, "Downloads are off in this window");
+    }
+
+    #[test]
+    fn sizes_use_decimal_units() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(999), "999 B");
+        assert_eq!(format_size(1_000), "1 KB");
+        assert_eq!(format_size(3_200_000), "3.2 MB");
+        assert_eq!(format_size(10_000_000), "10 MB");
+        assert_eq!(format_size(512_345), "512 KB");
+        assert_eq!(format_size(1_500_000_000), "1.5 GB");
+        assert_eq!(format_size(999_960), "1 MB");
+    }
+
+    #[test]
+    fn status_text_per_state() {
+        let known = download(DownloadState::InProgress, 3_200_000, Some(10_000_000), true);
+        assert_eq!(download_status(&known), "3.2 MB of 10 MB");
+        let unknown = download(DownloadState::InProgress, 3_200_000, None, true);
+        assert_eq!(download_status(&unknown), "3.2 MB");
+        assert_eq!(
+            download_status(&download(DownloadState::Paused, 5, Some(10), true)),
+            "Paused"
+        );
+        assert_eq!(
+            download_status(&download(DownloadState::Cancelled, 5, Some(10), false)),
+            "Cancelled"
+        );
+        assert_eq!(
+            download_status(&download(
+                DownloadState::Completed,
+                10_000_000,
+                Some(10_000_000),
+                false
+            )),
+            "10 MB"
+        );
+        assert_eq!(
+            download_status(&download(DownloadState::Completed, 2_000_000, None, false)),
+            "2 MB"
+        );
+        let mut failed = download(DownloadState::Failed, 0, None, false);
+        assert_eq!(download_status(&failed), "Failed");
+        failed.error = Some("network lost".to_owned());
+        assert_eq!(download_status(&failed), "Failed: network lost");
+    }
+
+    #[test]
+    fn ring_fraction_known_unknown_and_combined() {
+        assert_eq!(ring_state(&[]), Ring::Hidden);
+        let done = download(DownloadState::Completed, 10, Some(10), false);
+        assert_eq!(ring_state(std::slice::from_ref(&done)), Ring::Hidden);
+        let half = download(DownloadState::InProgress, 5, Some(10), true);
+        assert_eq!(ring_state(std::slice::from_ref(&half)), Ring::Known(0.5));
+        // Several live downloads: received over total, summed (not the mean of the shares).
+        let small = download(DownloadState::InProgress, 10, Some(10), true);
+        let big = download(DownloadState::InProgress, 0, Some(90), true);
+        assert_eq!(ring_state(&[small, big, done.clone()]), Ring::Known(0.1));
+        // One without a known size makes the ring a turning one.
+        let unknown = download(DownloadState::InProgress, 7, None, true);
+        assert_eq!(ring_state(&[half, unknown]), Ring::Unknown);
+        // Stored but not live in this session: no ring.
+        let stale = download(DownloadState::InProgress, 5, Some(10), false);
+        assert_eq!(ring_state(&[stale]), Ring::Hidden);
+        assert!(!any_live(&[done]));
+    }
+
+    #[test]
+    fn ring_path_is_an_arc_from_the_top() {
+        assert_eq!(ring_path(0.5), "M 13 1 A 12 12 0 0 1 13.000 25.000");
+        let quarter = ring_path(0.25);
+        assert!(
+            quarter.starts_with("M 13 1 A 12 12 0 0 1 25.000 13.000"),
+            "{quarter}"
+        );
+        assert!(
+            ring_path(0.75).contains(" 1 1 "),
+            "a long arc sets the large-arc flag"
+        );
+        assert!(ring_path(1.0).contains("13 25 A"));
+        assert!(ring_path(0.0).starts_with("M 13 1 A 12 12 0 0 1"));
+    }
+
+    #[test]
+    fn row_buttons_follow_the_state() {
+        let running = row_actions(&download(DownloadState::InProgress, 1, Some(2), true));
+        assert_eq!(
+            running,
+            RowActions {
+                pause: true,
+                cancel: true,
+                ..RowActions::default()
+            }
+        );
+        let paused = row_actions(&download(DownloadState::Paused, 1, Some(2), true));
+        assert!(paused.resume && paused.cancel && !paused.pause);
+        let done = row_actions(&download(DownloadState::Completed, 2, Some(2), false));
+        assert!(done.reveal && done.open && !done.pause && !done.cancel);
+        let mut no_path = download(DownloadState::Completed, 2, Some(2), false);
+        no_path.path = None;
+        assert_eq!(row_actions(&no_path), RowActions::default());
+        let interrupted = row_actions(&download(DownloadState::Interrupted, 1, Some(2), false));
+        assert!(interrupted.resume && !interrupted.cancel);
+        assert_eq!(
+            row_actions(&download(DownloadState::Failed, 0, None, false)),
+            RowActions::default()
+        );
+    }
+
+    #[test]
+    fn show_in_finder_builds_open_dash_r_without_a_shell() {
+        let args = reveal_args(Path::new("/Users/x/Downloads/my file; rm -rf ~.zip")).unwrap();
+        assert_eq!(
+            args,
+            [
+                OsString::from("-R"),
+                OsString::from("/Users/x/Downloads/my file; rm -rf ~.zip")
+            ]
+        );
+        // The path is one argument: nothing is split or interpreted.
+        assert_eq!(args.len(), 2);
+        // A relative path (it could be taken for an option) is refused.
+        assert!(reveal_args(Path::new("-R")).is_none());
+        assert!(reveal_args(Path::new("file.zip")).is_none());
+    }
+
+    #[test]
+    fn clicking_a_row_opens_data_but_only_reveals_programs() {
+        let zip = Path::new("/Users/x/Downloads/a.zip");
+        assert_eq!(open_args(zip).unwrap(), [OsString::from(zip)]);
+        assert_eq!(open_or_reveal_args(zip), open_args(zip));
+        let app = Path::new("/Users/x/Downloads/Tool.APP");
+        assert!(open_args(app).is_none());
+        assert_eq!(
+            open_or_reveal_args(app).unwrap(),
+            [OsString::from("-R"), OsString::from(app)]
+        );
+        assert!(open_args(Path::new("/Users/x/Downloads/noext")).is_none());
+        assert!(open_args(Path::new("relative.pdf")).is_none());
+    }
+
+    #[test]
+    fn extension_badges() {
+        assert_eq!(extension_badge("report.pdf"), "PDF");
+        assert_eq!(extension_badge("archive.tar.gz"), "GZ");
+        assert_eq!(extension_badge("x.jpeg2000"), "JPEG");
+        assert_eq!(extension_badge("noext"), "");
+    }
+
+    #[test]
+    fn panel_frames_follow_the_mockup() {
+        use layout::*;
+        let downloads = frame(PopMode::Downloads, 2, 1100.0, 760.0);
+        assert_eq!(downloads.width, 380.0);
+        assert_eq!(downloads.left, 1100.0 - 14.0 - 380.0);
+        assert_eq!(downloads.top, 56.0);
+        assert_eq!(downloads.height, 46.0 + 2.0 * 58.0 + 8.0);
+        assert_eq!(
+            frame(PopMode::Downloads, 0, 1100.0, 760.0).height,
+            46.0 + 130.0 + 8.0
+        );
+        assert_eq!(
+            frame(PopMode::Downloads, 20, 1100.0, 760.0).height,
+            46.0 + 7.0 * 58.0 + 8.0
+        );
+        let history = frame(PopMode::History, 0, 1100.0, 760.0);
+        assert_eq!(history.width, 640.0);
+        assert_eq!(history.left, 230.0);
+        assert_eq!(history.height, 640.0);
+        let small = frame(PopMode::History, 0, 480.0, 400.0);
+        assert_eq!(small.width, 440.0);
+        assert_eq!(small.height, 310.0);
+    }
+}

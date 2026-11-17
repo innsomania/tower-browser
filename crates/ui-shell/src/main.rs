@@ -25,7 +25,7 @@
 //! Cmd+N new window, Cmd+Shift+N private window, Cmd+Shift+W close the window (the last one quits; the
 //! window you press it in is the one that acts), Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
 //! find bar replaces the island; Enter / Cmd+G next, Shift+Enter / Shift+Cmd+G previous, Esc or ✕
-//! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset, Cmd+P print (system print dialog), Cmd+Shift+T reopen the last closed tab, Cmd+D bookmark the page (again: remove the bookmark; the star at the left end of the right pill shows and does the same, dimmed on pages that cannot be bookmarked and in protected windows), Cmd+Option+B address field with the list of all bookmarks (the field emptied shows it too) (zoom is per site; a badge in the
+//! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset, Cmd+P print (system print dialog), Cmd+Shift+T reopen the last closed tab, Cmd+D bookmark the page (again: remove the bookmark; the star at the left end of the right pill shows and does the same, dimmed on pages that cannot be bookmarked and in protected windows), Cmd+Option+B address field with the list of all bookmarks (the field emptied shows it too), Cmd+Y history panel (search field, list by day, ✕ per row, "Clear history…"; again closes it), Cmd+Option+L or the download button in the right pill: downloads panel (a ring on the button shows the progress of live downloads; again closes it; Esc, a click on the page or opening the address field closes either panel) (zoom is per site; a badge in the
 //! right pill shows a level other than 100 % and a click on it resets).
 //!
 //! Tiles: a drag moves a tile (and its tabs) along the island, a right-click opens the tab menu in
@@ -44,6 +44,11 @@
 //! engine's suggestions) shows above the page, in its own transparent window
 //! (`chrome_native::panel_install`; the window is hidden and detached, and attached to the main window only while rows show); ↑/↓ select, Enter or a click opens, Esc closes. The searches run on
 //! the core thread (`suggest::spawn_worker`), never on the UI thread.
+//!
+//! The history and downloads panels (`panels`) share ONE more overlay window per browser window
+//! (`chrome_native::pop_install`, only one panel at a time); unlike the suggestion panel it is
+//! interactive (mouse and keyboard). Its worker (`panels::spawn_worker`, on the core thread) reads
+//! the history and polls the downloads; private and protected windows only show a note there.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -66,6 +71,7 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use ui_shell::CHROME_HEIGHT;
 use ui_shell::bridge::{Bridge, CommandSender, Event};
 use ui_shell::launch::{Options, USAGE};
+use ui_shell::panels;
 use ui_shell::suggest::{self, RequestSender};
 use ui_shell::theme::{self, Appearance};
 use ui_shell::ui::Shell;
@@ -114,6 +120,8 @@ struct Env {
     sender: CommandSender,
     /// Asks the suggestion worker (one for the app) for answers.
     suggest: RequestSender,
+    /// Asks the history / downloads worker (one for the app).
+    panels: panels::RequestSender,
     appearance: Appearance,
     system: Cell<SystemLook>,
     /// How many windows were opened so far (cascade offset, panel sequence base).
@@ -150,6 +158,8 @@ struct Core {
     sender: CommandSender,
     /// Asks the suggestion worker (same runtime) for answers.
     suggest: RequestSender,
+    /// Asks the history / downloads worker (same runtime).
+    panels: panels::RequestSender,
     restored: usize,
     /// The windows that exist at start, with their private flag.
     windows: Vec<(WindowId, bool)>,
@@ -307,6 +317,23 @@ fn start_core(
                         }
                     });
                 });
+                // History answers go to the window that asked, downloads to every window.
+                let panels = panels::spawn_worker(handle.clone(), |window, reply| {
+                    let _ = slint::invoke_from_event_loop(move || match window {
+                        Some(window) => {
+                            if let Some(win) = window_ui(window) {
+                                win.shell.panels_reply(reply);
+                            }
+                        }
+                        None => {
+                            let all: Vec<Rc<WindowUi>> =
+                                WINDOWS.with(|w| w.borrow().values().cloned().collect());
+                            for win in all {
+                                win.shell.panels_reply(reply.clone());
+                            }
+                        }
+                    });
+                });
                 let bridge = Bridge::spawn(handle, |event| {
                     // Hand the event to the UI thread; no polling.
                     let _ = slint::invoke_from_event_loop(move || on_event(event));
@@ -314,6 +341,7 @@ fn start_core(
                 let _ = ready_tx.send(Ok((
                     bridge.sender(),
                     suggest,
+                    panels,
                     report.restored_tabs,
                     windows,
                     appearance,
@@ -326,9 +354,10 @@ fn start_core(
         })
         .map_err(|e| e.to_string())?;
     match ready_rx.recv() {
-        Ok(Ok((sender, suggest, restored, windows, appearance))) => Ok(Core {
+        Ok(Ok((sender, suggest, panels, restored, windows, appearance))) => Ok(Core {
             sender,
             suggest,
+            panels,
             restored,
             windows,
             appearance,
@@ -474,6 +503,7 @@ fn run_windows(
     let env = Rc::new(Env {
         sender: core.sender.clone(),
         suggest: core.suggest.clone(),
+        panels: core.panels.clone(),
         appearance: core.appearance,
         system: Cell::new(SystemLook::read()),
         opened: Cell::new(0),
@@ -634,6 +664,55 @@ fn start_panel_host(
     // The timer's closure keeps itself alive until it stops.
 }
 
+/// Shows the history / downloads panel's window and, once it has a native
+/// handle, makes it the interactive overlay host (see `chrome_native::pop_install`).
+/// Nothing is visible until a panel opens.
+#[cfg(target_os = "macos")]
+fn start_pop_host(shell: &Rc<Shell>, key: chrome_native::WindowKey, look: chrome_native::Look) {
+    if let Err(err) = shell.pop_window.show() {
+        println!("pop panel: cannot show window: {err}");
+        return;
+    }
+    let timer = Rc::new(Timer::default());
+    let timer_in = timer.clone();
+    let tries = Cell::new(0u32);
+    let shell = shell.clone();
+    let look = RefCell::new(Some(look));
+    timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+        let handle = shell.pop_window.window().window_handle();
+        let Ok(wh) = handle.window_handle() else {
+            tries.set(tries.get() + 1);
+            if tries.get() >= 30 {
+                println!("pop panel: native handle unavailable");
+                timer_in.stop();
+            }
+            return;
+        };
+        timer_in.stop();
+        let (RawWindowHandle::AppKit(h), Some(look)) = (wh.as_raw(), look.borrow_mut().take())
+        else {
+            return;
+        };
+        // SAFETY: `h.ns_view` is the live content view of the panel window;
+        // this timer runs on the main thread.
+        let content = unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+        let weak = Rc::downgrade(&shell);
+        let events = chrome_native::PopEvents {
+            outside: Box::new(move || {
+                if let Some(shell) = weak.upgrade() {
+                    shell.pop_outside();
+                }
+            }),
+        };
+        if !chrome_native::pop_install(key, content, &look, events) {
+            println!("pop panel: not installed");
+            return;
+        }
+        shell.set_pop_host(move |state| chrome_native::pop_set(key, state));
+    });
+    // The timer's closure keeps itself alive until it stops.
+}
+
 /// The number of windows the user has not asked to close.
 fn open_count() -> usize {
     WINDOWS.with(|w| w.borrow().values().filter(|u| !u.closing.get()).count())
@@ -652,6 +731,7 @@ fn close_window_ui(window: WindowId, hide: bool) {
     }
     // The suggestion panel's window must go too, or the loop would not end.
     let _ = win.shell.panel_window.hide();
+    let _ = win.shell.pop_window.hide();
     if open_count() == 0 {
         if hide {
             let _ = win.shell.window.hide();
@@ -675,6 +755,7 @@ fn remove_window(window: WindowId) {
     let gone = WINDOWS.with(|w| w.borrow_mut().remove(&window));
     if let Some(win) = gone {
         let _ = win.shell.panel_window.hide();
+        let _ = win.shell.pop_window.hide();
         let _ = win.shell.window.hide();
         #[cfg(target_os = "macos")]
         win.native.set(None);
@@ -714,7 +795,7 @@ fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error
     };
     let index = env.opened.get();
     env.opened.set(index + 1);
-    let (sender, suggest) = (env.sender.clone(), env.suggest.clone());
+    let (sender, suggest, panels) = (env.sender.clone(), env.suggest.clone(), env.panels.clone());
     let shell = Rc::new(Shell::new(
         (index + 1) << 32,
         move |cmd| match cmd {
@@ -725,7 +806,9 @@ fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error
             SUGGEST_TARGET.with(|t| t.set(Some(window)));
             suggest.send(request);
         },
+        move |request| panels.send(window, request),
     )?);
+    shell.set_utc_offset_source(chrome_native::utc_offset_ms);
     let win = Rc::new(WindowUi {
         shell: shell.clone(),
         private,
@@ -838,6 +921,11 @@ fn attach_macos(
                     key,
                     look_of(&env.appearance, env.system.get(), win.private),
                     first,
+                );
+                start_pop_host(
+                    &win.shell,
+                    key,
+                    look_of(&env.appearance, env.system.get(), win.private),
                 );
                 // The navigation pill sits right of the real window buttons
                 // (and of the "Private" marker in a private window).

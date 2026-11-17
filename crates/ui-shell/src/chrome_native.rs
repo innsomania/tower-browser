@@ -19,7 +19,14 @@
 //!   is behind it, the page included. The panel does not take the keyboard
 //!   or the mouse: clicks and hover are caught by a local event monitor on
 //!   the main window and reported by row; the address field keeps typing.
-//!   Later panels can use the same host.
+//! * The history / downloads host ([`pop_install`]): the same idea (its own
+//!   transparent Slint window, native glass under it, attached to the main
+//!   window only while a panel shows, never both panels at once with the
+//!   suggestion panel), but an INTERACTIVE panel: it takes the mouse and the
+//!   keyboard itself (it becomes the key window, so the history's search
+//!   field can be typed in), and gives the keyboard back to the main window
+//!   when it hides. Its place and size come from `panels::layout`; a click on
+//!   the page outside it (below the band) is reported, so it can close.
 //!
 //! Every window has its own set of views (and its own suggestion panel): the
 //! calls that act on one window take the [`WindowKey`] [`install`] returned
@@ -36,14 +43,15 @@ const BAND_HEIGHT: f64 = 58.0;
 
 #[cfg(target_os = "macos")]
 pub use imp::{
-    Look, PanelEvents, WindowKey, add_page_view, apply, begin_window_drag, disable_window_tabbing,
-    install, nav_pill_x, on_window_exit_fullscreen, panel_install, panel_set, reduce_motion,
-    reduce_transparency, set_island, set_page_fullscreen, system_is_dark, toggle_window_fullscreen,
+    Look, PanelEvents, PopEvents, WindowKey, add_page_view, apply, begin_window_drag,
+    disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_install,
+    panel_set, pop_install, pop_set, reduce_motion, reduce_transparency, set_island,
+    set_page_fullscreen, system_is_dark, toggle_window_fullscreen, utc_offset_ms,
     window_is_fullscreen,
 };
 
 #[cfg(not(target_os = "macos"))]
-pub use fallback::{disable_window_tabbing, reduce_motion, system_is_dark};
+pub use fallback::{disable_window_tabbing, reduce_motion, system_is_dark, utc_offset_ms};
 
 #[cfg(not(target_os = "macos"))]
 mod fallback {
@@ -57,6 +65,11 @@ mod fallback {
 
     pub fn reduce_motion() -> bool {
         false
+    }
+
+    /// No time zone is read here: UTC.
+    pub fn utc_offset_ms() -> i64 {
+        0
     }
 }
 
@@ -84,10 +97,11 @@ mod imp {
     };
     use objc2_foundation::{
         NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSRunLoop,
-        NSRunLoopCommonModes, NSSize, NSTimer,
+        NSRunLoopCommonModes, NSSize, NSTimeZone, NSTimer,
     };
 
     use super::BAND_HEIGHT;
+    use ui_shell::panels::{self, PopMode};
     use ui_shell::suggest::{layout, release_row};
     use ui_shell::theme::{ModeChoice, Palette, Rgba};
 
@@ -610,6 +624,11 @@ mod imp {
                 paint_panel(&host.glass, look);
             }
         });
+        POP.with(|p| {
+            if let Some(host) = p.borrow().get(&key) {
+                paint_panel(&host.glass, look);
+            }
+        });
     }
 
     /// The island is at `x` (left edge) with width `w`, in points: the island
@@ -1010,6 +1029,229 @@ mod imp {
         }
 
         PANEL.with(|p| p.borrow_mut().insert(key, PanelHost { shared, glass: g }));
+        true
+    }
+
+    /// The local time zone's offset from UTC in milliseconds (east is positive).
+    pub fn utc_offset_ms() -> i64 {
+        i64::try_from(NSTimeZone::localTimeZone().secondsFromGMT()).unwrap_or(0) * 1000
+    }
+
+    /// Corner radius of the history / downloads panel.
+    const POP_RADIUS: f64 = 20.0;
+
+    /// What the history / downloads panel's native host reports (main thread).
+    pub struct PopEvents {
+        /// A click on the page while the panel shows (outside the panel).
+        pub outside: Box<dyn Fn()>,
+    }
+
+    struct PopShared {
+        parent: Retained<NSWindow>,
+        content: Retained<NSView>,
+        child: Retained<NSWindow>,
+        /// The panel showing and how many downloads it lists; `None` means hidden.
+        shown: Cell<Option<(PopMode, usize)>>,
+        events: PopEvents,
+    }
+
+    struct PopHostState {
+        shared: Rc<PopShared>,
+        glass: Glass,
+    }
+
+    thread_local! {
+        static POP: RefCell<HashMap<WindowKey, PopHostState>> = RefCell::new(HashMap::new());
+    }
+
+    /// Where the panel is in screen coordinates (see `panels::layout`).
+    fn pop_frame(shared: &PopShared, mode: PopMode, rows: usize) -> NSRect {
+        let bounds = shared.content.bounds();
+        let in_window = shared.content.convertRect_toView(bounds, None);
+        let screen = shared.parent.convertRectToScreen(in_window);
+        let f = panels::layout::frame(mode, rows, screen.size.width, screen.size.height);
+        let top = screen.origin.y + screen.size.height - f.top;
+        NSRect::new(
+            NSPoint::new(screen.origin.x + f.left, top - f.height),
+            NSSize::new(f.width, f.height),
+        )
+    }
+
+    fn pop_reposition(shared: &PopShared) {
+        if let Some((mode, rows)) = shared.shown.get() {
+            shared
+                .child
+                .setFrame_display(pop_frame(shared, mode, rows), true);
+            shared.child.invalidateShadow();
+        }
+    }
+
+    /// Shows the history / downloads panel (`Some((panel, downloads listed))`)
+    /// or hides it (`None`). Showing attaches the panel window as a child
+    /// above the main window and makes it the key window (the search field
+    /// takes the keyboard); hiding detaches it, orders it out and gives the
+    /// keyboard back to the main window. Called again with another size or
+    /// panel it only moves and resizes. Does nothing off the main thread or
+    /// for an unknown window.
+    pub fn pop_set(key: WindowKey, state: Option<(PopMode, usize)>) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        POP.with(|p| {
+            let Some(host) = p.borrow().get(&key).map(|h| h.shared.clone()) else {
+                return;
+            };
+            let before = host.shown.get();
+            host.shown.set(state);
+            match state {
+                None => {
+                    if before.is_some() {
+                        let was_key = host.child.isKeyWindow();
+                        host.parent.removeChildWindow(&host.child);
+                        host.child.orderOut(None);
+                        host.child.setIgnoresMouseEvents(true);
+                        if was_key {
+                            host.parent.makeKeyWindow();
+                        }
+                    }
+                }
+                Some(_) => {
+                    if before.is_none() {
+                        host.child.setIgnoresMouseEvents(false);
+                        // SAFETY: both are live windows of this application; main thread.
+                        unsafe {
+                            host.parent
+                                .addChildWindow_ordered(&host.child, NSWindowOrderingMode::Above)
+                        };
+                        host.child.setAlphaValue(1.0);
+                    }
+                    pop_reposition(&host);
+                    if before.is_none() {
+                        host.child.makeKeyAndOrderFront(None);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Makes `view` (the content view of the panel's own, already shown
+    /// window) the history / downloads host: transparent, glass under it, the
+    /// window hidden and detached until [`pop_set`] shows it. Unlike the
+    /// suggestion panel it takes mouse and keyboard itself. Returns false (and
+    /// changes nothing) off the main thread, before [`install`], or without a window.
+    pub fn pop_install(key: WindowKey, view: &NSView, look: &Look, events: PopEvents) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let Some(child) = view.window() else {
+            println!("pop panel: view has no window");
+            return false;
+        };
+        // SAFETY: plain getter on a live view; main thread.
+        let Some(frame_view) = (unsafe { view.superview() }) else {
+            println!("pop panel: content view has no superview");
+            return false;
+        };
+        let Some(parent) = CHROME.with(|c| c.borrow().get(&key).map(|c| c.window.clone())) else {
+            return false;
+        };
+        let Some(content) = parent.contentView() else {
+            return false;
+        };
+
+        child.setOpaque(false);
+        child.setBackgroundColor(Some(&NSColor::clearColor()));
+        child.setHasShadow(false);
+        child.setIgnoresMouseEvents(true);
+        child.setAlphaValue(1.0);
+        child.setCollectionBehavior(NSWindowCollectionBehavior::IgnoresCycle);
+
+        let g = glass(mtm, frame_view.bounds(), POP_RADIUS);
+        g.view
+            .setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        g.view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        frame_view.addSubview_positioned_relativeTo(
+            &g.view,
+            NSWindowOrderingMode::Below,
+            Some(view),
+        );
+        paint_panel(&g, look);
+        child.orderOut(None);
+
+        let shared = Rc::new(PopShared {
+            parent: parent.clone(),
+            content,
+            child,
+            shown: Cell::new(None),
+            events,
+        });
+
+        // A resize of the main window moves the panel (it is placed from the window's corner).
+        {
+            let shared = shared.clone();
+            let block = RcBlock::new(move |_n: NonNull<NSNotification>| pop_reposition(&shared));
+            let center = NSNotificationCenter::defaultCenter();
+            // SAFETY: as for the suggestion panel: the block runs on the main
+            // thread and only touches views and windows kept alive by the clone.
+            let observers = unsafe {
+                [
+                    NSWindowDidResizeNotification,
+                    NSWindowDidEndLiveResizeNotification,
+                    NSWindowDidEnterFullScreenNotification,
+                    NSWindowDidExitFullScreenNotification,
+                ]
+                .map(|name| {
+                    center.addObserverForName_object_queue_usingBlock(
+                        Some(name),
+                        Some(&parent),
+                        None,
+                        &block,
+                    )
+                })
+            };
+            std::mem::forget(observers);
+        }
+
+        // A click on the page (below the band) while the panel shows closes it;
+        // the click itself still reaches the page. Clicks in the panel go to its own window.
+        {
+            let shared = shared.clone();
+            let handler = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+                // SAFETY: AppKit passes a live event that stays valid for this call.
+                let ev = unsafe { event.as_ref() };
+                if shared.shown.get().is_some()
+                    && let Some(mtm) = MainThreadMarker::new()
+                    && ev.window(mtm).is_some_and(|w| w == shared.parent)
+                {
+                    let at = shared
+                        .content
+                        .convertPoint_fromView(ev.locationInWindow(), None);
+                    let height = shared.content.bounds().size.height;
+                    let from_top = if shared.content.isFlipped() {
+                        at.y
+                    } else {
+                        height - at.y
+                    };
+                    if from_top > BAND_HEIGHT {
+                        (shared.events.outside)();
+                    }
+                }
+                event.as_ptr()
+            });
+            let mask = NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown;
+            // SAFETY: the block returns the event it was given, as required.
+            let token =
+                unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler) };
+            std::mem::forget(token);
+        }
+
+        POP.with(|p| {
+            p.borrow_mut()
+                .insert(key, PopHostState { shared, glass: g })
+        });
         true
     }
 

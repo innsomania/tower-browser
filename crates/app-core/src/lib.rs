@@ -36,10 +36,19 @@
 //! has no password manager and no extension system, so there is nothing to
 //! turn off there.
 //!
+//! # History
+//!
+//! A normal window records a visit when a page finishes loading. The handle
+//! pages through it ([`BrowserHandle::recent_history`]), deletes one page
+//! ([`BrowserHandle::delete_history_url`]) and clears a time range
+//! ([`BrowserHandle::clear_history`], [`HistoryRange`]). Private and protected
+//! windows record nothing, so nothing of them can show up there.
+//!
 //! The actor is a single task owning one SQLite connection and calls storage
 //! synchronously; that is fine for M1 and keeps all state single-owner.
 
 mod actor;
+mod history;
 mod input;
 mod privacy;
 mod search;
@@ -69,6 +78,7 @@ pub use engine_api::{
     BrowserEngine, DownloadId, EngineError, EventSink, MemoryReport, ProcessKind, ProcessMemory,
     Url, ViewId,
 };
+pub use history::HistoryRange;
 pub use input::{input_is_address, resolve_input, resolve_input_for};
 pub use search::{SearchChoice, SearchEngine, builtin_engines, default_engine, find, search_url};
 pub use settings::{
@@ -697,6 +707,58 @@ impl BrowserHandle {
         self.call(|reply| Request::SearchHistory {
             query,
             limit,
+            reply,
+        })
+        .await
+    }
+
+    /// The history, most recently visited page first: at most `limit` pages
+    /// after skipping the first `offset` (page through it by adding `limit` to
+    /// `offset`). Private and protected windows never write to it; the shell
+    /// does not show it in those windows.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn recent_history(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<HistoryEntry>, AppError> {
+        self.call(|reply| Request::RecentHistory {
+            limit,
+            offset,
+            reply,
+        })
+        .await
+    }
+
+    /// Remove one page and all its visits from the history. An address that
+    /// is not in the history is ignored.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn delete_history_url(&self, url: &Url) -> Result<(), AppError> {
+        let url = url.clone();
+        self.call(|reply| Request::DeleteHistoryUrl { url, reply })
+            .await
+    }
+
+    /// Clear the visits of `range`; pages left without a visit disappear and
+    /// the others keep their remaining visits. The range is measured from the
+    /// actor's clock ([`BrowserConfig::clock`]); `utc_offset_ms` is the local
+    /// time zone's offset from UTC, used by [`HistoryRange::Today`] (see
+    /// [`HistoryRange::bounds`]).
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn clear_history(
+        &self,
+        range: HistoryRange,
+        utc_offset_ms: i64,
+    ) -> Result<(), AppError> {
+        self.call(|reply| Request::ClearHistory {
+            range,
+            utc_offset_ms,
             reply,
         })
         .await

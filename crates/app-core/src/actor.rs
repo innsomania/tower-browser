@@ -163,6 +163,20 @@ pub(crate) enum Request {
         limit: usize,
         reply: Reply<Vec<HistoryEntry>>,
     },
+    RecentHistory {
+        limit: usize,
+        offset: usize,
+        reply: Reply<Vec<HistoryEntry>>,
+    },
+    DeleteHistoryUrl {
+        url: Url,
+        reply: Reply<()>,
+    },
+    ClearHistory {
+        range: crate::HistoryRange,
+        utc_offset_ms: i64,
+        reply: Reply<()>,
+    },
     AddBookmark {
         title: String,
         url: Url,
@@ -1232,6 +1246,27 @@ impl Actor {
                 reply,
             } => {
                 let result = self.storage.search_history(&query, limit);
+                let _ = reply.send(result.map_err(AppError::from));
+            }
+            Request::RecentHistory {
+                limit,
+                offset,
+                reply,
+            } => {
+                let result = self.storage.recent_history_page(limit, offset);
+                let _ = reply.send(result.map_err(AppError::from));
+            }
+            Request::DeleteHistoryUrl { url, reply } => {
+                let result = self.storage.delete_url(&url);
+                let _ = reply.send(result.map_err(AppError::from));
+            }
+            Request::ClearHistory {
+                range,
+                utc_offset_ms,
+                reply,
+            } => {
+                let (from, to) = range.bounds((self.config.clock)(), utc_offset_ms);
+                let result = self.storage.clear_history(from, to);
                 let _ = reply.send(result.map_err(AppError::from));
             }
             Request::AddBookmark { title, url, reply } => {

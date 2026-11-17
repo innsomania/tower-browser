@@ -9,9 +9,10 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use app_core::ZoomAction;
 use engine_api::Favicon;
 
+use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
 use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind};
 use crate::theme::{Palette, Rgba};
-use crate::view_model::{Command, ViewModel};
+use crate::view_model::{Command, TabView, ViewModel, short_domain};
 
 slint::include_modules!();
 
@@ -21,16 +22,22 @@ slint::include_modules!();
 /// further right.
 pub const PRIVATE_MARKER_SPACE: f64 = 76.0;
 
-/// Handle to the shell: owns the window, the suggestion panel's window and the view-model.
+/// Handle to the shell: owns the window, the suggestion panel's window, the
+/// history / downloads panel's window and the view-model.
 pub struct Shell {
     pub window: ShellWindow,
     /// The suggestion panel's own window (see `chrome_native` for its native part).
     pub panel_window: SuggestWindow,
+    /// The history and downloads panel's own window (see `chrome_native::pop_install`).
+    pub pop_window: PopWindow,
     vm: Rc<RefCell<ViewModel>>,
     tiles: Rc<VecModel<TileItem>>,
     icons: Rc<RefCell<IconCache>>,
     panel: Rc<RefCell<Panel>>,
     suggest: Suggest,
+    pop: Pop,
+    /// The active tab as of the last update (a switch closes the panels).
+    last_active: Cell<Option<crate::view_model::TabId>>,
     ctx: Ctx,
     /// Whether the active tab's page is in full screen, as last told to
     /// `fullscreen_host`.
@@ -47,6 +54,330 @@ type PanelHost = Rc<dyn Fn(usize)>;
 
 /// What the native host of full screen is told: the new state.
 type FullscreenHost = Rc<dyn Fn(bool)>;
+
+/// What the native host of the history / downloads panel is told: the panel
+/// to show and how many downloads it lists (`None` hides it).
+type PopHost = Rc<dyn Fn(Option<(PopMode, usize)>)>;
+
+/// What the history / downloads panel shows, and what it asks the worker for.
+struct PopState {
+    /// The open panel.
+    mode: Option<PopMode>,
+    history: HistoryView,
+    downloads: Vec<app_core::DownloadInfo>,
+    /// Private and protected windows list nothing.
+    private: bool,
+}
+
+/// The history and downloads panel (see `panels`): one overlay window, one
+/// panel at a time. Cheap to clone.
+#[derive(Clone)]
+struct Pop {
+    window: slint::Weak<PopWindow>,
+    main: slint::Weak<ShellWindow>,
+    state: Rc<RefCell<PopState>>,
+    history_rows: Rc<VecModel<HistoryRowItem>>,
+    download_rows: Rc<VecModel<DownloadRowItem>>,
+    icons: Rc<RefCell<IconCache>>,
+    /// Sends a request to the panel worker (the window is added by the caller).
+    ask: Rc<dyn Fn(panels::Request)>,
+    host: Rc<RefCell<Option<PopHost>>>,
+    /// The local time zone's offset from UTC in ms.
+    offset: Rc<Cell<fn() -> i64>>,
+}
+
+impl Pop {
+    fn utc_offset(&self) -> i64 {
+        (self.offset.get())()
+    }
+
+    fn is_open(&self) -> bool {
+        self.state.borrow().mode.is_some()
+    }
+
+    /// ⌘Y or ⌘⌥L / the download button: opens the panel, or closes it when it is the open one.
+    fn toggle(&self, mode: PopMode, tabs: &[TabView]) {
+        if self.state.borrow().mode == Some(mode) {
+            self.close();
+        } else {
+            self.open(mode, tabs);
+        }
+    }
+
+    fn open(&self, mode: PopMode, tabs: &[TabView]) {
+        let was_open = self.is_open();
+        let first = {
+            let mut st = self.state.borrow_mut();
+            st.mode = Some(mode);
+            match mode {
+                PopMode::History if panels::history_available(st.private) => {
+                    Some(panels::Request::History(st.history.open()))
+                }
+                PopMode::Downloads if panels::downloads_available(st.private) => {
+                    Some(panels::Request::Downloads)
+                }
+                _ => None,
+            }
+        };
+        if let Some(window) = self.window.upgrade() {
+            window.set_query(SharedString::default());
+            window.set_clear_step(0);
+        }
+        if let Some(first) = first {
+            (self.ask)(first);
+        }
+        if !was_open {
+            (self.ask)(panels::Request::Visible(true));
+        }
+        self.render(tabs);
+        if let Some(window) = self.window.upgrade() {
+            if mode == PopMode::History && panels::history_available(self.state.borrow().private) {
+                window.invoke_focus_search();
+            } else {
+                window.invoke_focus_panel();
+            }
+        }
+        self.set_main_open(true);
+    }
+
+    /// Hides the panel (also when it is already closed: harmless).
+    fn close(&self) {
+        let was_open = {
+            let mut st = self.state.borrow_mut();
+            st.mode.take().is_some()
+        };
+        if !was_open {
+            return;
+        }
+        self.set_main_open(false);
+        if let Some(host) = self.host.borrow().as_ref() {
+            host(None);
+        }
+        (self.ask)(panels::Request::Visible(false));
+    }
+
+    fn set_main_open(&self, open: bool) {
+        if let Some(main) = self.main.upgrade() {
+            main.set_pop_open(open);
+        }
+    }
+
+    /// Copies the open panel's state into its window and tells the host.
+    fn render(&self, tabs: &[TabView]) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let st = self.state.borrow();
+        let Some(mode) = st.mode else {
+            return;
+        };
+        let now = now_ms();
+        let offset = self.utc_offset();
+        let mut rows_for_host = 0;
+        match mode {
+            PopMode::History => {
+                window.set_mode(0);
+                let available = panels::history_available(st.private);
+                window.set_note(SharedString::from(if available {
+                    ""
+                } else {
+                    panels::PRIVATE_HISTORY_NOTE
+                }));
+                window.set_history_loaded(st.history.is_loaded());
+                window.set_empty_text(SharedString::from(
+                    if st.history.query().trim().is_empty() {
+                        "No history"
+                    } else {
+                        "No results"
+                    },
+                ));
+                let mut cache = self.icons.borrow_mut();
+                let mut used = Vec::new();
+                let items = if available {
+                    st.history.items(now, offset)
+                } else {
+                    Vec::new()
+                };
+                let rows: Vec<HistoryRowItem> = items
+                    .into_iter()
+                    .map(|item| {
+                        let icon = (item.kind == ItemKind::Page)
+                            .then(|| favicon_for(tabs, &item.domain))
+                            .flatten();
+                        HistoryRowItem {
+                            kind: match item.kind {
+                                ItemKind::Day => 0,
+                                ItemKind::Page => 1,
+                                ItemKind::More => 2,
+                            },
+                            title: SharedString::from(item.title.as_str()),
+                            subtitle: SharedString::from(item.domain.as_str()),
+                            time: SharedString::from(item.time.as_str()),
+                            url: SharedString::from(item.url.as_str()),
+                            icon: icon.as_ref().map_or_else(slint::Image::default, |f| {
+                                used.push(f.rgba.as_ptr() as usize);
+                                cache.image(f)
+                            }),
+                            has_icon: icon.is_some(),
+                        }
+                    })
+                    .collect();
+                cache.images.retain(|k, _| used.contains(k));
+                drop(cache);
+                set_model(&self.history_rows, rows);
+            }
+            PopMode::Downloads => {
+                window.set_mode(1);
+                let available = panels::downloads_available(st.private);
+                window.set_note(SharedString::from(if available {
+                    ""
+                } else {
+                    panels::PRIVATE_DOWNLOADS_NOTE
+                }));
+                let rows: Vec<DownloadRowItem> = if available {
+                    st.downloads.iter().map(download_row).collect()
+                } else {
+                    Vec::new()
+                };
+                rows_for_host = rows.len();
+                set_model(&self.download_rows, rows);
+            }
+        }
+        drop(st);
+        if let Some(host) = self.host.borrow().as_ref() {
+            host(Some((mode, rows_for_host)));
+        }
+    }
+
+    /// The answer of the worker to a history request.
+    fn on_history(
+        &self,
+        reply: (u64, usize, usize, Vec<app_core::HistoryEntry>),
+        tabs: &[TabView],
+    ) {
+        let (seq, limit, offset, entries) = reply;
+        let accepted = self
+            .state
+            .borrow_mut()
+            .history
+            .on_reply(seq, limit, offset, entries);
+        if accepted {
+            self.render(tabs);
+        }
+    }
+
+    /// New download list: the panel (when it shows downloads) and the ring.
+    fn on_downloads(&self, list: Vec<app_core::DownloadInfo>, tabs: &[TabView]) {
+        let (ring, show) = {
+            let mut st = self.state.borrow_mut();
+            st.downloads = list;
+            let ring = if panels::downloads_available(st.private) {
+                panels::ring_state(&st.downloads)
+            } else {
+                Ring::Hidden
+            };
+            (ring, st.mode == Some(PopMode::Downloads))
+        };
+        if let Some(main) = self.main.upgrade() {
+            match ring {
+                Ring::Hidden => main.set_download_ring(0),
+                Ring::Unknown => main.set_download_ring(2),
+                Ring::Known(fraction) => {
+                    main.set_download_path(SharedString::from(panels::ring_path(fraction)));
+                    main.set_download_ring(1);
+                }
+            }
+        }
+        if show {
+            self.render(tabs);
+        }
+    }
+
+    /// The download behind a row id of the panel, if it still is in the list.
+    fn download(&self, row: i32) -> Option<app_core::DownloadInfo> {
+        self.state
+            .borrow()
+            .downloads
+            .iter()
+            .find(|d| d.row_id == i64::from(row))
+            .cloned()
+    }
+
+    /// Show in Finder (`open -R <path>`), for a saved download's own path.
+    fn reveal(&self, row: i32) {
+        let Some(info) = self.download(row) else {
+            return;
+        };
+        if !panels::row_actions(&info).reveal {
+            return;
+        }
+        if let Some(args) = info.path.as_deref().and_then(panels::reveal_args)
+            && let Err(err) = panels::run_open(&args)
+        {
+            eprintln!("oxira: show in Finder failed: {err}");
+        }
+    }
+
+    /// Opens a saved download's file; programs and scripts are shown in Finder instead.
+    fn open_file(&self, row: i32) {
+        let Some(info) = self.download(row) else {
+            return;
+        };
+        if !panels::row_actions(&info).open {
+            return;
+        }
+        if let Some(args) = info.path.as_deref().and_then(panels::open_or_reveal_args)
+            && let Err(err) = panels::run_open(&args)
+        {
+            eprintln!("oxira: opening a download failed: {err}");
+        }
+    }
+}
+
+/// The favicon of a tab on `domain`, if one is open (history keeps no icons).
+fn favicon_for(tabs: &[TabView], domain: &str) -> Option<Favicon> {
+    if domain.is_empty() {
+        return None;
+    }
+    tabs.iter()
+        .filter(|t| t.favicon.is_some() && short_domain(&t.url) == domain)
+        .find_map(|t| t.favicon.clone())
+}
+
+/// One row of the downloads panel.
+fn download_row(info: &app_core::DownloadInfo) -> DownloadRowItem {
+    use app_core::DownloadState;
+    let actions = panels::row_actions(info);
+    let live = matches!(
+        info.state,
+        DownloadState::InProgress | DownloadState::Paused
+    ) && info.live;
+    let fraction = panels::progress_fraction(info);
+    #[allow(clippy::cast_possible_truncation)]
+    DownloadRowItem {
+        row_id: i32::try_from(info.row_id).unwrap_or(i32::MAX),
+        name: SharedString::from(info.file_name.as_str()),
+        badge: SharedString::from(panels::extension_badge(&info.file_name)),
+        status: SharedString::from(panels::download_status(info)),
+        show_progress: live,
+        progress: fraction.unwrap_or(0.0) as f32,
+        indeterminate: live && fraction.is_none(),
+        paused: info.state == DownloadState::Paused,
+        failed: info.state == DownloadState::Failed,
+        can_pause: actions.pause,
+        can_resume: actions.resume,
+        can_cancel: actions.cancel,
+        can_reveal: actions.reveal,
+        can_open: actions.open,
+    }
+}
+
+/// Replaces a model's rows when they differ.
+fn set_model<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+    if model.iter().ne(rows.iter().cloned()) {
+        model.set_vec(rows);
+    }
+}
 
 /// Everything the suggestion panel needs besides the view-model.
 #[derive(Clone)]
@@ -104,6 +435,7 @@ struct Ctx {
     tiles: Rc<VecModel<TileItem>>,
     icons: Rc<RefCell<IconCache>>,
     suggest: Suggest,
+    pop: Pop,
 }
 
 impl Ctx {
@@ -116,11 +448,28 @@ impl Ctx {
         }
         if !self.vm.borrow().is_editing() {
             self.suggest.panel.borrow_mut().close();
+        } else {
+            // Opening the address field closes the history / downloads panel.
+            self.pop.close();
         }
         if let Some(ui) = self.window.upgrade() {
             render(&ui, &self.vm.borrow(), &self.tiles, &self.icons);
         }
         self.suggest.render();
+    }
+
+    /// Closes the address field (and so its suggestion panel) before the
+    /// history / downloads panel opens: one overlay panel at a time.
+    fn leave_editing(&self) {
+        if self.vm.borrow().is_editing() {
+            self.act(|m| {
+                m.end_edit();
+                Vec::new()
+            });
+            if let Some(ui) = self.window.upgrade() {
+                ui.invoke_finish_edit();
+            }
+        }
     }
 
     /// ⌘⌥B: opens the address field empty, with the list of all bookmarks.
@@ -222,6 +571,72 @@ fn suggest_row(row: &Row, cache: &mut IconCache, used: &mut Vec<usize>) -> Sugge
     }
 }
 
+/// Connects the history / downloads panel's callbacks.
+fn wire_pop(window: &PopWindow, ctx: &Ctx) {
+    let pop = ctx.pop.clone();
+    window.on_dismiss(move || pop.close());
+    let c = ctx.clone();
+    window.on_toggle_history(move || {
+        let vm = c.vm.borrow();
+        c.pop.toggle(PopMode::History, vm.tabs());
+    });
+    let c = ctx.clone();
+    window.on_toggle_downloads(move || {
+        let vm = c.vm.borrow();
+        c.pop.toggle(PopMode::Downloads, vm.tabs());
+    });
+    let c = ctx.clone();
+    window.on_query_edited(move |text| {
+        let ask = c.pop.state.borrow_mut().history.set_query(&text);
+        (c.pop.ask)(panels::Request::History(ask));
+    });
+    let c = ctx.clone();
+    window.on_open_url(move |url| {
+        // The page opens in the current tab; the panel closes.
+        c.pop.close();
+        c.act(|m| m.submit_address(&url));
+    });
+    let c = ctx.clone();
+    window.on_delete_url(move |url| {
+        c.pop.state.borrow_mut().history.remove_url(&url);
+        (c.pop.ask)(panels::Request::DeleteUrl(url.to_string()));
+        c.pop.render(c.vm.borrow().tabs());
+    });
+    let c = ctx.clone();
+    window.on_show_more(move || {
+        let ask = c.pop.state.borrow_mut().history.show_more();
+        if let Some(ask) = ask {
+            (c.pop.ask)(panels::Request::History(ask));
+        }
+    });
+    let c = ctx.clone();
+    window.on_clear_confirmed(move |range| {
+        let range = match range {
+            0 => app_core::HistoryRange::LastHour,
+            1 => app_core::HistoryRange::Today,
+            _ => app_core::HistoryRange::All,
+        };
+        (c.pop.ask)(panels::Request::Clear {
+            range,
+            utc_offset_ms: c.pop.utc_offset(),
+        });
+        // The list is read again, after the clear (the worker keeps the order).
+        let ask = c.pop.state.borrow_mut().history.restart();
+        (c.pop.ask)(panels::Request::History(ask));
+        c.pop.render(c.vm.borrow().tabs());
+    });
+    let c = ctx.clone();
+    window.on_pause(move |row| (c.pop.ask)(panels::Request::Pause(i64::from(row))));
+    let c = ctx.clone();
+    window.on_resume(move |row| (c.pop.ask)(panels::Request::Resume(i64::from(row))));
+    let c = ctx.clone();
+    window.on_cancel(move |row| (c.pop.ask)(panels::Request::Cancel(i64::from(row))));
+    let c = ctx.clone();
+    window.on_reveal(move |row| c.pop.reveal(row));
+    let c = ctx.clone();
+    window.on_open_file(move |row| c.pop.open_file(row));
+}
+
 impl Shell {
     /// Creates the window. `on_command` receives every command produced by
     /// user input (called on the UI thread).
@@ -232,9 +647,31 @@ impl Shell {
         seq_base: u64,
         on_command: impl Fn(Command) + 'static,
         on_suggest: impl Fn(Request) + 'static,
+        on_panels: impl Fn(panels::Request) + 'static,
     ) -> Result<Self, slint::PlatformError> {
         let window = ShellWindow::new()?;
         let panel_window = SuggestWindow::new()?;
+        let pop_window = PopWindow::new()?;
+        let history_rows = Rc::new(VecModel::<HistoryRowItem>::default());
+        let download_rows = Rc::new(VecModel::<DownloadRowItem>::default());
+        pop_window.set_history_rows(ModelRc::from(history_rows.clone()));
+        pop_window.set_download_rows(ModelRc::from(download_rows.clone()));
+        let pop = Pop {
+            window: pop_window.as_weak(),
+            main: window.as_weak(),
+            state: Rc::new(RefCell::new(PopState {
+                mode: None,
+                history: HistoryView::new(seq_base),
+                downloads: Vec::new(),
+                private: false,
+            })),
+            history_rows,
+            download_rows,
+            icons: Rc::new(RefCell::new(IconCache::default())),
+            ask: Rc::new(on_panels),
+            host: Rc::new(RefCell::new(None)),
+            offset: Rc::new(Cell::new(|| 0)),
+        };
         let panel = Rc::new(RefCell::new(Panel::with_seq_base(seq_base)));
         let suggest_rows = Rc::new(VecModel::<SuggestRow>::default());
         panel_window.set_rows(ModelRc::from(suggest_rows.clone()));
@@ -258,6 +695,7 @@ impl Shell {
             tiles: tiles.clone(),
             icons: icons.clone(),
             suggest: suggest.clone(),
+            pop: pop.clone(),
         };
 
         let c = ctx.clone();
@@ -394,6 +832,21 @@ impl Shell {
         let c = ctx.clone();
         window.on_show_bookmarks(move || c.show_bookmarks());
         let c = ctx.clone();
+        window.on_show_history(move || {
+            c.leave_editing();
+            let vm = c.vm.borrow();
+            c.pop.toggle(PopMode::History, vm.tabs());
+        });
+        let c = ctx.clone();
+        window.on_toggle_downloads(move || {
+            c.leave_editing();
+            let vm = c.vm.borrow();
+            c.pop.toggle(PopMode::Downloads, vm.tabs());
+        });
+        let c = ctx.clone();
+        window.on_dismiss_pop(move || c.pop.close());
+        wire_pop(&pop_window, &ctx);
+        let c = ctx.clone();
         window.on_zoom_in(move || c.act(|m| m.zoom(ZoomAction::In)));
         let c = ctx.clone();
         window.on_zoom_out(move || c.act(|m| m.zoom(ZoomAction::Out)));
@@ -414,11 +867,14 @@ impl Shell {
         Ok(Self {
             window,
             panel_window,
+            pop_window,
             vm,
             tiles,
             icons,
             panel,
             suggest,
+            pop,
+            last_active: Cell::new(None),
             ctx,
             fullscreen: Cell::new(false),
             fullscreen_host: RefCell::new(None),
@@ -447,6 +903,51 @@ impl Shell {
     pub fn set_panel_host(&self, host: impl Fn(usize) + 'static) {
         *self.suggest.host.borrow_mut() = Some(Rc::new(host));
         self.suggest.render();
+    }
+
+    /// The native host of the history / downloads panel: called with the panel
+    /// to show and the number of downloads it lists, or `None` to hide it.
+    pub fn set_pop_host(&self, host: impl Fn(Option<(PopMode, usize)>) + 'static) {
+        *self.pop.host.borrow_mut() = Some(Rc::new(host));
+        self.pop.render(self.vm.borrow().tabs());
+    }
+
+    /// Where the local time zone's offset from UTC (in ms) comes from; used to
+    /// group the history by day and to clear "today". Default: UTC.
+    pub fn set_utc_offset_source(&self, source: fn() -> i64) {
+        self.pop.offset.set(source);
+    }
+
+    /// An answer of the panel worker. Downloads reach every window; a history
+    /// answer reaches the window that asked, and one for an older request is dropped.
+    pub fn panels_reply(&self, reply: panels::Reply) {
+        let vm = self.vm.borrow();
+        match reply {
+            panels::Reply::History {
+                seq,
+                limit,
+                offset,
+                entries,
+            } => self
+                .pop
+                .on_history((seq, limit, offset, entries), vm.tabs()),
+            panels::Reply::Downloads(list) => self.pop.on_downloads(list, vm.tabs()),
+        }
+    }
+
+    /// A click on the page while a panel shows (reported by the native host).
+    pub fn pop_outside(&self) {
+        self.pop.close();
+    }
+
+    /// Whether the history or downloads panel is open.
+    pub fn pop_is_open(&self) -> bool {
+        self.pop.is_open()
+    }
+
+    /// Closes the history / downloads panel.
+    pub fn pop_close(&self) {
+        self.pop.close();
     }
 
     /// An answer from the suggestion worker; answers for older text are dropped.
@@ -565,12 +1066,14 @@ impl Shell {
     /// [`PRIVATE_MARKER_SPACE`] and gives the window the private palette.
     pub fn set_private(&self, private: bool) {
         self.window.set_private(private);
+        self.pop.state.borrow_mut().private = private;
     }
 
     /// Colors for the top bar (see `theme`).
     pub fn set_palette(&self, p: &Palette) {
         Self::set_theme_colors(&self.window.global::<Theme>(), p);
         Self::set_theme_colors(&self.panel_window.global::<Theme>(), p);
+        Self::set_theme_colors(&self.pop_window.global::<Theme>(), p);
     }
 
     fn set_theme_colors(t: &Theme, p: &Palette) {
@@ -592,6 +1095,7 @@ impl Shell {
     pub fn set_native_chrome(&self, native: bool) {
         self.window.global::<Theme>().set_native(native);
         self.panel_window.global::<Theme>().set_native(native);
+        self.pop_window.global::<Theme>().set_native(native);
     }
 
     /// TEST option: the island's close button stays visible without hover.
@@ -607,11 +1111,15 @@ impl Shell {
         self.panel_window
             .global::<Theme>()
             .set_reduce_motion(reduce);
+        self.pop_window.global::<Theme>().set_reduce_motion(reduce);
     }
 
     /// "Reduce Transparency": the suggestion panel's surface becomes opaque.
     pub fn set_reduce_transparency(&self, reduce: bool) {
         self.panel_window
+            .global::<Theme>()
+            .set_reduce_transparency(reduce);
+        self.pop_window
             .global::<Theme>()
             .set_reduce_transparency(reduce);
     }
@@ -640,6 +1148,11 @@ impl Shell {
             }
         }
         self.suggest.render();
+        // A tab switch closes the history / downloads panel.
+        let active = self.vm.borrow().active_id();
+        if self.last_active.replace(active) != active {
+            self.pop.close();
+        }
         self.sync_fullscreen();
     }
 
@@ -648,6 +1161,10 @@ impl Shell {
         let now = self.vm.borrow().fullscreen_tab().is_some();
         if self.fullscreen.replace(now) == now {
             return;
+        }
+        if now {
+            // The top bar goes away in full screen, and so does an open panel.
+            self.pop.close();
         }
         let host = self.fullscreen_host.borrow().clone();
         if let Some(host) = host {

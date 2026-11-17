@@ -10,6 +10,7 @@ pub mod find;
 pub mod fullscreen;
 pub mod groups;
 pub mod launch;
+pub mod panels;
 pub mod suggest;
 pub mod theme;
 pub mod ui;

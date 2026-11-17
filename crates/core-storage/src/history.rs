@@ -135,6 +135,25 @@ impl Storage {
         Ok(to_entries(raw))
     }
 
+    /// Most recently visited pages first, skipping the first `offset` ones.
+    ///
+    /// Unlike [`Storage::recent_history`] this pages by position, so pages
+    /// that share one `last_visit` are never skipped between two pages.
+    pub fn recent_history_page(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<HistoryEntry>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT url, title, visit_count, last_visit FROM urls
+             ORDER BY last_visit DESC, id DESC LIMIT ?1 OFFSET ?2",
+        )?;
+        let raw = stmt
+            .query_map(params![limit_param(limit), limit_param(offset)], row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(to_entries(raw))
+    }
+
     /// Removes a page and all its visits. Unknown urls are ignored.
     pub fn delete_url(&mut self, url: &Url) -> Result<(), StorageError> {
         self.conn
@@ -182,6 +201,30 @@ mod tests {
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn recent_history_page_pages_by_position_even_with_equal_times() {
+        let mut s = Storage::open_in_memory().unwrap();
+        for i in 0..5 {
+            s.record_visit(&u(&format!("https://example.com/{i}")), "", 100)
+                .unwrap();
+        }
+        let first = s.recent_history_page(2, 0).unwrap();
+        let second = s.recent_history_page(2, 2).unwrap();
+        let third = s.recent_history_page(2, 4).unwrap();
+        let all: Vec<String> = first
+            .iter()
+            .chain(&second)
+            .chain(&third)
+            .map(|e| e.url.to_string())
+            .collect();
+        assert_eq!(all.len(), 5);
+        let mut unique = all.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 5, "no page is skipped or repeated");
+        assert!(s.recent_history_page(2, 5).unwrap().is_empty());
     }
 
     #[test]
