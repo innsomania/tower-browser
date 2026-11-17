@@ -51,6 +51,7 @@ impl Inner {
             | EngineCommand::SetZoom { view, .. }
             | EngineCommand::Print { view }
             | EngineCommand::SetMuted { view, .. }
+            | EngineCommand::ExitFullscreen { view }
             | EngineCommand::SetVisible { view, .. }
             | EngineCommand::Freeze { view }
             | EngineCommand::Unfreeze { view }
@@ -161,6 +162,11 @@ impl Inner {
             }
             EngineCommand::SetMuted { view, muted } => {
                 self.with_browser_host(view, "mute", |h| h.set_audio_muted(i32::from(muted)));
+            }
+            EngineCommand::ExitFullscreen { view } => {
+                // The page leaves full screen; `on_fullscreen_mode_change`
+                // then reports it. `1`: the size changes, the app resizes.
+                self.with_browser_host(view, "exit full screen", |h| h.exit_fullscreen(1));
             }
             EngineCommand::SetVisible { view, visible } => {
                 lock(&self.slots).set_visible(view, visible);

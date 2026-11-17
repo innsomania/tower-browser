@@ -1,4 +1,10 @@
-//! Address, title and favicon changes of a view.
+//! Address, title, favicon and full-screen changes of a view.
+//!
+//! Full screen: when the page asks for it (a video's full-screen button,
+//! `requestFullscreen()`), CEF calls `on_fullscreen_mode_change`; the engine
+//! only reports `FullscreenChanged`. The app makes the page fill the window
+//! and hides its own chrome; `ExitFullscreen` (see `command_handler`) makes the
+//! page leave full screen again.
 
 use std::sync::Arc;
 
@@ -48,6 +54,14 @@ wrap_display_handler! {
                     title: title.to_string(),
                 });
             }
+        }
+
+        /// The page entered or left full screen.
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
+            self.inner.emit(EngineEvent::FullscreenChanged {
+                view: self.view,
+                fullscreen: fullscreen != 0,
+            });
         }
 
         /// The page announced its icons. The best candidate is downloaded by

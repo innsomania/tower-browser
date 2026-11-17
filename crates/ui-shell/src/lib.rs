@@ -7,6 +7,7 @@
 
 pub mod bridge;
 pub mod find;
+pub mod fullscreen;
 pub mod groups;
 pub mod launch;
 pub mod suggest;

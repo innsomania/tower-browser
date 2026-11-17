@@ -3,7 +3,7 @@
 //! What works: starting CEF with an external message pump, one real browser
 //! per `CreateView` as a native child of a parent view the app provides,
 //! `Navigate`, `Reload`, `Stop`, `GoBack`, `GoForward`, `Find` / `StopFinding` (with the
-//! `FindResult` event), `SetZoom`, `Print` (the system print dialog), `SetMuted` (`set_audio_muted`), `SetVisible` (needed so
+//! `FindResult` event), `SetZoom`, `Print` (the system print dialog), `SetMuted` (`set_audio_muted`), `ExitFullscreen` (with the `FullscreenChanged` event), `SetVisible` (needed so
 //! only the active tab shows), `CloseView` (needed for shutdown), and the events
 //! `ViewCreated`, `LoadStarted`, `LoadFinished`, `LoadFailed`, `UrlChanged`,
 //! `TitleChanged`, `FaviconChanged` (decoded page icon, see the README),
@@ -348,6 +348,7 @@ impl BrowserEngine for CefEngine {
                 | EngineCommand::SetZoom { view, .. }
                 | EngineCommand::Print { view }
                 | EngineCommand::SetMuted { view, .. }
+                | EngineCommand::ExitFullscreen { view }
                 | EngineCommand::SetVisible { view, .. }
                 | EngineCommand::Freeze { view }
                 | EngineCommand::Unfreeze { view }

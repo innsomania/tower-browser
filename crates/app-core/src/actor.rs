@@ -143,6 +143,10 @@ pub(crate) enum Request {
         muted: bool,
         reply: Reply<()>,
     },
+    ExitFullscreen {
+        id: TabId,
+        reply: Reply<()>,
+    },
     Freeze {
         id: TabId,
         reply: Reply<()>,
@@ -383,6 +387,9 @@ pub(crate) struct Actor {
     /// Views the user muted; sent again after a load because a revived view
     /// starts unmuted.
     muted: HashSet<ViewId>,
+    /// Views whose page is in full screen. Only an active tab stays in it
+    /// (see [`Actor::sync_fullscreen`]).
+    fullscreen: HashSet<ViewId>,
     /// Current tab list for [`crate::BrowserHandle::watch_tabs`].
     tabs_tx: watch::Sender<Vec<TabInfo>>,
 }
@@ -429,6 +436,7 @@ impl Actor {
             find: HashMap::new(),
             closed: VecDeque::new(),
             muted: HashSet::new(),
+            fullscreen: HashSet::new(),
             tabs_tx: watch::channel(Vec::new()).0,
             config,
             search,
@@ -553,6 +561,8 @@ impl Actor {
             self.zoom_sent.remove(&view);
             self.find.remove(&view);
             self.muted.remove(&view);
+            // The views are closed with the window: nothing to tell them.
+            self.fullscreen.remove(&view);
         }
         cmds.push(EngineCommand::CloseWindow { window });
         if gone.private && !self.windows.has_private() {
@@ -581,6 +591,37 @@ impl Actor {
     pub(crate) fn watch_tabs(&self) -> watch::Receiver<Vec<TabInfo>> {
         self.publish_tabs();
         self.tabs_tx.subscribe()
+    }
+
+    /// Ends the full screen of every view whose tab is no longer the active
+    /// one of its window (tab switch, discard) or no longer exists (closed
+    /// tab or window). A view that still exists is told to leave full screen;
+    /// a closed one is just forgotten.
+    fn sync_fullscreen(&mut self) {
+        if self.fullscreen.is_empty() {
+            return;
+        }
+        let stale: Vec<(ViewId, bool)> = self
+            .fullscreen
+            .iter()
+            .filter_map(|&view| match self.windows.tab_of_view(view) {
+                None => Some((view, false)),
+                Some(t) if t.lifecycle != Lifecycle::Active => Some((view, true)),
+                Some(_) => None,
+            })
+            .collect();
+        for (view, exists) in stale {
+            self.fullscreen.remove(&view);
+            if exists && let Err(err) = self.exec(vec![EngineCommand::ExitFullscreen { view }]) {
+                eprintln!("oxira: leaving full screen failed: {err}");
+            }
+        }
+    }
+
+    /// Ends stale full screens, then publishes the tab list.
+    fn settle(&mut self) {
+        self.sync_fullscreen();
+        self.publish_tabs();
     }
 
     /// Wake subscribers only when the tab list differs from the published one.
@@ -672,7 +713,7 @@ impl Actor {
                         // them first makes replies reflect all earlier commands.
                         self.drain_events();
                         if self.handle(request) {
-                            self.publish_tabs();
+                            self.settle();
                             break;
                         }
                     }
@@ -682,7 +723,7 @@ impl Actor {
                     None => events_open = false,
                 },
             }
-            self.publish_tabs();
+            self.settle();
         }
     }
 
@@ -711,6 +752,18 @@ impl Actor {
             forward,
             find_next,
         }])
+    }
+
+    /// The user asked the page of `id` to leave full screen (the window left
+    /// it, or Esc): the engine is told and the tab is no longer in full
+    /// screen at once. Nothing happens when the tab is not in full screen.
+    fn exit_fullscreen(&mut self, id: TabId) -> Result<(), AppError> {
+        let (view, _) = self.tab_page(id)?;
+        if self.fullscreen.remove(&view) {
+            self.exec(vec![EngineCommand::ExitFullscreen { view }])
+        } else {
+            Ok(())
+        }
     }
 
     fn stop_finding(&mut self, id: TabId) -> Result<(), AppError> {
@@ -1142,6 +1195,9 @@ impl Actor {
             Request::SetPinned { id, pinned, reply } => {
                 let _ = reply.send(self.set_pinned(id, pinned));
             }
+            Request::ExitFullscreen { id, reply } => {
+                let _ = reply.send(self.exit_fullscreen(id));
+            }
             Request::SetMuted { id, muted, reply } => {
                 let _ = reply.send(self.mute_tab(id, muted));
             }
@@ -1401,6 +1457,7 @@ impl Actor {
                     .map_or(zoom::DEFAULT_PERCENT, |h| self.zoom_level(w.private, &h)),
                 find: self.find.get(&t.id.view()).copied(),
                 muted: self.muted.contains(&t.id.view()),
+                fullscreen: self.fullscreen.contains(&t.id.view()),
             })
             .collect()
     }
@@ -1424,6 +1481,7 @@ impl Actor {
                 self.zoom_sent.remove(view);
                 self.find.remove(view);
                 self.muted.remove(view);
+                self.fullscreen.remove(view);
             }
             EngineEvent::UrlChanged { view, .. } => self.sync_zoom(*view, false),
             EngineEvent::LoadFinished { view, .. } => {
@@ -1465,6 +1523,13 @@ impl Actor {
                         active: *active,
                     },
                 );
+            }
+            EngineEvent::FullscreenChanged { view, fullscreen } => {
+                if *fullscreen && self.windows.tab_of_view(*view).is_some() {
+                    self.fullscreen.insert(*view);
+                } else {
+                    self.fullscreen.remove(view);
+                }
             }
             EngineEvent::NewViewRequested { opener, url } => {
                 self.open_background(*opener, url.clone(), "requested view");

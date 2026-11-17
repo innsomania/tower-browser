@@ -37,8 +37,9 @@ const BAND_HEIGHT: f64 = 58.0;
 #[cfg(target_os = "macos")]
 pub use imp::{
     Look, PanelEvents, WindowKey, add_page_view, apply, begin_window_drag, disable_window_tabbing,
-    install, nav_pill_x, panel_install, panel_set, reduce_motion, reduce_transparency, set_island,
-    system_is_dark,
+    install, nav_pill_x, on_window_exit_fullscreen, panel_install, panel_set, reduce_motion,
+    reduce_transparency, set_island, set_page_fullscreen, system_is_dark, toggle_window_fullscreen,
+    window_is_fullscreen,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -69,7 +70,7 @@ mod imp {
     use block2::RcBlock;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
-    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
+    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, msg_send};
     use objc2_app_kit::{
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
         NSApplication, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSEvent, NSEventMask,
@@ -493,7 +494,9 @@ mod imp {
             let (w, fv, pill) = (window.clone(), frame_view.clone(), left.view.clone());
             let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
                 let full = w.styleMask().contains(NSWindowStyleMask::FullScreen);
-                pill.setHidden(full);
+                // A page in full screen hides the whole top bar, also while
+                // the window is not in macOS full screen (yet / any more).
+                pill.setHidden(full || page_is_fullscreen(window_key(&w)));
                 if !full {
                     place_buttons(&w, &fv);
                 }
@@ -626,7 +629,9 @@ mod imp {
                 set(&chrome.island, x, w);
                 set(&chrome.search, x - ROUND_OFFSET, PILL_HEIGHT);
                 set(&chrome.new_tab, x + w + ROUND_GAP, PILL_HEIGHT);
-                chrome.pinned.view.setHidden(pinned_w <= 0.0);
+                if !page_is_fullscreen(key) {
+                    chrome.pinned.view.setHidden(pinned_w <= 0.0);
+                }
                 if pinned_w > 0.0 {
                     set(&chrome.pinned, pinned_x, pinned_w);
                 }
@@ -1011,6 +1016,167 @@ mod imp {
     /// Corner radius of the page area (`tokens.md` section 3, equals the window's).
     const PAGE_RADIUS: f64 = 14.0;
 
+    /// The page view of a window and what a page's full screen changed.
+    struct PageView {
+        view: Retained<NSView>,
+        /// Logical pixels between the top of the window and the page view.
+        chrome_height: f64,
+        /// The top-bar views and whether each was hidden before full screen;
+        /// `Some` while the page is in full screen.
+        hidden: Option<Vec<(Retained<NSView>, bool)>>,
+    }
+
+    thread_local! {
+        static PAGES: RefCell<HashMap<WindowKey, PageView>> = RefCell::new(HashMap::new());
+    }
+
+    /// Where the page view sits in `parent`: below the top bar.
+    fn page_frame(parent: &NSView, chrome_height: f64) -> NSRect {
+        let bounds = parent.bounds();
+        // winit's content view is flipped (origin at the top), so the page
+        // view must start below the chrome; unflipped views count from the bottom.
+        let y = if parent.isFlipped() {
+            chrome_height
+        } else {
+            0.0
+        };
+        NSRect::new(
+            NSPoint::new(0.0, y),
+            NSSize::new(
+                bounds.size.width,
+                (bounds.size.height - chrome_height).max(0.0),
+            ),
+        )
+    }
+
+    /// Whether the page of this window is in full screen.
+    fn page_is_fullscreen(key: WindowKey) -> bool {
+        PAGES.with(|p| p.borrow().get(&key).is_some_and(|v| v.hidden.is_some()))
+    }
+
+    /// Every view of the top bar of `chrome`.
+    fn bar_views(chrome: &Chrome) -> Vec<Retained<NSView>> {
+        let mut views: Vec<Retained<NSView>> = Vec::new();
+        let mut add = |v: &NSView| views.push(v.retain());
+        add(&chrome.backdrop);
+        add(&chrome.base);
+        add(&chrome.blob_1);
+        add(&chrome.blob_2);
+        for g in [
+            &chrome.nav,
+            &chrome.pinned,
+            &chrome.island,
+            &chrome.search,
+            &chrome.new_tab,
+            &chrome.right,
+            &chrome.left,
+        ] {
+            add(&g.view);
+        }
+        views
+    }
+
+    /// The page of the window `key` enters (`on`) or leaves full screen.
+    ///
+    /// On: the page view fills the whole content view (no top inset, no
+    /// rounded corners) and the native top bar is hidden. Off: the frame, the
+    /// corners and the top bar come back as they were. The engine's browser
+    /// view follows the page view (width and height autoresizing). Does
+    /// nothing for an unknown window, when the state is the same, or off the
+    /// main thread. The macOS window itself is not touched here (see
+    /// [`toggle_window_fullscreen`]).
+    pub fn set_page_fullscreen(key: WindowKey, on: bool) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        PAGES.with(|p| {
+            let mut pages = p.borrow_mut();
+            let Some(page) = pages.get_mut(&key) else {
+                return;
+            };
+            // SAFETY: plain getter on a live view; main thread.
+            let Some(parent) = (unsafe { page.view.superview() }) else {
+                return;
+            };
+            if on {
+                if page.hidden.is_some() {
+                    return;
+                }
+                let saved = CHROME.with(|c| {
+                    c.borrow()
+                        .get(&key)
+                        .map(bar_views)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|v| {
+                            let was = v.isHidden();
+                            v.setHidden(true);
+                            (v, was)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                page.hidden = Some(saved);
+                page.view.setFrame(parent.bounds());
+                round_layer(&page.view, 0.0);
+            } else {
+                let Some(saved) = page.hidden.take() else {
+                    return;
+                };
+                for (view, was_hidden) in saved {
+                    view.setHidden(was_hidden);
+                }
+                page.view.setFrame(page_frame(&parent, page.chrome_height));
+                round_layer(&page.view, PAGE_RADIUS);
+            }
+        });
+    }
+
+    /// Whether the macOS window `key` is in full screen.
+    pub fn window_is_fullscreen(key: WindowKey) -> bool {
+        CHROME.with(|c| {
+            c.borrow()
+                .get(&key)
+                .is_some_and(|c| c.window.styleMask().contains(NSWindowStyleMask::FullScreen))
+        })
+    }
+
+    /// Enters or leaves macOS full screen of the window `key` (the same as
+    /// the green button).
+    pub fn toggle_window_fullscreen(key: WindowKey) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let window = CHROME.with(|c| c.borrow().get(&key).map(|c| c.window.clone()));
+        if let Some(window) = window {
+            window.toggleFullScreen(None);
+        }
+    }
+
+    /// Calls `callback` every time the macOS window `key` has left full screen
+    /// (whoever asked for it). Lives for the process lifetime. Does nothing for
+    /// an unknown window or off the main thread.
+    pub fn on_window_exit_fullscreen(key: WindowKey, callback: Box<dyn Fn()>) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let Some(window) = CHROME.with(|c| c.borrow().get(&key).map(|c| c.window.clone())) else {
+            return;
+        };
+        let block = RcBlock::new(move |_n: NonNull<NSNotification>| callback());
+        // SAFETY: the block runs on the main thread (the posting thread of
+        // window notifications); the notification name is a valid constant.
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSWindowDidExitFullScreenNotification),
+                Some(&window),
+                None,
+                &block,
+            )
+        };
+        // The observer lives for the process lifetime.
+        std::mem::forget(observer);
+    }
+
     /// Adds a plain native view below the chrome (`chrome_height` logical pixels
     /// from the top) in the window's content view. Its layer clips to a
     /// rounded rectangle on all four corners (`PAGE_RADIUS`), which also clips
@@ -1029,21 +1195,7 @@ mod imp {
         let mtm = MainThreadMarker::new()?;
         // SAFETY: caller guarantees a valid NSView pointer that outlives this call.
         let parent: &NSView = unsafe { ns_view.cast::<NSView>().as_ref() };
-        let bounds = parent.bounds();
-        // winit's content view is flipped (origin at the top), so the page
-        // view must start below the chrome; unflipped views count from the bottom.
-        let y = if parent.isFlipped() {
-            chrome_height
-        } else {
-            0.0
-        };
-        let frame = NSRect::new(
-            NSPoint::new(0.0, y),
-            NSSize::new(
-                bounds.size.width,
-                (bounds.size.height - chrome_height).max(0.0),
-            ),
-        );
+        let frame = page_frame(parent, chrome_height);
         #[cfg(feature = "cef")]
         let child = NSView::initWithFrame(NSView::alloc(mtm), frame);
         #[cfg(not(feature = "cef"))]
@@ -1064,6 +1216,18 @@ mod imp {
         );
         round_layer(&child, PAGE_RADIUS);
         parent.addSubview(&child);
+        if let Some(window) = parent.window() {
+            PAGES.with(|p| {
+                p.borrow_mut().insert(
+                    window_key(&window),
+                    PageView {
+                        view: child.clone(),
+                        chrome_height,
+                        hidden: None,
+                    },
+                );
+            });
+        }
         let size = frame.size;
         #[allow(clippy::cast_possible_truncation)]
         Some((child, size.width as i32, size.height as i32))

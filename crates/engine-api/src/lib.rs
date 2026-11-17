@@ -160,6 +160,15 @@ pub enum EngineCommand {
         /// Whether the sound is off.
         muted: bool,
     },
+    /// Make the page leave full screen (the page asked for it with
+    /// `requestFullscreen()` or a video's full-screen button, and the engine
+    /// reported `FullscreenChanged { fullscreen: true }`). The engine then
+    /// answers with `FullscreenChanged { fullscreen: false }`. Ignored when
+    /// the view is not in full screen.
+    ExitFullscreen {
+        /// Target view.
+        view: ViewId,
+    },
     /// Show or hide the view.
     SetVisible {
         /// Target view.
@@ -309,6 +318,17 @@ pub enum EngineEvent {
         can_go_back: bool,
         /// Whether forward is possible.
         can_go_forward: bool,
+    },
+    /// The page entered or left full screen (a video's full-screen button,
+    /// `element.requestFullscreen()`, or `ExitFullscreen`). The engine only
+    /// reports it: the app makes the view fill the window and, when the page
+    /// should leave full screen (Esc handled by the app, tab switch, window
+    /// change), sends `ExitFullscreen`.
+    FullscreenChanged {
+        /// The view.
+        view: ViewId,
+        /// Whether the page is now in full screen.
+        fullscreen: bool,
     },
     /// The page asked to open a new view (popup, target=_blank).
     NewViewRequested {

@@ -190,7 +190,7 @@ pub struct MockEngine {
     /// no event (the view's page and history stay as they were).
     refused: Mutex<Vec<(ViewId, Url)>>,
     downloads: Mutex<DownloadTable>,
-    /// `Find`, `StopFinding`, `SetZoom`, `Print` and `SetMuted` commands in the order they arrived.
+    /// `Find`, `StopFinding`, `SetZoom`, `Print`, `SetMuted` and `ExitFullscreen` commands in the order they arrived.
     page_commands: Mutex<Vec<EngineCommand>>,
     /// Last name given to `set_search_engine_name`.
     search_name: Mutex<Option<String>>,
@@ -240,7 +240,7 @@ impl MockEngine {
         lock(&self.search_name).clone()
     }
 
-    /// Test control: the `Find`, `StopFinding`, `SetZoom`, `Print` and `SetMuted` commands this
+    /// Test control: the `Find`, `StopFinding`, `SetZoom`, `Print`, `SetMuted` and `ExitFullscreen` commands this
     /// engine accepted, in order (a command for an unknown view is not kept).
     pub fn page_commands(&self) -> Vec<EngineCommand> {
         lock(&self.page_commands).clone()
@@ -691,6 +691,10 @@ impl BrowserEngine for MockEngine {
                 EngineCommand::SetMuted { view, muted } => {
                     get(&mut views, view)?;
                     lock(&self.page_commands).push(EngineCommand::SetMuted { view, muted });
+                }
+                EngineCommand::ExitFullscreen { view } => {
+                    get(&mut views, view)?;
+                    lock(&self.page_commands).push(EngineCommand::ExitFullscreen { view });
                 }
                 EngineCommand::SetVisible { view, visible } => {
                     get(&mut views, view)?.visible = visible;

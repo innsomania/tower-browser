@@ -246,6 +246,11 @@ pub struct TabInfo {
     pub find: Option<FindStatus>,
     /// Whether the user muted the tab (memory only).
     pub muted: bool,
+    /// Whether the page of this tab is in full screen (a video's full-screen
+    /// button, `requestFullscreen()`). Only the active tab of a window can be
+    /// in full screen: leaving the tab (switch, close) ends it, and the
+    /// engine is told to make the page leave full screen.
+    pub fullscreen: bool,
 }
 
 /// Public view of one window.
@@ -626,6 +631,16 @@ impl BrowserHandle {
     /// [`AppError`] on unknown tab or storage failure, or closed core.
     pub async fn set_pinned(&self, id: TabId, pinned: bool) -> Result<(), AppError> {
         self.call(|reply| Request::SetPinned { id, pinned, reply })
+            .await
+    }
+
+    /// Make the page of a tab leave full screen (see [`TabInfo::fullscreen`]);
+    /// does nothing when the tab is not in full screen.
+    ///
+    /// # Errors
+    /// [`AppError`] on unknown tab or engine failure, or closed core.
+    pub async fn exit_fullscreen(&self, id: TabId) -> Result<(), AppError> {
+        self.call(|reply| Request::ExitFullscreen { id, reply })
             .await
     }
 

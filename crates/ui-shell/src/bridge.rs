@@ -72,6 +72,7 @@ fn tab_view(info: &TabInfo) -> TabView {
         find: info.find.map(|f| (f.count, f.active)),
         pinned: info.pinned,
         muted: info.muted,
+        fullscreen: info.fullscreen,
     }
 }
 
@@ -361,5 +362,6 @@ async fn execute(
         Command::MoveTab { tab, index } => handle.move_tab(to_core(tab), index).await,
         Command::SetPinned { tab, pinned } => handle.set_pinned(to_core(tab), pinned).await,
         Command::SetMuted { tab, muted } => handle.set_muted(to_core(tab), muted).await,
+        Command::ExitFullscreen(id) => handle.exit_fullscreen(to_core(id)).await,
     }
 }

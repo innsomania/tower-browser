@@ -1,6 +1,6 @@
 //! Slint glue: renders a [`ViewModel`] and forwards user input to it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -32,12 +32,21 @@ pub struct Shell {
     panel: Rc<RefCell<Panel>>,
     suggest: Suggest,
     ctx: Ctx,
+    /// Whether the active tab's page is in full screen, as last told to
+    /// `fullscreen_host`.
+    fullscreen: Cell<bool>,
+    /// The native host of full screen: called with the new state whenever the
+    /// active page enters or leaves full screen.
+    fullscreen_host: RefCell<Option<FullscreenHost>>,
 }
 
 type Sink = Rc<dyn Fn(Command)>;
 
 /// What the native host of the panel is told: the row count (0 hides).
 type PanelHost = Rc<dyn Fn(usize)>;
+
+/// What the native host of full screen is told: the new state.
+type FullscreenHost = Rc<dyn Fn(bool)>;
 
 /// Everything the suggestion panel needs besides the view-model.
 #[derive(Clone)]
@@ -378,7 +387,26 @@ impl Shell {
             panel,
             suggest,
             ctx,
+            fullscreen: Cell::new(false),
+            fullscreen_host: RefCell::new(None),
         })
+    }
+
+    /// The native host of full screen (see `fullscreen`): called with `true`
+    /// when the active tab's page enters full screen and with `false` when it
+    /// leaves (also when the tab is switched or closed). Not called for a
+    /// state it already knows.
+    pub fn set_fullscreen_host(&self, host: impl Fn(bool) + 'static) {
+        *self.fullscreen_host.borrow_mut() = Some(Rc::new(host));
+    }
+
+    /// The user left the window's full screen while a page is in full screen:
+    /// ask the engine to make the page leave it too.
+    pub fn request_exit_fullscreen(&self) {
+        let tab = self.vm.borrow().fullscreen_tab();
+        if let Some(tab) = tab {
+            (self.ctx.sink)(Command::ExitFullscreen(tab));
+        }
     }
 
     /// The native host of the suggestion panel: called with the number of rows
@@ -571,6 +599,19 @@ impl Shell {
             }
         }
         self.suggest.render();
+        self.sync_fullscreen();
+    }
+
+    /// Tells the native host when the active page entered or left full screen.
+    fn sync_fullscreen(&self) {
+        let now = self.vm.borrow().fullscreen_tab().is_some();
+        if self.fullscreen.replace(now) == now {
+            return;
+        }
+        let host = self.fullscreen_host.borrow().clone();
+        if let Some(host) = host {
+            host(now);
+        }
     }
 }
 

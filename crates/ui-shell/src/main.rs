@@ -859,6 +859,7 @@ fn attach_macos(
                     }
                 });
                 ui.on_drag_window(chrome_native::begin_window_drag);
+                wire_fullscreen(&win.shell, key);
             } else {
                 // No native band: Slint paints solid pills itself.
                 ui.global::<ui_shell::ui::Theme>().set_native(false);
@@ -885,6 +886,45 @@ fn attach_macos(
         }
         None => println!("page view: not on main thread"),
     }
+}
+
+/// Full screen of a page (a video's full-screen button) in one window: the
+/// page view fills the whole window, the top bar and an open panel go away,
+/// and the window enters macOS full screen unless it is in it already (see
+/// `ui_shell::fullscreen`). The reverse goes the same way; if the user leaves
+/// macOS full screen first, the page is told to leave full screen too.
+#[cfg(target_os = "macos")]
+fn wire_fullscreen(shell: &Rc<Shell>, key: chrome_native::WindowKey) {
+    use ui_shell::fullscreen::{Fullscreen, WindowStep};
+
+    let state = Rc::new(Cell::new(Fullscreen::default()));
+    let weak = Rc::downgrade(shell);
+    let host_state = state.clone();
+    shell.set_fullscreen_host(move |on| {
+        let mut s = host_state.get();
+        let step = s.page_changed(on, chrome_native::window_is_fullscreen(key));
+        host_state.set(s);
+        chrome_native::set_page_fullscreen(key, on);
+        if on && let Some(shell) = weak.upgrade() {
+            // An open address field and its suggestion panel close.
+            shell.panel_dismiss();
+        }
+        if step != WindowStep::Keep {
+            chrome_native::toggle_window_fullscreen(key);
+        }
+    });
+    let weak = Rc::downgrade(shell);
+    chrome_native::on_window_exit_fullscreen(
+        key,
+        Box::new(move || {
+            let mut s = state.get();
+            let tell = s.window_left();
+            state.set(s);
+            if tell && let Some(shell) = weak.upgrade() {
+                shell.request_exit_fullscreen();
+            }
+        }),
+    );
 }
 
 /// Runs the event loop, with the timers that belong to the app and not to one

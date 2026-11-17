@@ -36,6 +36,8 @@ pub struct TabView {
     pub pinned: bool,
     /// The user muted the tab.
     pub muted: bool,
+    /// The tab's page is in full screen (a video's full-screen button).
+    pub fullscreen: bool,
 }
 
 impl TabView {
@@ -101,6 +103,7 @@ impl TabView {
             find: None,
             pinned: false,
             muted: false,
+            fullscreen: false,
         }
     }
 }
@@ -255,6 +258,8 @@ pub enum Command {
         tab: TabId,
         pinned: bool,
     },
+    /// Make the tab's page leave full screen (the window left full screen).
+    ExitFullscreen(TabId),
     /// Mute or unmute the tab.
     SetMuted {
         tab: TabId,
@@ -327,6 +332,11 @@ impl ViewModel {
 
     pub fn active_id(&self) -> Option<TabId> {
         self.active
+    }
+
+    /// The tab whose page is in full screen, if any (only an active tab can be).
+    pub fn fullscreen_tab(&self) -> Option<TabId> {
+        self.active_tab().filter(|t| t.fullscreen).map(|t| t.id)
     }
 
     pub fn active_tab(&self) -> Option<&TabView> {
