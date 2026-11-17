@@ -7,7 +7,10 @@
 //! password dialog, but cookies and passwords of that run are not protected by it. `--show-close-button`
 //! (test option) keeps the island's close button (✕) visible, for screenshots. `--suggest-text <text>`
 //! (test option) opens the address field about 5 s after start as if the text had been typed, so the
-//! suggestion panel shows without keyboard input. `--smoke` runs for 3 s, prints what
+//! suggestion panel shows without keyboard input. `--find-text <text>` (test option) opens the find
+//! bar on the active tab with that text once its page has loaded, and `--zoom-percent <n>` (test
+//! option) zooms the active tab's site to n percent then, so screenshots show both without input.
+//! `--smoke` runs for 3 s, prints what
 //! happened, then exits; on a profile with no saved tabs it first opens two.
 //!
 //! The window is the top bar of `design/tokens.md`: a band above the page with
@@ -17,7 +20,10 @@
 //! colors come from the `appearance.*` settings (`theme.rs`), read at start,
 //! and follow the system light/dark setting and "Reduce Transparency" /
 //! "Reduce Motion" while running. Shortcuts: Cmd+T new tab, Cmd+W close,
-//! Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload.
+//! Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
+//! find bar replaces the island; Enter / Cmd+G next, Shift+Enter / Shift+Cmd+G previous, Esc or ✕
+//! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset (zoom is per site; a badge in the
+//! right pill shows a level other than 100 % and a click on it resets).
 //!
 //! While the address field is open and has text, a panel with suggestions (open tabs, history, the search
 //! engine's suggestions) shows above the page, in its own transparent window
@@ -273,12 +279,22 @@ static SHOW_CLOSE_BUTTON: AtomicBool = AtomicBool::new(false);
 /// Test option `--suggest-text`, read once when the suggestion panel is ready.
 static SUGGEST_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// Test options `--find-text` and `--zoom-percent`, read once the active page has loaded.
+static FIND_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static ZOOM_PERCENT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+
 fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let smoke = options.smoke;
     let wake = options.wake_tabs;
     SHOW_CLOSE_BUTTON.store(options.show_close_button, Ordering::Relaxed);
     if let Some(text) = &options.suggest_text {
         let _ = SUGGEST_TEXT.set(text.clone());
+    }
+    if let Some(text) = &options.find_text {
+        let _ = FIND_TEXT.set(text.clone());
+    }
+    if let Some(percent) = options.zoom_percent {
+        let _ = ZOOM_PERCENT.set(percent);
     }
     slint::BackendSelector::new()
         .backend_name("winit".into())
@@ -604,6 +620,45 @@ fn show_and_run(
         #[cfg(not(target_os = "macos"))]
         let _ = wh;
     });
+
+    // TEST options `--zoom-percent` and `--find-text`: when the active page has finished
+    // loading (it must have been seen loading first; after 15 s anyway), zoom it, then open the
+    // find bar on it, one second later so the page has settled.
+    let page_options = Timer::default();
+    if FIND_TEXT.get().is_some() || ZOOM_PERCENT.get().is_some() {
+        let shell = shell.clone();
+        let (seen_loading, ticks, settled) = (
+            std::cell::Cell::new(false),
+            std::cell::Cell::new(0u32),
+            std::cell::Cell::new(0u32),
+        );
+        page_options.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+            ticks.set(ticks.get() + 1);
+            if !shell.active_page_loaded() {
+                seen_loading.set(true);
+                settled.set(0);
+                return;
+            }
+            // A tab that never showed a load is waited for up to 15 s.
+            if !seen_loading.get() && ticks.get() < 60 {
+                return;
+            }
+            settled.set(settled.get().saturating_add(1));
+            match settled.get() {
+                1 => {
+                    if let Some(percent) = ZOOM_PERCENT.get() {
+                        shell.zoom_to(*percent);
+                    }
+                }
+                5 => {
+                    if let Some(text) = FIND_TEXT.get() {
+                        shell.open_find_with_text(text);
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
 
     let quit = Timer::default();
     if smoke {

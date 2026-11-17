@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
+use app_core::ZoomAction;
 use engine_api::Favicon;
 
 use crate::suggest::{Choice, Panel, Reply, Request, Row, RowKind};
@@ -271,6 +272,22 @@ impl Shell {
             c.suggest.render();
         });
         let c = ctx.clone();
+        window.on_find_begin(move || c.act(ViewModel::open_find));
+        let c = ctx.clone();
+        window.on_find_edited(move |text| c.act(|m| m.edit_find(&text)));
+        let c = ctx.clone();
+        window.on_find_next(move || c.act(|m| m.find_step(true)));
+        let c = ctx.clone();
+        window.on_find_prev(move || c.act(|m| m.find_step(false)));
+        let c = ctx.clone();
+        window.on_find_end(move || c.act(ViewModel::close_find));
+        let c = ctx.clone();
+        window.on_zoom_in(move || c.act(|m| m.zoom(ZoomAction::In)));
+        let c = ctx.clone();
+        window.on_zoom_out(move || c.act(|m| m.zoom(ZoomAction::Out)));
+        let c = ctx.clone();
+        window.on_zoom_reset(move || c.act(|m| m.zoom(ZoomAction::Reset)));
+        let c = ctx.clone();
         window.on_suggest_step(move |delta| {
             let shown = c.suggest.panel.borrow_mut().step(delta);
             if let Some(text) = shown {
@@ -370,6 +387,30 @@ impl Shell {
         self.suggest.render();
     }
 
+    /// TEST option `--find-text`: opens the find bar on the active tab with
+    /// `text`, as if it had been typed, so the highlights and the count show
+    /// without keyboard input.
+    pub fn open_find_with_text(&self, text: &str) {
+        self.ctx.act(|m| {
+            let mut cmds = m.open_find();
+            cmds.extend(m.edit_find(text));
+            cmds
+        });
+    }
+
+    /// TEST option `--zoom-percent`: zooms the active tab's site to `percent`.
+    pub fn zoom_to(&self, percent: u16) {
+        self.ctx.act(|m| m.zoom(ZoomAction::Set(percent)));
+    }
+
+    /// Whether the active tab has loaded a page (a test option waits for it).
+    pub fn active_page_loaded(&self) -> bool {
+        self.vm
+            .borrow()
+            .active_tab()
+            .is_some_and(|t| !t.loading && !t.url.is_empty())
+    }
+
     /// The tabs as the view-model currently shows them.
     pub fn tabs(&self) -> Vec<crate::view_model::TabView> {
         self.vm.borrow().tabs().to_vec()
@@ -426,7 +467,15 @@ impl Shell {
 
     /// Applies updates from the core and refreshes the window.
     pub fn apply(&self, update: crate::view_model::Update) {
-        self.vm.borrow_mut().apply(update);
+        let pending = {
+            let mut vm = self.vm.borrow_mut();
+            vm.apply(update);
+            vm.take_pending()
+        };
+        // A tab switch or a navigation ended a search.
+        for command in pending {
+            (self.ctx.sink)(command);
+        }
         render(&self.window, &self.vm.borrow(), &self.tiles, &self.icons);
         // A tab switch closes the address field and so the panel; other
         // changes (titles, icons, closed tabs) refresh its rows.
@@ -498,6 +547,12 @@ fn render(
     ui.set_can_back(vm.can_go_back());
     ui.set_can_forward(vm.can_go_forward());
     ui.set_loading(vm.is_loading());
+    ui.set_finding(vm.is_finding());
+    ui.set_find_status(SharedString::from(vm.find_status()));
+    if ui.get_find_text().as_str() != vm.find_text() {
+        ui.set_find_text(SharedString::from(vm.find_text()));
+    }
+    ui.set_zoom_percent(i32::from(vm.zoom_percent()));
     if ui.get_address().as_str() != vm.address() {
         ui.set_address(SharedString::from(vm.address()));
     }

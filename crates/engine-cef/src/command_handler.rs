@@ -81,6 +81,31 @@ impl Inner {
             EngineCommand::GoForward { view } => {
                 self.with_browser(view, "go forward", |b| b.go_forward());
             }
+            EngineCommand::Find {
+                view,
+                text,
+                forward,
+                find_next,
+            } => {
+                // Case-insensitive; the highlights of every match come from CEF.
+                self.with_browser_host(view, "find", |h| {
+                    h.find(
+                        Some(&CefString::from(text.as_str())),
+                        i32::from(forward),
+                        0,
+                        i32::from(find_next),
+                    );
+                });
+            }
+            EngineCommand::StopFinding { view } => {
+                // Clears the highlights and the selection.
+                self.with_browser_host(view, "stop finding", |h| h.stop_finding(1));
+            }
+            EngineCommand::SetZoom { view, percent } => {
+                self.with_browser_host(view, "zoom", |h| {
+                    h.set_zoom_level(zoom_level(percent));
+                });
+            }
             EngineCommand::SetVisible { view, visible } => {
                 lock(&self.slots).set_visible(view, visible);
                 if let Some(host) = self.views.browser(view).and_then(|b| b.host()) {
@@ -275,6 +300,12 @@ impl Inner {
     }
 }
 
+/// CEF's zoom level for a zoom in percent: Chromium's steps are powers of
+/// 1.2 (level 0 is 100 %, level 1 is 120 %).
+fn zoom_level(percent: u16) -> f64 {
+    (f64::from(percent.clamp(25, 500)) / 100.0).ln() / 1.2_f64.ln()
+}
+
 /// Reads one task from the task manager.
 ///
 /// `cef` 156's `ImplTaskManager::task_info` copies the struct it is given and
@@ -296,4 +327,19 @@ fn read_task(manager: &TaskManager, id: i64) -> Option<TaskRow> {
         kind: resource::process_kind(info.type_),
         memory: info.memory,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zoom_level;
+
+    #[test]
+    fn zoom_levels_are_powers_of_one_point_two() {
+        assert!(zoom_level(100).abs() < 1e-9);
+        assert!((zoom_level(120) - 1.0).abs() < 1e-9);
+        assert!(zoom_level(50) < 0.0 && zoom_level(150) > 0.0);
+        // Out-of-range values are held to the 25..500 steps.
+        assert!((zoom_level(1) - zoom_level(25)).abs() < 1e-9);
+        assert!((zoom_level(9000) - zoom_level(500)).abs() < 1e-9);
+    }
 }

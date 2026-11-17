@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use cef::{
-    Client, DisplayHandler, DownloadHandler, ImplClient, LifeSpanHandler, LoadHandler,
+    Client, DisplayHandler, DownloadHandler, FindHandler, ImplClient, LifeSpanHandler, LoadHandler,
     RequestHandler, WrapClient, *,
 };
 use engine_api::ViewId;
@@ -11,6 +11,7 @@ use engine_api::ViewId;
 use crate::Inner;
 use crate::display_handler::OxiraDisplayHandler;
 use crate::download_handler::OxiraDownloadHandler;
+use crate::find_handler::OxiraFindHandler;
 use crate::life_span_handler::OxiraLifeSpanHandler;
 use crate::load_handler::OxiraLoadHandler;
 use crate::request_handler::OxiraRequestHandler;
@@ -22,6 +23,7 @@ wrap_client! {
         display: DisplayHandler,
         download: DownloadHandler,
         request: RequestHandler,
+        find: FindHandler,
     }
 
     impl Client {
@@ -44,6 +46,10 @@ wrap_client! {
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(self.request.clone())
         }
+
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(self.find.clone())
+        }
     }
 }
 
@@ -55,5 +61,6 @@ pub fn new_client(view: ViewId, inner: &Arc<Inner>) -> Client {
         OxiraDisplayHandler::new(view, inner.clone()),
         OxiraDownloadHandler::new(view, inner.clone()),
         OxiraRequestHandler::new(view, inner.clone()),
+        OxiraFindHandler::new(view, inner.clone(), Arc::default()),
     )
 }

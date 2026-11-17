@@ -408,6 +408,14 @@ export component ShellWindow inherits Window {
     // Whether the island shows the address field (the view-model decides).
     in property <bool> editing;
     in-out property <string> address;
+    // Find in page: whether the bar replaces the island, its text, and the
+    // count line ("3 of 12", "No results"). The view-model owns the state.
+    in property <bool> finding;
+    in-out property <string> find-text;
+    in property <string> find-status;
+    // Zoom of the active tab's site in percent; the right pill shows a badge
+    // when it is not 100.
+    in property <int> zoom-percent: 100;
 
     // Navigation pill: its left edge (right of the left pill, set from the
     // native window buttons), and what the active tab allows.
@@ -426,7 +434,8 @@ export component ShellWindow inherits Window {
     property <length> island-max: max(80px, min(460px, root.width - 2 * (root.nav-end + 6px + 44px + 10px)));
     property <length> edit-w: root.island-max + 20px;
     property <length> normal-w: clamp(row.preferred-width + 17px, 38px, root.island-max);
-    property <float> edit-t: root.editing ? 1.0 : 0.0;
+    // The find bar takes the island's place and size, like the address field.
+    property <float> edit-t: (root.editing || root.finding) ? 1.0 : 0.0;
     animate edit-t {
         duration: Theme.island-ms;
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -460,10 +469,27 @@ export component ShellWindow inherits Window {
     callback drag-window();
     // ↑ (-1) or ↓ (1) while the address field is open: moves the suggestion selection.
     callback suggest-step(int);
+    // Find in page: ⌘F, typing, Enter / ⌘G (next), Shift+Enter / ⇧⌘G (previous), Esc or ✕.
+    callback find-begin();
+    callback find-edited(string);
+    callback find-next();
+    callback find-prev();
+    callback find-end();
+    // ⌘+ / ⌘- / ⌘0 and a click on the zoom badge.
+    callback zoom-in();
+    callback zoom-out();
+    callback zoom-reset();
 
     // Gives the keyboard back to the window (after the field closes).
     public function finish-edit() {
         fs.focus();
+    }
+
+    // Opens the find bar (or, when open, selects its text again).
+    public function start-find() {
+        root.find-begin();
+        find-input.focus();
+        find-input.select-all();
     }
 
     // Opens the address field with everything selected.
@@ -486,6 +512,16 @@ export component ShellWindow inherits Window {
                 root.suggest-step(1);
                 return accept;
             }
+            // Enter would only "accept" the find field; here it steps through the matches.
+            if (root.finding && event.text == Key.Return) {
+                if (event.modifiers.shift) { root.find-prev(); } else { root.find-next(); }
+                return accept;
+            }
+            if (root.finding && event.text == Key.Escape) {
+                root.find-end();
+                fs.focus();
+                return accept;
+            }
             reject
         }
         key-pressed(event) => {
@@ -504,6 +540,14 @@ export component ShellWindow inherits Window {
                 if (event.text == "[") { root.back(); return accept; }
                 if (event.text == "]") { root.forward(); return accept; }
                 if (event.text == "r") { root.reload(); return accept; }
+                if (event.text == "f") { root.start-find(); return accept; }
+                if (event.text == "g" || event.text == "G") {
+                    if (event.modifiers.shift) { root.find-prev(); } else { root.find-next(); }
+                    return accept;
+                }
+                if (event.text == "=" || event.text == "+") { root.zoom-in(); return accept; }
+                if (event.text == "-" || event.text == "_") { root.zoom-out(); return accept; }
+                if (event.text == "0") { root.zoom-reset(); return accept; }
             }
             reject
         }
@@ -558,7 +602,7 @@ export component ShellWindow inherits Window {
                 width: parent.width - 17px;
                 height: parent.height;
                 opacity: root.edit-t;
-                visible: root.edit-t > 0.01;
+                visible: root.edit-t > 0.01 && !root.finding;
                 Tile {
                     x: 0px;
                     y: 7px;
@@ -594,6 +638,78 @@ export component ShellWindow inherits Window {
                             if (!self.has-focus && root.editing) { root.edit-end(); }
                         }
                     }
+                }
+            }
+
+            // Find bar: text field, count line, previous, next and close.
+            Rectangle {
+                x: 7px;
+                width: parent.width - 17px;
+                height: parent.height;
+                opacity: root.edit-t;
+                visible: root.finding;
+                Rectangle {
+                    x: 0px;
+                    y: 6px;
+                    width: max(40px, parent.width - 166px);
+                    height: 26px;
+                    border-radius: 8px;
+                    background: Theme.accent-soft;
+                    border-width: 1px;
+                    border-color: Theme.accent-ring;
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        text: "Find in page";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        visible: root.find-text == "";
+                    }
+                    find-input := TextInput {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        text <=> root.find-text;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        selection-background-color: Theme.accent-ring;
+                        selection-foreground-color: Theme.text;
+                        edited => { root.find-edited(self.text); }
+                    }
+                }
+                Text {
+                    x: parent.width - 158px;
+                    width: 70px;
+                    height: parent.height;
+                    text: root.find-status;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    font-weight: 500;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                NavButton {
+                    x: parent.width - 84px;
+                    y: 5px;
+                    glyph: @image-url("icons/chevron-up.svg");
+                    clicked => { root.find-prev(); }
+                }
+                NavButton {
+                    x: parent.width - 56px;
+                    y: 5px;
+                    glyph: @image-url("icons/chevron-down.svg");
+                    clicked => { root.find-next(); }
+                }
+                NavButton {
+                    x: parent.width - 28px;
+                    y: 5px;
+                    glyph: @image-url("icons/close.svg");
+                    clicked => { root.find-end(); fs.focus(); }
                 }
             }
         }
@@ -655,7 +771,27 @@ export component ShellWindow inherits Window {
             background: Theme.native ? transparent : Theme.glass-solid;
             border-width: Theme.native ? 0px : 1px;
             border-color: Theme.glass-border;
+            // Zoom badge: shown while the site is not at 100 %, in place of the
+            // shield (which does nothing yet); a click goes back to 100 %.
+            if root.zoom-percent != 100 : Rectangle {
+                x: 5px;
+                y: 8px;
+                width: 36px;
+                height: 22px;
+                border-radius: 11px;
+                background: badge-area.has-hover ? Theme.accent : Theme.accent-soft;
+                Text {
+                    text: "\{root.zoom-percent} %";
+                    color: badge-area.has-hover ? Theme.accent-on : Theme.text;
+                    font-size: 10px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                badge-area := TouchArea { clicked => { root.zoom-reset(); } }
+            }
             Image {
+                visible: root.zoom-percent == 100;
                 source: @image-url("icons/shield.svg");
                 colorize: Theme.text;
                 image-fit: contain;

@@ -136,6 +136,10 @@ struct MockView {
     index: usize,
     state: ViewState,
     visible: bool,
+    /// Zoom in percent as last set (100 when never set).
+    zoom: u16,
+    /// The running search: its text and the selected match (1-based).
+    find: Option<(String, u32)>,
 }
 
 impl MockView {
@@ -180,6 +184,8 @@ pub struct MockEngine {
     views: Mutex<BTreeMap<ViewId, MockView>>,
     policy: Mutex<Option<Arc<dyn RequestPolicy>>>,
     downloads: Mutex<DownloadTable>,
+    /// `Find`, `StopFinding` and `SetZoom` commands in the order they arrived.
+    page_commands: Mutex<Vec<EngineCommand>>,
 }
 
 impl MockEngine {
@@ -198,7 +204,19 @@ impl MockEngine {
             views: Mutex::new(BTreeMap::new()),
             policy: Mutex::new(None),
             downloads: Mutex::new(DownloadTable::default()),
+            page_commands: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Test control: the `Find`, `StopFinding` and `SetZoom` commands this
+    /// engine accepted, in order (a command for an unknown view is not kept).
+    pub fn page_commands(&self) -> Vec<EngineCommand> {
+        lock(&self.page_commands).clone()
+    }
+
+    /// Test control: the zoom of `view` in percent (`None` for an unknown view).
+    pub fn zoom_of(&self, view: ViewId) -> Option<u16> {
+        lock(&self.views).get(&view).map(|v| v.zoom)
     }
 
     /// Test control: advance every running download by one chunk.
@@ -440,6 +458,15 @@ fn pump_one(id: DownloadId, d: &mut ActiveDownload, out: &mut Vec<EngineEvent>) 
     }
 }
 
+/// Number of case-insensitive, non-overlapping occurrences of `needle` in `hay`.
+fn count_matches(hay: &str, needle: &str) -> u32 {
+    if needle.is_empty() {
+        return 0;
+    }
+    let (hay, needle) = (hay.to_lowercase(), needle.to_lowercase());
+    u32::try_from(hay.matches(needle.as_str()).count()).unwrap_or(u32::MAX)
+}
+
 fn get(views: &mut BTreeMap<ViewId, MockView>, view: ViewId) -> Result<&mut MockView, EngineError> {
     views.get_mut(&view).ok_or(EngineError::UnknownView(view))
 }
@@ -477,6 +504,8 @@ impl BrowserEngine for MockEngine {
                             index: 0,
                             state: ViewState::Live,
                             visible,
+                            zoom: 100,
+                            find: None,
                         };
                         out.push(EngineEvent::ViewCreated { view });
                         self.request_download(Some(view), &url, spec, &mut out);
@@ -487,6 +516,8 @@ impl BrowserEngine for MockEngine {
                             index: 0,
                             state: ViewState::Live,
                             visible,
+                            zoom: 100,
+                            find: None,
                         };
                         out.push(EngineEvent::ViewCreated { view });
                         // A new view has no previous URL, so the URL counts as changed.
@@ -537,6 +568,48 @@ impl BrowserEngine for MockEngine {
                 }
                 EngineCommand::Stop { view } => {
                     get(&mut views, view)?;
+                }
+                EngineCommand::Find {
+                    view,
+                    text,
+                    forward,
+                    find_next,
+                } => {
+                    let v = get(&mut views, view)?;
+                    lock(&self.page_commands).push(EngineCommand::Find {
+                        view,
+                        text: text.clone(),
+                        forward,
+                        find_next,
+                    });
+                    // The page's text is its address: matches are the
+                    // case-insensitive occurrences of `text` in it.
+                    let count = count_matches(v.current().as_str(), &text);
+                    let selected = match (&v.find, find_next, count) {
+                        (_, _, 0) => 0,
+                        (Some((old, at)), true, n) if *old == text => {
+                            if forward {
+                                at % n + 1
+                            } else {
+                                (at + n - 2) % n + 1
+                            }
+                        }
+                        _ => 1,
+                    };
+                    v.find = Some((text, selected));
+                    out.push(EngineEvent::FindResult {
+                        view,
+                        count,
+                        active: selected,
+                    });
+                }
+                EngineCommand::StopFinding { view } => {
+                    get(&mut views, view)?.find = None;
+                    lock(&self.page_commands).push(EngineCommand::StopFinding { view });
+                }
+                EngineCommand::SetZoom { view, percent } => {
+                    get(&mut views, view)?.zoom = percent;
+                    lock(&self.page_commands).push(EngineCommand::SetZoom { view, percent });
                 }
                 EngineCommand::SetVisible { view, visible } => {
                     get(&mut views, view)?.visible = visible;
@@ -1221,5 +1294,52 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn find_counts_matches_in_the_address_and_steps_through_them() {
+        let (e, sink) = setup(MockConfig::default());
+        let v = ViewId(1);
+        e.execute(EngineCommand::CreateView {
+            view: v,
+            url: u("https://wiki.example.com/wiki/Wiki"),
+            visible: true,
+        })
+        .unwrap();
+        sink.take();
+        let find = |text: &str, forward, find_next| EngineCommand::Find {
+            view: v,
+            text: text.to_owned(),
+            forward,
+            find_next,
+        };
+        let result = |count, active| EngineEvent::FindResult {
+            view: v,
+            count,
+            active,
+        };
+        e.execute(find("WIKI", true, false)).unwrap();
+        assert_eq!(sink.take(), vec![result(3, 1)]);
+        e.execute(find("WIKI", true, true)).unwrap();
+        e.execute(find("WIKI", true, true)).unwrap();
+        e.execute(find("WIKI", true, true)).unwrap();
+        assert_eq!(sink.take(), vec![result(3, 2), result(3, 3), result(3, 1)]);
+        e.execute(find("WIKI", false, true)).unwrap();
+        assert_eq!(sink.take(), vec![result(3, 3)]);
+        e.execute(find("nothing", true, false)).unwrap();
+        assert_eq!(sink.take(), vec![result(0, 0)]);
+        e.execute(EngineCommand::StopFinding { view: v }).unwrap();
+        e.execute(EngineCommand::SetZoom {
+            view: v,
+            percent: 150,
+        })
+        .unwrap();
+        assert_eq!(e.zoom_of(v), Some(150));
+        assert_eq!(e.page_commands().len(), 8);
+        assert_eq!(
+            e.execute(EngineCommand::StopFinding { view: ViewId(9) }),
+            Err(EngineError::UnknownView(ViewId(9)))
+        );
+        assert_eq!(e.zoom_of(ViewId(9)), None);
     }
 }

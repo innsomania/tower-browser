@@ -26,6 +26,7 @@ mod privacy;
 mod search;
 mod settings;
 mod suggest;
+mod zoom;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,6 +52,7 @@ pub use settings::{
     ACCENT_KEY, MODE_KEY, SUGGEST_KEY, SettingDef, SettingInfo, THEME_KEY, known_settings,
 };
 pub use suggest::{parse_suggestions, suggest_endpoint};
+pub use zoom::{DEFAULT_PERCENT, STEPS as ZOOM_STEPS, ZoomAction, step_down, step_up};
 
 use actor::Request;
 
@@ -200,6 +202,19 @@ pub struct TabInfo {
     pub blocked: u64,
     /// The page's icon, if the engine reported one for the current site (memory only).
     pub favicon: Option<engine_api::Favicon>,
+    /// Zoom of the tab's site in percent (100 when never changed).
+    pub zoom: u16,
+    /// Result of the tab's find-in-page search, once the engine reported one.
+    pub find: Option<FindStatus>,
+}
+
+/// Result of a find-in-page search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindStatus {
+    /// Number of matches in the page.
+    pub count: u32,
+    /// 1-based number of the selected match; 0 without matches.
+    pub active: u32,
 }
 
 /// Public view of one download.
@@ -379,6 +394,50 @@ impl BrowserHandle {
     /// [`AppError`] on unknown tab or engine failure, or closed core.
     pub async fn stop(&self, id: TabId) -> Result<(), AppError> {
         self.call(|reply| Request::Stop { id, reply }).await
+    }
+
+    /// Search the tab's page for `text` (case-insensitive, all matches
+    /// highlighted). `find_next` false starts a search; true continues the
+    /// same text to the next (`forward`) or previous match. The result shows in
+    /// [`TabInfo::find`]. An empty text ends the search like [`Self::stop_finding`].
+    ///
+    /// # Errors
+    /// [`AppError`] on unknown tab or engine failure, or closed core.
+    pub async fn find(
+        &self,
+        id: TabId,
+        text: &str,
+        forward: bool,
+        find_next: bool,
+    ) -> Result<(), AppError> {
+        let text = text.to_owned();
+        self.call(|reply| Request::Find {
+            id,
+            text,
+            forward,
+            find_next,
+            reply,
+        })
+        .await
+    }
+
+    /// End the tab's search: highlights and [`TabInfo::find`] go away.
+    ///
+    /// # Errors
+    /// [`AppError`] on unknown tab or engine failure, or closed core.
+    pub async fn stop_finding(&self, id: TabId) -> Result<(), AppError> {
+        self.call(|reply| Request::StopFinding { id, reply }).await
+    }
+
+    /// Change the zoom of the tab's site. Every tab on the same host follows,
+    /// a page opened later on that host starts at that level, and the level is
+    /// stored in the profile (setting `zoom.sites`, 100 % is not stored). A
+    /// tab without a host (`about:blank`) has no zoom and ignores this.
+    ///
+    /// # Errors
+    /// [`AppError`] on unknown tab, storage or engine failure, or closed core.
+    pub async fn zoom(&self, id: TabId, action: ZoomAction) -> Result<(), AppError> {
+        self.call(|reply| Request::Zoom { id, action, reply }).await
     }
 
     /// Freeze a background tab.

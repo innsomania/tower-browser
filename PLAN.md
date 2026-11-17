@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: B browser basics (B1, B3, B4, B5 done; B6 running; B2 and R6 wait for the Developer ID certificate), B6-B20 next, then M7 Design D3d1 (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
+Stage: B browser basics (B1, B3, B4, B5, B6 done; B7 running; B2 and R6 wait for the Developer ID certificate), B6-B20 next, then M7 Design D3d1 (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -154,6 +154,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-16: R5, R7, B1, B3+B4 done on stacked branches (not pushed yet). Checked by planner: fmt, both clippy runs, 316 workspace tests, CEF release build, window-only screenshots on throwaway profiles without `--wake-tabs`. Not tested: any click. R7 cause unproven.
 - 2026-11-17: B5 worker stopped at its usage limit with partial work; rerun from the partial tree. Next: check B5, then B6.
 - 2026-11-17: B5 done after B5d/B5e (panel attached only while shown; a normal start draws the restored page again). Planner checks: fmt, both clippy runs, 358 tests. Open: page blank under the open panel in test launches; user hand test. Next: B6.
+- 2026-11-17: B6 done (find in page, zoom per host). Planner checks: fmt, both clippy runs, 381 workspace tests + 34 engine-cef tests, screenshots checked. Next: B7.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -192,7 +193,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - [x] B3. Back, forward and reload buttons (user: "sayfada bir sorun olunca reload alani yok") (check: builds, tests, screenshot) — worker: focused Result: new navigation pill (back, forward, reload/stop) right of the window buttons; island max width shrinks to fit (386 px at 900 px). Not tested: clicks.
 - [x] B4. Error page with "Try again" when a page fails to load (check: offline URL shows it) — worker: focused Result: main-frame load errors show an error page with "Try again"; the tab keeps the failed URL, the page is not recorded in history. Limit: back stays enabled on the error page. Not tested: the click.
 - [x] B5. Address suggestions: history and search-engine suggestions (user: "aramada oneriler de cikmiyor"; with D3d2) (check: tests, screenshot) — worker: heavy Result: panel in a child window attached only while rows show; open tabs, history and web suggestions (DuckDuckGo default; setting `search.suggestions` on|off); test option `--suggest-text`. Open: in never-active test launches the page is blank while the panel is shown; the user checks it by hand. Not tested: typing, clicks, ↑/↓, Esc.
-- [ ] B6. Find in page (Cmd+F) and zoom (Cmd+plus/minus/0) (check: tests, screenshot) — worker: focused
+- [x] B6. Find in page (Cmd+F) and zoom (Cmd+plus/minus/0) (check: tests, screenshot) — worker: focused Result: find bar replaces the island in the band ("1 of 46" with highlights); Chrome zoom steps per host, kept in the profile setting `zoom.sites`; "150 %" badge in the right pill (click resets); test options `--find-text`, `--zoom-percent`. Tab switch or navigation closes the bar. Limit: shortcuts may not arrive while keyboard focus is inside the page. Not tested: typing, clicks, shortcuts by hand.
 - [ ] B7. Right-click menu: open link in new tab, copy, save image, back/reload (check: builds, tests) — worker: heavy
 - [ ] B8. Print (Cmd+P) and PDF viewing (check: a PDF URL renders) — worker: focused
 - [ ] B9. Reopen closed tab (Cmd+Shift+T), drag to reorder, pin, mute tab (check: tests) — worker: heavy

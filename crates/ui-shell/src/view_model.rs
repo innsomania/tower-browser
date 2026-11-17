@@ -7,8 +7,10 @@
 //! The island shows one tile per SITE group (see [`crate::groups`]), a view
 //! over the tab list; clicks on it only produce [`Command::ActivateTab`].
 
+use app_core::ZoomAction;
 use engine_api::Favicon;
 
+use crate::find::{self, FindBar};
 use crate::groups::{self, TITLE_MIN};
 
 /// Tab identifier; task 23 maps it to the core's `TabId`.
@@ -25,6 +27,10 @@ pub struct TabView {
     pub can_go_forward: bool,
     /// The page's own icon, once the engine has reported one for this site.
     pub favicon: Option<Favicon>,
+    /// Zoom of the tab's site in percent.
+    pub zoom: u16,
+    /// Result of the tab's search: (matches, selected match).
+    pub find: Option<(u32, u32)>,
 }
 
 impl TabView {
@@ -85,8 +91,15 @@ impl TabView {
             can_go_back: false,
             can_go_forward: false,
             favicon: None,
+            zoom: 100,
+            find: None,
         }
     }
+}
+
+/// The address without its `#fragment` (a jump inside the page is no navigation).
+fn without_fragment(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
 }
 
 /// The short domain of an address for the island: no scheme, no `www.`, no
@@ -192,11 +205,28 @@ pub enum Command {
     NewTab,
     CloseTab(TabId),
     ActivateTab(TabId),
-    Navigate { tab: TabId, input: String },
+    Navigate {
+        tab: TabId,
+        input: String,
+    },
     Back(TabId),
     Forward(TabId),
     Reload(TabId),
     Stop(TabId),
+    /// Search the tab's page (see `BrowserHandle::find`).
+    Find {
+        tab: TabId,
+        text: String,
+        forward: bool,
+        find_next: bool,
+    },
+    /// End the tab's search.
+    StopFinding(TabId),
+    /// Change the zoom of the tab's site.
+    Zoom {
+        tab: TabId,
+        action: ZoomAction,
+    },
 }
 
 /// What the application core tells the shell.
@@ -228,6 +258,10 @@ pub struct ViewModel {
     group_order: Vec<String>,
     /// Tabs by recency of activation, most recent last (interim click rule).
     recent: Vec<TabId>,
+    /// The find-in-page bar.
+    find: FindBar,
+    /// Commands caused by updates (a tab switch ends a search); the shell sends them.
+    pending: Vec<Command>,
 }
 
 impl ViewModel {
@@ -404,6 +438,9 @@ impl ViewModel {
         let Some(url) = self.active_tab().map(|t| t.url.clone()) else {
             return;
         };
+        // The island shows either the address field or the find bar.
+        let closed = self.find.close();
+        self.pending.extend(closed);
         self.editing = true;
         self.address_edited = false;
         self.address = url;
@@ -442,6 +479,64 @@ impl ViewModel {
             tab,
             input: input.to_owned(),
         }]
+    }
+
+    // ---- find in page ----
+
+    /// ⌘F: the bar opens for the active tab (it replaces the address field).
+    pub fn open_find(&mut self) -> Vec<Command> {
+        let Some(tab) = self.active else {
+            return Vec::new();
+        };
+        self.end_edit();
+        self.find.open(tab)
+    }
+
+    /// The user typed in the bar.
+    pub fn edit_find(&mut self, text: &str) -> Vec<Command> {
+        self.find.edit(text)
+    }
+
+    /// Enter / ⌘G, or with `forward` false Shift+Enter / ⇧⌘G.
+    pub fn find_step(&mut self, forward: bool) -> Vec<Command> {
+        self.find.step(forward)
+    }
+
+    /// Esc or ✕.
+    pub fn close_find(&mut self) -> Vec<Command> {
+        self.find.close()
+    }
+
+    pub fn is_finding(&self) -> bool {
+        self.find.is_open()
+    }
+
+    pub fn find_text(&self) -> &str {
+        self.find.text()
+    }
+
+    /// "3 of 12", "No results" or empty for the active tab's search.
+    pub fn find_status(&self) -> String {
+        find::status_text(self.find.text(), self.active_tab().and_then(|t| t.find))
+    }
+
+    // ---- zoom ----
+
+    pub fn zoom(&mut self, action: ZoomAction) -> Vec<Command> {
+        match self.active {
+            Some(tab) => vec![Command::Zoom { tab, action }],
+            None => Vec::new(),
+        }
+    }
+
+    /// Zoom of the active tab's site in percent (100 without a tab).
+    pub fn zoom_percent(&self) -> u16 {
+        self.active_tab().map_or(100, |t| t.zoom)
+    }
+
+    /// Commands that updates caused since the last call.
+    pub fn take_pending(&mut self) -> Vec<Command> {
+        std::mem::take(&mut self.pending)
     }
 
     pub fn back(&mut self) -> Vec<Command> {
@@ -513,6 +608,9 @@ impl ViewModel {
                 };
                 self.tabs.remove(pos);
                 self.recent.retain(|t| *t != id);
+                if self.find.tab() == Some(id) {
+                    let _ = self.find.close();
+                }
                 if self.active == Some(id) {
                     // Prefer the tab that took the closed one's place, else the last.
                     let next = self.tabs.get(pos).or(self.tabs.last()).map(|t| t.id);
@@ -530,6 +628,13 @@ impl ViewModel {
             Update::TabChanged(tab) => {
                 let id = tab.id;
                 if let Some(existing) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    // Navigating the searched page ends the search.
+                    if self.find.tab() == Some(id)
+                        && without_fragment(&existing.url) != without_fragment(&tab.url)
+                    {
+                        let closed = self.find.close();
+                        self.pending.extend(closed);
+                    }
                     *existing = tab;
                     if self.active == Some(id) && !self.address_edited && !self.editing {
                         self.address = existing.url.clone();
@@ -550,6 +655,9 @@ impl ViewModel {
         self.recent.retain(|t| *t != id);
         self.recent.push(id);
         if changed {
+            // A tab switch closes the bar and ends that tab's search.
+            let closed = self.find.close();
+            self.pending.extend(closed);
             self.editing = false;
             self.address_edited = false;
             self.address = self.active_tab().map(|t| t.url.clone()).unwrap_or_default();
@@ -1149,5 +1257,101 @@ mod tests {
         vm.begin_edit();
         assert!(vm.submit_address("  ").is_empty());
         assert!(vm.is_editing());
+    }
+
+    fn finding_vm() -> ViewModel {
+        let mut vm = ViewModel::new();
+        open(&mut vm, 1, "https://a.example/x", true);
+        open(&mut vm, 2, "https://b.example/", false);
+        vm
+    }
+
+    #[test]
+    fn find_bar_opens_for_the_active_tab_and_searches_as_you_type() {
+        let mut vm = finding_vm();
+        assert!(vm.open_find().is_empty());
+        assert!(vm.is_finding());
+        assert_eq!(
+            vm.edit_find("wiki"),
+            vec![Command::Find {
+                tab: 1,
+                text: "wiki".into(),
+                forward: true,
+                find_next: false
+            }]
+        );
+        assert_eq!(vm.find_status(), "");
+        // The engine's answer arrives with the tab.
+        vm.apply(Update::TabChanged(TabView {
+            find: Some((12, 3)),
+            ..tab(1, "https://a.example/x")
+        }));
+        assert_eq!(vm.find_status(), "3 of 12");
+        assert_eq!(vm.close_find(), vec![Command::StopFinding(1)]);
+        assert!(!vm.is_finding());
+    }
+
+    #[test]
+    fn switching_tab_or_navigating_closes_the_bar_and_ends_the_search() {
+        let mut vm = finding_vm();
+        vm.open_find();
+        vm.apply(Update::TabActivated(2));
+        assert!(!vm.is_finding());
+        assert_eq!(vm.take_pending(), vec![Command::StopFinding(1)]);
+        assert!(vm.take_pending().is_empty());
+
+        vm.open_find();
+        // A jump inside the page is not a navigation.
+        vm.apply(Update::TabChanged(tab(2, "https://b.example/#part")));
+        assert!(vm.is_finding());
+        vm.apply(Update::TabChanged(tab(2, "https://b.example/next")));
+        assert!(!vm.is_finding());
+        assert_eq!(vm.take_pending(), vec![Command::StopFinding(2)]);
+        // The text stays for the next time.
+        let mut vm = finding_vm();
+        vm.open_find();
+        vm.edit_find("keep");
+        vm.close_find();
+        assert_eq!(vm.find_text(), "keep");
+    }
+
+    #[test]
+    fn the_address_field_and_the_find_bar_exclude_each_other() {
+        let mut vm = finding_vm();
+        vm.open_find();
+        vm.begin_edit();
+        assert!(vm.is_editing() && !vm.is_finding());
+        assert_eq!(vm.take_pending(), vec![Command::StopFinding(1)]);
+        vm.open_find();
+        assert!(vm.is_finding() && !vm.is_editing());
+    }
+
+    #[test]
+    fn closing_the_searched_tab_closes_the_bar_without_a_command() {
+        let mut vm = finding_vm();
+        vm.open_find();
+        vm.apply(Update::TabClosed(1));
+        assert!(!vm.is_finding());
+        assert!(vm.take_pending().is_empty());
+    }
+
+    #[test]
+    fn zoom_commands_target_the_active_tab_and_the_badge_reads_its_level() {
+        let mut vm = ViewModel::new();
+        assert!(vm.zoom(ZoomAction::In).is_empty());
+        assert_eq!(vm.zoom_percent(), 100);
+        open(&mut vm, 1, "https://a.example/", true);
+        assert_eq!(
+            vm.zoom(ZoomAction::Out),
+            vec![Command::Zoom {
+                tab: 1,
+                action: ZoomAction::Out
+            }]
+        );
+        vm.apply(Update::TabChanged(TabView {
+            zoom: 150,
+            ..tab(1, "https://a.example/")
+        }));
+        assert_eq!(vm.zoom_percent(), 150);
     }
 }

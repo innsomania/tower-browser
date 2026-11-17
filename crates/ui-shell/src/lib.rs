@@ -6,6 +6,7 @@
 //! the page view to the engine.
 
 pub mod bridge;
+pub mod find;
 pub mod groups;
 pub mod launch;
 pub mod suggest;

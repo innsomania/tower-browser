@@ -19,7 +19,8 @@ use crate::input::resolve_input_for;
 use crate::privacy::{self, DEFAULT_KEY, SITES_KEY};
 use crate::search::{DEFAULT_TEMPLATE, SearchChoice, builtin_engines};
 use crate::settings::{self, SettingInfo};
-use crate::{AppError, BrowserConfig, DownloadInfo, TabInfo};
+use crate::zoom::{self, SiteZoom, ZoomAction};
+use crate::{AppError, BrowserConfig, DownloadInfo, FindStatus, TabInfo};
 
 mod downloads;
 
@@ -68,6 +69,22 @@ pub(crate) enum Request {
     },
     Stop {
         id: TabId,
+        reply: Reply<()>,
+    },
+    Find {
+        id: TabId,
+        text: String,
+        forward: bool,
+        find_next: bool,
+        reply: Reply<()>,
+    },
+    StopFinding {
+        id: TabId,
+        reply: Reply<()>,
+    },
+    Zoom {
+        id: TabId,
+        action: ZoomAction,
         reply: Reply<()>,
     },
     Freeze {
@@ -207,6 +224,18 @@ fn initial_privacy(storage: &Storage) -> (PrivacyMode, BTreeMap<String, PrivacyM
     (default, sites)
 }
 
+/// Read the stored per-site zoom levels; a missing or unreadable value means none.
+fn initial_zoom(storage: &Storage) -> SiteZoom {
+    match storage.get_setting(zoom::SITES_KEY) {
+        Ok(Some(value)) => SiteZoom::parse(&value),
+        Ok(None) => SiteZoom::default(),
+        Err(err) => {
+            eprintln!("oxira: reading zoom levels failed: {err}");
+            SiteZoom::default()
+        }
+    }
+}
+
 /// Read the stored resource mode; missing or invalid means Balanced.
 fn initial_mode(storage: &Storage) -> ResourceMode {
     match storage.get_setting(RESOURCE_KEY) {
@@ -282,6 +311,12 @@ pub(crate) struct Actor {
     /// Serializes filter updates so two runs never write the cache at once.
     update_lock: Arc<tokio::sync::Mutex<()>>,
     downloads: downloads::Downloads,
+    /// Zoom level of each site (stored in `zoom.sites`).
+    zoom: SiteZoom,
+    /// The zoom each view was last told, so a view is told only what differs.
+    zoom_sent: HashMap<ViewId, u16>,
+    /// Latest find-in-page result of each view.
+    find: HashMap<ViewId, FindStatus>,
     /// Current tab list for [`crate::BrowserHandle::watch_tabs`].
     tabs_tx: watch::Sender<Vec<TabInfo>>,
 }
@@ -317,6 +352,9 @@ impl Actor {
             privacy_sites,
             update_lock: Arc::default(),
             downloads: downloads::Downloads::default(),
+            zoom: initial_zoom(&storage),
+            zoom_sent: HashMap::new(),
+            find: HashMap::new(),
             tabs_tx: watch::channel(Vec::new()).0,
             config,
             search,
@@ -451,6 +489,100 @@ impl Actor {
                 },
             }
             self.publish_tabs();
+        }
+    }
+
+    /// The view and address of tab `id`.
+    fn tab_page(&self, id: TabId) -> Result<(ViewId, Url), AppError> {
+        self.tabs
+            .tabs()
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| (id.view(), t.url.clone()))
+            .ok_or(AppError::Tab(TabError::UnknownTab(id)))
+    }
+
+    fn find_in_tab(
+        &mut self,
+        id: TabId,
+        text: String,
+        forward: bool,
+        find_next: bool,
+    ) -> Result<(), AppError> {
+        if text.is_empty() {
+            return self.stop_finding(id);
+        }
+        let (view, _) = self.tab_page(id)?;
+        self.exec(vec![EngineCommand::Find {
+            view,
+            text,
+            forward,
+            find_next,
+        }])
+    }
+
+    fn stop_finding(&mut self, id: TabId) -> Result<(), AppError> {
+        let (view, _) = self.tab_page(id)?;
+        self.find.remove(&view);
+        self.exec(vec![EngineCommand::StopFinding { view }])
+    }
+
+    /// Changes the zoom of the site of tab `id` and tells every tab on it.
+    fn zoom_tab(&mut self, id: TabId, action: ZoomAction) -> Result<(), AppError> {
+        let (_, url) = self.tab_page(id)?;
+        let Some(host) = zoom::host_of(&url) else {
+            return Ok(());
+        };
+        let old = self.zoom.level(&host);
+        let new = action.apply(old);
+        if new == old {
+            return Ok(());
+        }
+        self.zoom.set(&host, new);
+        let stored = self.zoom.format();
+        let saved = if stored.is_empty() {
+            self.storage.delete_setting(zoom::SITES_KEY)
+        } else {
+            self.storage.set_setting(zoom::SITES_KEY, &stored)
+        };
+        let views: Vec<ViewId> = self
+            .tabs
+            .tabs()
+            .iter()
+            .filter(|t| zoom::host_of(&t.url).as_deref() == Some(host.as_str()))
+            .map(|t| t.id.view())
+            .collect();
+        let mut cmds = Vec::new();
+        for view in views {
+            self.zoom_sent.insert(view, new);
+            cmds.push(EngineCommand::SetZoom { view, percent: new });
+        }
+        let executed = self.exec(cmds);
+        executed.and(saved.map_err(AppError::from))
+    }
+
+    /// Gives `view` the zoom of its site when it differs from what the view
+    /// was last told. After a finished load the level is sent again when it is
+    /// not 100 %, because a revived view starts at 100 %.
+    fn sync_zoom(&mut self, view: ViewId, loaded: bool) {
+        let Some(tab) = self.tabs.tabs().iter().find(|t| t.id.view() == view) else {
+            return;
+        };
+        let wanted = zoom::host_of(&tab.url).map_or(zoom::DEFAULT_PERCENT, |h| self.zoom.level(&h));
+        let sent = self
+            .zoom_sent
+            .get(&view)
+            .copied()
+            .unwrap_or(zoom::DEFAULT_PERCENT);
+        if wanted == sent && !(loaded && wanted != zoom::DEFAULT_PERCENT) {
+            return;
+        }
+        self.zoom_sent.insert(view, wanted);
+        if let Err(err) = self.exec(vec![EngineCommand::SetZoom {
+            view,
+            percent: wanted,
+        }]) {
+            eprintln!("oxira: setting the zoom failed: {err}");
         }
     }
 
@@ -615,6 +747,21 @@ impl Actor {
             }
             Request::Stop { id, reply } => {
                 let _ = reply.send(self.tab_op(false, |t| t.stop(id)));
+            }
+            Request::Find {
+                id,
+                text,
+                forward,
+                find_next,
+                reply,
+            } => {
+                let _ = reply.send(self.find_in_tab(id, text, forward, find_next));
+            }
+            Request::StopFinding { id, reply } => {
+                let _ = reply.send(self.stop_finding(id));
+            }
+            Request::Zoom { id, action, reply } => {
+                let _ = reply.send(self.zoom_tab(id, action));
             }
             Request::Freeze { id, reply } => {
                 let _ = reply.send(self.tab_op(false, |t| t.freeze(id)));
@@ -838,6 +985,8 @@ impl Actor {
                 can_go_forward: t.can_go_forward,
                 blocked: self.privacy.blocked_for(t.id.view()),
                 favicon: self.tabs.favicon(t.id).cloned(),
+                zoom: zoom::host_of(&t.url).map_or(zoom::DEFAULT_PERCENT, |h| self.zoom.level(&h)),
+                find: self.find.get(&t.id.view()).copied(),
             })
             .collect()
     }
@@ -855,6 +1004,15 @@ impl Actor {
         self.on_download_event(&event);
         if error_page {
             return;
+        }
+        match &event {
+            EngineEvent::ViewClosed { view } => {
+                self.zoom_sent.remove(view);
+                self.find.remove(view);
+            }
+            EngineEvent::UrlChanged { view, .. } => self.sync_zoom(*view, false),
+            EngineEvent::LoadFinished { view, .. } => self.sync_zoom(*view, true),
+            _ => {}
         }
         match &event {
             EngineEvent::LoadFinished { view, url } => {
@@ -877,6 +1035,19 @@ impl Actor {
             // A failed load changes the tab's address and title.
             EngineEvent::UrlChanged { .. } | EngineEvent::LoadFailed { .. } => self.log_save(),
             EngineEvent::MemoryReport(report) => self.on_memory_report(report.clone()),
+            EngineEvent::FindResult {
+                view,
+                count,
+                active,
+            } => {
+                self.find.insert(
+                    *view,
+                    FindStatus {
+                        count: *count,
+                        active: *active,
+                    },
+                );
+            }
             EngineEvent::NewViewRequested { url, .. } => {
                 let (id, cmds) = self.tabs.open(url.clone(), false);
                 self.touch(id);

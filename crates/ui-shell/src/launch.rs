@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use core_profiles::{PrivateProfile, ProfileId, ProfileRegistry};
 
-pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--show-close-button] [--suggest-text <text>] [--profile-name <name> | --private] [--profiles-root <dir>]";
+pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--show-close-button] [--suggest-text <text>] [--find-text <text>] [--zoom-percent <n>] [--profile-name <name> | --private] [--profiles-root <dir>]";
 
 /// Which profile to open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -35,6 +35,12 @@ pub struct Options {
     /// typed in it, so a screenshot shows the suggestion panel without keyboard input. Never
     /// on by default.
     pub suggest_text: Option<String>,
+    /// TEST option: once the active tab has loaded, the find bar opens on it with this text, so
+    /// a screenshot shows the highlights and the count without keyboard input. Never on by default.
+    pub find_text: Option<String>,
+    /// TEST option: once the active tab has loaded, its site is zoomed to this percent (one of
+    /// the zoom steps, 25 to 500). Never on by default.
+    pub zoom_percent: Option<u16>,
     pub selection: Selection,
     /// Registry folder; default is the platform folder.
     pub root: Option<PathBuf>,
@@ -64,6 +70,32 @@ impl Options {
                         return Err("--suggest-text needs a text".to_owned());
                     }
                     options.suggest_text = Some(text.clone());
+                }
+                "--find-text" => {
+                    if options.find_text.is_some() {
+                        return Err("--find-text given twice".to_owned());
+                    }
+                    let text = rest.next().ok_or("--find-text needs a text")?;
+                    if text.trim().is_empty() {
+                        return Err("--find-text needs a text".to_owned());
+                    }
+                    options.find_text = Some(text.clone());
+                }
+                "--zoom-percent" => {
+                    if options.zoom_percent.is_some() {
+                        return Err("--zoom-percent given twice".to_owned());
+                    }
+                    let value = rest.next().ok_or("--zoom-percent needs a number")?;
+                    let percent: u16 = value
+                        .parse()
+                        .map_err(|_| format!("--zoom-percent needs a number, not {value:?}"))?;
+                    if !app_core::ZOOM_STEPS.contains(&percent) {
+                        return Err(format!(
+                            "--zoom-percent must be one of {:?}",
+                            app_core::ZOOM_STEPS
+                        ));
+                    }
+                    options.zoom_percent = Some(percent);
                 }
                 "--private" | "--profile-name" => {
                     if chosen {
@@ -192,6 +224,30 @@ mod tests {
         assert!(parse(&["--suggest-text"]).is_err());
         assert!(parse(&["--suggest-text", "  "]).is_err());
         assert!(parse(&["--suggest-text", "a", "--suggest-text", "b"]).is_err());
+    }
+
+    #[test]
+    fn find_text_is_a_test_option_off_by_default() {
+        assert_eq!(parse(&[]).unwrap().find_text, None);
+        let o = parse(&["--find-text", "wiki", "--wake-tabs"]).unwrap();
+        assert_eq!(o.find_text.as_deref(), Some("wiki"));
+        assert!(o.wake_tabs);
+        assert!(USAGE.contains("--find-text"));
+        assert!(parse(&["--find-text"]).is_err());
+        assert!(parse(&["--find-text", " "]).is_err());
+        assert!(parse(&["--find-text", "a", "--find-text", "b"]).is_err());
+    }
+
+    #[test]
+    fn zoom_percent_is_a_test_option_off_by_default() {
+        assert_eq!(parse(&[]).unwrap().zoom_percent, None);
+        let o = parse(&["--zoom-percent", "150", "--find-text", "x"]).unwrap();
+        assert_eq!(o.zoom_percent, Some(150));
+        assert!(USAGE.contains("--zoom-percent"));
+        assert!(parse(&["--zoom-percent"]).is_err());
+        assert!(parse(&["--zoom-percent", "abc"]).is_err());
+        assert!(parse(&["--zoom-percent", "133"]).is_err());
+        assert!(parse(&["--zoom-percent", "100", "--zoom-percent", "110"]).is_err());
     }
 
     #[test]

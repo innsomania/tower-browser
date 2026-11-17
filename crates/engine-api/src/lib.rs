@@ -87,6 +87,35 @@ pub enum EngineCommand {
         /// Target view.
         view: ViewId,
     },
+    /// Search the page for `text` (case-insensitive) and highlight every
+    /// match. With `find_next` false a new search starts (the first match is
+    /// selected); with `find_next` true the same text continues to the next
+    /// (`forward`) or previous match. The engine answers with `FindResult`.
+    Find {
+        /// Target view.
+        view: ViewId,
+        /// Text to look for; the caller never sends an empty text.
+        text: String,
+        /// Direction of the search.
+        forward: bool,
+        /// Whether this continues the previous search for the same text.
+        find_next: bool,
+    },
+    /// End the search: remove the highlights and the selection. Ignored if
+    /// nothing was searched.
+    StopFinding {
+        /// Target view.
+        view: ViewId,
+    },
+    /// Show the page at `percent` percent (100 is normal size). The engine
+    /// applies it to this view only; the app keeps the per-site levels. A
+    /// view that was discarded and revived starts at 100 again.
+    SetZoom {
+        /// Target view.
+        view: ViewId,
+        /// Zoom in percent, 25 to 500.
+        percent: u16,
+    },
     /// Show or hide the view.
     SetVisible {
         /// Target view.
@@ -216,6 +245,17 @@ pub enum EngineEvent {
         view: ViewId,
         /// The decoded icon.
         favicon: Favicon,
+    },
+    /// The result of a search started with `Find` (only final results are
+    /// sent): `count` matches in the page, the selected one is number `active`
+    /// (1-based, 0 when there is no match).
+    FindResult {
+        /// The view.
+        view: ViewId,
+        /// Number of matches.
+        count: u32,
+        /// 1-based number of the selected match; 0 without matches.
+        active: u32,
     },
     /// Back/forward availability changed.
     NavigationStateChanged {

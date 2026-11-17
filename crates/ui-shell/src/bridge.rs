@@ -59,6 +59,8 @@ fn tab_view(info: &TabInfo) -> TabView {
         can_go_back: info.can_go_back,
         can_go_forward: info.can_go_forward,
         favicon: info.favicon.clone(),
+        zoom: info.zoom,
+        find: info.find.map(|f| (f.count, f.active)),
     }
 }
 
@@ -225,5 +227,13 @@ async fn execute(handle: &BrowserHandle, command: Command) -> Result<(), AppErro
         Command::Forward(id) => handle.go_forward(to_core(id)).await,
         Command::Reload(id) => handle.reload(to_core(id)).await,
         Command::Stop(id) => handle.stop(to_core(id)).await,
+        Command::Find {
+            tab,
+            text,
+            forward,
+            find_next,
+        } => handle.find(to_core(tab), &text, forward, find_next).await,
+        Command::StopFinding(id) => handle.stop_finding(to_core(id)).await,
+        Command::Zoom { tab, action } => handle.zoom(to_core(tab), action).await,
     }
 }
