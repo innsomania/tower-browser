@@ -37,7 +37,7 @@ core-profiles.workspace = true
 engine-api.workspace = true
 engine-mock.workspace = true
 engine-cef = { path = "../engine-cef", optional = true }
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
 psl.workspace = true
 
 [build-dependencies]

@@ -8,20 +8,48 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use engine_api::Favicon;
 
+use crate::suggest::{Choice, Panel, Reply, Request, Row, RowKind};
 use crate::theme::{Palette, Rgba};
 use crate::view_model::{Command, ViewModel};
 
 slint::include_modules!();
 
-/// Handle to the shell: owns the window and the view-model.
+/// Handle to the shell: owns the window, the suggestion panel's window and the view-model.
 pub struct Shell {
     pub window: ShellWindow,
+    /// The suggestion panel's own window (see `chrome_native` for its native part).
+    pub panel_window: SuggestWindow,
     vm: Rc<RefCell<ViewModel>>,
     tiles: Rc<VecModel<TileItem>>,
     icons: Rc<RefCell<IconCache>>,
+    panel: Rc<RefCell<Panel>>,
+    suggest: Suggest,
+    ctx: Ctx,
 }
 
 type Sink = Rc<dyn Fn(Command)>;
+
+/// What the native host of the panel is told: the row count (0 hides).
+type PanelHost = Rc<dyn Fn(usize)>;
+
+/// Everything the suggestion panel needs besides the view-model.
+#[derive(Clone)]
+struct Suggest {
+    window: slint::Weak<SuggestWindow>,
+    panel: Rc<RefCell<Panel>>,
+    rows: Rc<VecModel<SuggestRow>>,
+    icons: Rc<RefCell<IconCache>>,
+    /// Asks the worker for answers about new text.
+    ask: Rc<dyn Fn(Request)>,
+    /// Tells the native host how many rows show (0 hides the panel).
+    host: Rc<RefCell<Option<PanelHost>>>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
 
 /// Slint images made from favicons, so one icon is converted once and a tile
 /// whose icon did not change compares equal (its element keeps running).
@@ -59,26 +87,121 @@ struct Ctx {
     sink: Sink,
     tiles: Rc<VecModel<TileItem>>,
     icons: Rc<RefCell<IconCache>>,
+    suggest: Suggest,
 }
 
 impl Ctx {
     /// Runs `f` on the view-model, sends its commands, then refreshes the UI.
+    /// The suggestion panel closes as soon as the address field is not open.
     fn act(&self, f: impl FnOnce(&mut ViewModel) -> Vec<Command>) {
         let cmds = f(&mut self.vm.borrow_mut());
         for c in cmds {
             (self.sink)(c);
         }
+        if !self.vm.borrow().is_editing() {
+            self.suggest.panel.borrow_mut().close();
+        }
         if let Some(ui) = self.window.upgrade() {
             render(&ui, &self.vm.borrow(), &self.tiles, &self.icons);
         }
+        self.suggest.render();
+    }
+
+    /// Opens the chosen suggestion (Enter or a click) and closes the panel.
+    fn open_choice(&self, choice: Choice) {
+        self.suggest.panel.borrow_mut().close();
+        match choice {
+            Choice::Open(text) => self.act(|m| m.submit_address(&text)),
+            Choice::Switch(id) => self.act(|m| {
+                let commands = m.activate_tab(id);
+                m.end_edit();
+                commands
+            }),
+        }
+    }
+}
+
+impl Suggest {
+    /// Copies the panel's rows and selection into its window and tells the host.
+    fn render(&self) {
+        let panel = self.panel.borrow();
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let count = if panel.is_open() {
+            panel.rows().len()
+        } else {
+            0
+        };
+        let mut cache = self.icons.borrow_mut();
+        let mut used = Vec::new();
+        let rows: Vec<SuggestRow> = panel
+            .rows()
+            .iter()
+            .map(|r| suggest_row(r, &mut cache, &mut used))
+            .collect();
+        cache.images.retain(|k, _| used.contains(k));
+        drop(cache);
+        if self.rows.iter().ne(rows.iter().cloned()) {
+            self.rows.set_vec(rows);
+        }
+        window.set_selected(i32::try_from(panel.selected()).unwrap_or(0));
+        window.set_hovered(
+            panel
+                .hovered()
+                .and_then(|h| i32::try_from(h).ok())
+                .unwrap_or(-1),
+        );
+        drop(panel);
+        if let Some(host) = self.host.borrow().as_ref() {
+            host(count);
+        }
+    }
+}
+
+fn suggest_row(row: &Row, cache: &mut IconCache, used: &mut Vec<usize>) -> SuggestRow {
+    SuggestRow {
+        kind: match row.kind {
+            RowKind::Go => 0,
+            RowKind::Search => 1,
+            RowKind::Tab => 2,
+            RowKind::History => 3,
+            RowKind::Web => 4,
+        },
+        title: SharedString::from(row.title.as_str()),
+        subtitle: SharedString::from(row.subtitle.as_str()),
+        hint: SharedString::from(row.hint.as_str()),
+        icon: row
+            .favicon
+            .as_ref()
+            .map_or_else(slint::Image::default, |f| {
+                used.push(f.rgba.as_ptr() as usize);
+                cache.image(f)
+            }),
+        has_icon: row.favicon.is_some(),
     }
 }
 
 impl Shell {
     /// Creates the window. `on_command` receives every command produced by
     /// user input (called on the UI thread).
-    pub fn new(on_command: impl Fn(Command) + 'static) -> Result<Self, slint::PlatformError> {
+    pub fn new(
+        on_command: impl Fn(Command) + 'static,
+        on_suggest: impl Fn(Request) + 'static,
+    ) -> Result<Self, slint::PlatformError> {
         let window = ShellWindow::new()?;
+        let panel_window = SuggestWindow::new()?;
+        let panel = Rc::new(RefCell::new(Panel::new()));
+        let suggest_rows = Rc::new(VecModel::<SuggestRow>::default());
+        panel_window.set_rows(ModelRc::from(suggest_rows.clone()));
+        let suggest = Suggest {
+            window: panel_window.as_weak(),
+            panel: panel.clone(),
+            rows: suggest_rows,
+            icons: Rc::new(RefCell::new(IconCache::default())),
+            ask: Rc::new(on_suggest),
+            host: Rc::new(RefCell::new(None)),
+        };
         let vm = Rc::new(RefCell::new(ViewModel::new()));
         let tiles = Rc::new(VecModel::<TileItem>::default());
         window.set_tiles(ModelRc::from(tiles.clone()));
@@ -89,6 +212,7 @@ impl Shell {
             sink: Rc::new(on_command),
             tiles: tiles.clone(),
             icons: icons.clone(),
+            suggest: suggest.clone(),
         };
 
         let c = ctx.clone();
@@ -125,17 +249,125 @@ impl Shell {
         let c = ctx.clone();
         window.on_row_resized(move || c.act(|_| Vec::new()));
         let c = ctx.clone();
-        window.on_submit_address(move |text| c.act(|m| m.submit_address(&text)));
-        let vm2 = vm.clone();
-        window.on_address_edited(move |text| vm2.borrow_mut().edit_address(&text));
+        window.on_submit_address(move |text| {
+            // The selected suggestion decides; on the first row the field's own
+            // text goes through the normal Enter rules.
+            let choice = c.suggest.panel.borrow().choose(&text);
+            c.open_choice(choice);
+        });
+        let c = ctx.clone();
+        window.on_address_edited(move |text| {
+            c.vm.borrow_mut().edit_address(&text);
+            let request = {
+                let vm = c.vm.borrow();
+                c.suggest
+                    .panel
+                    .borrow_mut()
+                    .type_text(&text, vm.tabs(), vm.active_id(), now_ms())
+            };
+            if let Some(request) = request {
+                (c.suggest.ask)(request);
+            }
+            c.suggest.render();
+        });
+        let c = ctx.clone();
+        window.on_suggest_step(move |delta| {
+            let shown = c.suggest.panel.borrow_mut().step(delta);
+            if let Some(text) = shown {
+                c.act(|m| {
+                    m.edit_address(&text);
+                    Vec::new()
+                });
+            }
+        });
 
         render(&window, &vm.borrow(), &tiles, &icons);
         Ok(Self {
             window,
+            panel_window,
             vm,
             tiles,
             icons,
+            panel,
+            suggest,
+            ctx,
         })
+    }
+
+    /// The native host of the suggestion panel: called with the number of rows
+    /// whenever the panel changes (0 means hidden).
+    pub fn set_panel_host(&self, host: impl Fn(usize) + 'static) {
+        *self.suggest.host.borrow_mut() = Some(Rc::new(host));
+        self.suggest.render();
+    }
+
+    /// An answer from the suggestion worker; answers for older text are dropped.
+    pub fn suggest_reply(&self, reply: Reply) {
+        let vm = self.vm.borrow();
+        let (tabs, active) = (vm.tabs(), vm.active_id());
+        let changed = match reply {
+            Reply::History {
+                seq,
+                entries,
+                engine,
+            } => self
+                .panel
+                .borrow_mut()
+                .on_history(seq, entries, engine, tabs, active, now_ms()),
+            Reply::Web { seq, items } => {
+                self.panel
+                    .borrow_mut()
+                    .on_web(seq, items, tabs, active, now_ms())
+            }
+        };
+        drop(vm);
+        if changed {
+            self.suggest.render();
+        }
+    }
+
+    /// A click on suggestion row `row` (reported by the native host): opens it
+    /// like Enter would and gives the keyboard back to the window.
+    pub fn panel_click(&self, row: usize) {
+        let field = self.window.get_address().to_string();
+        let choice = self.panel.borrow().choose_row(row, &field);
+        self.ctx.open_choice(choice);
+        self.window.invoke_finish_edit();
+    }
+
+    /// The pointer is over suggestion row `row`, or over none.
+    pub fn panel_hover(&self, row: Option<usize>) {
+        self.panel.borrow_mut().set_hover(row);
+        self.suggest.render();
+    }
+
+    /// A click outside the panel, on the page: the address field closes.
+    pub fn panel_dismiss(&self) {
+        self.ctx.act(|m| {
+            m.end_edit();
+            Vec::new()
+        });
+        self.window.invoke_finish_edit();
+    }
+
+    /// TEST option `--suggest-text`: opens the address field as if `text` had
+    /// been typed in it, so the panel shows without keyboard input.
+    pub fn open_with_text(&self, text: &str) {
+        self.ctx.act(|m| {
+            m.begin_edit();
+            m.edit_address(text);
+            Vec::new()
+        });
+        let request = {
+            let vm = self.vm.borrow();
+            self.panel
+                .borrow_mut()
+                .type_text(text, vm.tabs(), vm.active_id(), now_ms())
+        };
+        if let Some(request) = request {
+            (self.suggest.ask)(request);
+        }
+        self.suggest.render();
     }
 
     /// The tabs as the view-model currently shows them.
@@ -145,7 +377,11 @@ impl Shell {
 
     /// Colors for the top bar (see `theme`).
     pub fn set_palette(&self, p: &Palette) {
-        let t = self.window.global::<Theme>();
+        Self::set_theme_colors(&self.window.global::<Theme>(), p);
+        Self::set_theme_colors(&self.panel_window.global::<Theme>(), p);
+    }
+
+    fn set_theme_colors(t: &Theme, p: &Palette) {
         t.set_band(color(p.band));
         t.set_glass_solid(color(p.glass_solid));
         t.set_glass_border(color(p.glass_border));
@@ -155,12 +391,15 @@ impl Shell {
         t.set_accent_on(color(p.accent_on));
         t.set_accent_soft(color(p.accent_soft));
         t.set_accent_ring(color(p.accent_ring));
+        t.set_pop(color(p.pop));
+        t.set_pop_border(color(p.pop_border));
     }
 
     /// Whether native views draw the band and the glass under this surface
     /// (macOS); when not, Slint paints solid pills itself.
     pub fn set_native_chrome(&self, native: bool) {
         self.window.global::<Theme>().set_native(native);
+        self.panel_window.global::<Theme>().set_native(native);
     }
 
     /// TEST option: the island's close button stays visible without hover.
@@ -173,12 +412,34 @@ impl Shell {
     /// "Reduce Motion": the island and hover changes become instant.
     pub fn set_reduce_motion(&self, reduce: bool) {
         self.window.global::<Theme>().set_reduce_motion(reduce);
+        self.panel_window
+            .global::<Theme>()
+            .set_reduce_motion(reduce);
+    }
+
+    /// "Reduce Transparency": the suggestion panel's surface becomes opaque.
+    pub fn set_reduce_transparency(&self, reduce: bool) {
+        self.panel_window
+            .global::<Theme>()
+            .set_reduce_transparency(reduce);
     }
 
     /// Applies updates from the core and refreshes the window.
     pub fn apply(&self, update: crate::view_model::Update) {
         self.vm.borrow_mut().apply(update);
         render(&self.window, &self.vm.borrow(), &self.tiles, &self.icons);
+        // A tab switch closes the address field and so the panel; other
+        // changes (titles, icons, closed tabs) refresh its rows.
+        {
+            let vm = self.vm.borrow();
+            let mut panel = self.panel.borrow_mut();
+            if vm.is_editing() {
+                panel.refresh(vm.tabs(), vm.active_id(), now_ms());
+            } else {
+                panel.close();
+            }
+        }
+        self.suggest.render();
     }
 }
 

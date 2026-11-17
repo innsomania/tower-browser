@@ -17,6 +17,7 @@ core-resource.workspace = true
 core-storage.workspace = true
 core-tabs.workspace = true
 engine-api.workspace = true
+reqwest.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 url.workspace = true

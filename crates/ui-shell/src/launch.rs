@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use core_profiles::{PrivateProfile, ProfileId, ProfileRegistry};
 
-pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--show-close-button] [--profile-name <name> | --private] [--profiles-root <dir>]";
+pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--show-close-button] [--suggest-text <text>] [--profile-name <name> | --private] [--profiles-root <dir>]";
 
 /// Which profile to open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -31,6 +31,10 @@ pub struct Options {
     /// TEST option: the island's close button (✕) stays visible from the start, so a screenshot
     /// shows it without a mouse. Normally it appears only while the pointer is over the title.
     pub show_close_button: bool,
+    /// TEST option: about 5 s after start the address field opens as if this text had been
+    /// typed in it, so a screenshot shows the suggestion panel without keyboard input. Never
+    /// on by default.
+    pub suggest_text: Option<String>,
     pub selection: Selection,
     /// Registry folder; default is the platform folder.
     pub root: Option<PathBuf>,
@@ -51,6 +55,16 @@ impl Options {
                 "--wake-tabs" => options.wake_tabs = true,
                 "--mock-keychain" => options.mock_keychain = true,
                 "--show-close-button" => options.show_close_button = true,
+                "--suggest-text" => {
+                    if options.suggest_text.is_some() {
+                        return Err("--suggest-text given twice".to_owned());
+                    }
+                    let text = rest.next().ok_or("--suggest-text needs a text")?;
+                    if text.trim().is_empty() {
+                        return Err("--suggest-text needs a text".to_owned());
+                    }
+                    options.suggest_text = Some(text.clone());
+                }
                 "--private" | "--profile-name" => {
                     if chosen {
                         return Err("use only one of --profile-name and --private".to_owned());
@@ -166,6 +180,18 @@ mod tests {
         let o = parse(&["--show-close-button", "--wake-tabs", "--show-close-button"]).unwrap();
         assert!(o.show_close_button && o.wake_tabs);
         assert!(USAGE.contains("--show-close-button"));
+    }
+
+    #[test]
+    fn suggest_text_is_a_test_option_off_by_default() {
+        assert_eq!(parse(&[]).unwrap().suggest_text, None);
+        let o = parse(&["--suggest-text", "wiki pedia", "--wake-tabs"]).unwrap();
+        assert_eq!(o.suggest_text.as_deref(), Some("wiki pedia"));
+        assert!(o.wake_tabs);
+        assert!(USAGE.contains("--suggest-text"));
+        assert!(parse(&["--suggest-text"]).is_err());
+        assert!(parse(&["--suggest-text", "  "]).is_err());
+        assert!(parse(&["--suggest-text", "a", "--suggest-text", "b"]).is_err());
     }
 
     #[test]

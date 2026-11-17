@@ -27,6 +27,17 @@ export struct TileItem {
     has-icon: bool,
 }
 
+// One row of the suggestion panel (`SuggestWindow`). `kind`: 0 go to address,
+// 1 search, 2 open tab, 3 history, 4 web suggestion (src/suggest.rs).
+export struct SuggestRow {
+    kind: int,
+    title: string,
+    subtitle: string,
+    hint: string,
+    icon: image,
+    has-icon: bool,
+}
+
 // Colors and motion, set from src/theme.rs (never hard-coded here).
 export global Theme {
     in property <bool> native: false;
@@ -42,6 +53,10 @@ export global Theme {
     in property <color> accent-on: #000000;
     in property <color> accent-soft: #ffffff29;
     in property <color> accent-ring: #ffffff80;
+    // Suggestion panel surface (tokens: pop, pop-border) and the opaque fallback.
+    in property <color> pop: #1c1c20b8;
+    in property <color> pop-border: #ffffff29;
+    in property <bool> reduce-transparency: false;
     // Background of a tile that shows a site icon: the same light neutral in
     // light and dark themes, so dark and light icons both stay readable.
     out property <color> icon-tile: #f2f2f5;
@@ -49,6 +64,34 @@ export global Theme {
     out property <duration> island-ms: self.reduce-motion ? 0ms : 350ms;
     // Hover: title and short domain cross-fade.
     out property <duration> hover-ms: self.reduce-motion ? 0ms : 150ms;
+}
+
+// The panel's icon: the site's own icon, else a line icon by kind, in a 24 px
+// rounded square. `on` is the selected row (accent fill).
+component SuggestIcon inherits Rectangle {
+    in property <SuggestRow> item;
+    in property <bool> on;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: root.item.has-icon ? Theme.icon-tile : (root.on ? Theme.accent-on.with-alpha(0.18) : Theme.accent-soft);
+    if root.item.has-icon : Image {
+        source: root.item.icon;
+        width: 16px;
+        height: 16px;
+        x: 4px;
+        y: 4px;
+        image-fit: contain;
+    }
+    if !root.item.has-icon : Image {
+        source: root.item.kind == 0 ? @image-url("icons/globe.svg") : root.item.kind == 2 ? @image-url("icons/tab.svg") : root.item.kind == 3 ? @image-url("icons/clock.svg") : @image-url("icons/search.svg");
+        colorize: root.on ? Theme.accent-on : Theme.text;
+        image-fit: contain;
+        width: 14px;
+        height: 14px;
+        x: 5px;
+        y: 5px;
+    }
 }
 
 component Tile inherits Rectangle {
@@ -275,6 +318,84 @@ component NavButton inherits Rectangle {
     }
 }
 
+// The suggestion panel: its own borderless, transparent window above the live
+// page (src/chrome_native.rs puts the glass under it and places it). It takes
+// no input itself: the address field keeps the keyboard, and the main window
+// reports clicks and hover by row. Sizes mirror `suggest::layout` (6 px above,
+// 8 px below and at the sides, rows 44 px).
+export component SuggestWindow inherits Window {
+    title: "";
+    no-frame: true;
+    background: transparent;
+    preferred-width: 600px;
+    preferred-height: 100px;
+
+    in property <[SuggestRow]> rows;
+    in property <int> selected: 0;
+    in property <int> hovered: -1;
+
+    // The panel is ONE rounded surface, drawn here so it is readable over any page
+    // (the native glass under it only adds the blur): an underlay of the theme's
+    // solid glass color, the `pop` tint over it, and the `pop-border` edge. With
+    // Reduce Transparency, or without native glass, the underlay is opaque.
+    Rectangle {
+        background: (Theme.native && !Theme.reduce-transparency) ? Theme.glass-solid.with-alpha(0.6) : Theme.glass-solid;
+        border-radius: 22px;
+    }
+    Rectangle {
+        background: Theme.reduce-transparency ? transparent : Theme.pop;
+        border-radius: 22px;
+        border-width: 1px;
+        border-color: Theme.pop-border;
+    }
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 8px;
+        padding-left: 8px;
+        padding-right: 8px;
+        alignment: start;
+        for entry[i] in root.rows : Rectangle {
+            height: 44px;
+            border-radius: 12px;
+            background: i == root.selected ? Theme.accent : (i == root.hovered ? Theme.accent-soft : transparent);
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 12px;
+                spacing: 12px;
+                SuggestIcon {
+                    item: entry;
+                    on: i == root.selected;
+                    y: (parent.height - self.height) / 2;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 1px;
+                    Text {
+                        text: entry.title;
+                        color: i == root.selected ? Theme.accent-on : Theme.text;
+                        font-size: 13px;
+                        font-weight: 500;
+                        overflow: elide;
+                    }
+                    if entry.subtitle != "" : Text {
+                        text: entry.subtitle;
+                        color: i == root.selected ? Theme.accent-on.with-alpha(0.75) : Theme.text-secondary;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                }
+                Text {
+                    text: entry.hint;
+                    color: i == root.selected ? Theme.accent-on.with-alpha(0.75) : Theme.text-secondary;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                }
+            }
+        }
+    }
+}
+
 export component ShellWindow inherits Window {
     title: "Oxira";
     preferred-width: 1100px;
@@ -337,6 +458,13 @@ export component ShellWindow inherits Window {
     callback layout-changed();
     // Left mouse button went down on the empty band: the window may be dragged.
     callback drag-window();
+    // ↑ (-1) or ↓ (1) while the address field is open: moves the suggestion selection.
+    callback suggest-step(int);
+
+    // Gives the keyboard back to the window (after the field closes).
+    public function finish-edit() {
+        fs.focus();
+    }
 
     // Opens the address field with everything selected.
     public function start-edit() {
@@ -347,6 +475,19 @@ export component ShellWindow inherits Window {
 
     fs := FocusScope {
         init => { self.focus(); }
+        // ↑ and ↓ would move the text cursor in the field; with the field open
+        // they move through the suggestions instead.
+        capture-key-pressed(event) => {
+            if (root.editing && event.text == Key.UpArrow) {
+                root.suggest-step(-1);
+                return accept;
+            }
+            if (root.editing && event.text == Key.DownArrow) {
+                root.suggest-step(1);
+                return accept;
+            }
+            reject
+        }
         key-pressed(event) => {
             if (event.text == Key.Escape && root.editing) {
                 root.edit-end();

@@ -11,6 +11,15 @@
 //!   buttons (they cannot be drawn by Slint).
 //! * The native page view (added by [`add_page_view`]) in the content view,
 //!   below the band.
+//! * The overlay host ([`panel_install`]): the suggestion panel's own Slint
+//!   window, borderless and transparent, attached to the main window as a
+//!   child window, so it is drawn above the live page (the page is a native
+//!   view above the Slint surface, which hides anything Slint draws in the
+//!   main window). Native glass sits under its Slint content and blurs what
+//!   is behind it, the page included. The panel does not take the keyboard
+//!   or the mouse: clicks and hover are caught by a local event monitor on
+//!   the main window and reported by row; the address field keeps typing.
+//!   Later panels can use the same host.
 //!
 //! Sizes come from `design/tokens.md`. Every call must run on the main
 //! thread; the functions say so and do nothing otherwise.
@@ -22,8 +31,8 @@ const BAND_HEIGHT: f64 = 58.0;
 
 #[cfg(target_os = "macos")]
 pub use imp::{
-    Look, add_page_view, apply, begin_window_drag, install, nav_pill_x, reduce_motion,
-    reduce_transparency, set_island, system_is_dark,
+    Look, PanelEvents, add_page_view, apply, begin_window_drag, install, nav_pill_x, panel_install,
+    panel_set, reduce_motion, reduce_transparency, set_island, system_is_dark,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -43,8 +52,9 @@ mod fallback {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ptr::NonNull;
+    use std::rc::Rc;
 
     use block2::RcBlock;
     use objc2::rc::Retained;
@@ -52,9 +62,10 @@ mod imp {
     use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
     use objc2_app_kit::{
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-        NSApplication, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSGradient, NSImage,
-        NSImageScaling, NSImageView, NSTitlePosition, NSView, NSVisualEffectBlendingMode,
-        NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
+        NSApplication, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSEvent, NSEventMask,
+        NSEventType, NSGradient, NSImage, NSImageScaling, NSImageView, NSTitlePosition, NSView,
+        NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+        NSVisualEffectView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
         NSWindowDidBecomeKeyNotification, NSWindowDidEndLiveResizeNotification,
         NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
         NSWindowDidResizeNotification, NSWindowOrderingMode, NSWindowStyleMask,
@@ -66,6 +77,7 @@ mod imp {
     };
 
     use super::BAND_HEIGHT;
+    use ui_shell::suggest::{layout, release_row};
     use ui_shell::theme::{ModeChoice, Palette, Rgba};
 
     const PILL_TOP: f64 = 10.0;
@@ -167,17 +179,17 @@ mod imp {
 
     /// A rounded glass view: blur of what is below it in the window, a tint
     /// and a 1 px border (`tokens.md` glass, glass-border).
-    fn glass(mtm: MainThreadMarker, frame: NSRect) -> Glass {
+    fn glass(mtm: MainThreadMarker, frame: NSRect, radius: f64) -> Glass {
         let view = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
         view.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
         view.setState(NSVisualEffectState::Active);
-        round_layer(&view, PILL_RADIUS);
+        round_layer(&view, radius);
         let bounds = NSRect::new(NSPoint::new(0.0, 0.0), frame.size);
         let tint = NSBox::initWithFrame(NSBox::alloc(mtm), bounds);
         tint.setBoxType(NSBoxType::Custom);
         tint.setTitlePosition(NSTitlePosition::NoTitle);
         tint.setBorderWidth(1.0);
-        tint.setCornerRadius(PILL_RADIUS);
+        tint.setCornerRadius(radius);
         tint.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -388,6 +400,7 @@ mod imp {
             let g = glass(
                 mtm,
                 frame_from_top(&frame_view, x, PILL_TOP, w, PILL_HEIGHT),
+                PILL_RADIUS,
             );
             g.view.setAutoresizingMask(pin_top(
                 &frame_view,
@@ -416,6 +429,7 @@ mod imp {
         let left = glass(
             mtm,
             frame_from_top(&frame_view, pill_x, PILL_TOP, pill_w, PILL_HEIGHT),
+            PILL_RADIUS,
         );
         left.view.setAutoresizingMask(pin_top(
             &frame_view,
@@ -537,6 +551,11 @@ mod imp {
                 paint(chrome, look);
             }
         });
+        PANEL.with(|p| {
+            if let Some(host) = p.borrow().as_ref() {
+                paint_panel(&host.glass, look);
+            }
+        });
     }
 
     /// The island is at `x` (left edge) with width `w`, in points: the island
@@ -598,6 +617,325 @@ mod imp {
     pub fn reduce_motion() -> bool {
         MainThreadMarker::new().is_some()
             && NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+
+    /// Corner radius of the suggestion panel (`tokens.md` section 3, search panel).
+    const PANEL_RADIUS: f64 = 22.0;
+
+    /// What the suggestion panel's native host reports (all on the main thread).
+    pub struct PanelEvents {
+        /// A click on row `n`.
+        pub click: Box<dyn Fn(usize)>,
+        /// The pointer moved onto row `n`, or off the rows.
+        pub hover: Box<dyn Fn(Option<usize>)>,
+        /// A click on the page while the panel shows (outside the panel).
+        pub outside: Box<dyn Fn()>,
+    }
+
+    /// State the event monitor and the resize observers share.
+    struct PanelShared {
+        parent: Retained<NSWindow>,
+        /// The main window's content view (winit's view, covers the window).
+        content: Retained<NSView>,
+        child: Retained<NSWindow>,
+        /// Rows showing; 0 means hidden.
+        rows: Cell<usize>,
+        hover: Cell<Option<usize>>,
+        /// The mouse-down that a row swallowed has its mouse-up (and drags) swallowed too.
+        swallow_up: Cell<bool>,
+        /// The row a swallowed mouse-down started on; a click needs the mouse-up on the same row.
+        pressed: Cell<Option<usize>>,
+        events: PanelEvents,
+    }
+
+    struct PanelHost {
+        shared: Rc<PanelShared>,
+        glass: Glass,
+    }
+
+    thread_local! {
+        static PANEL: RefCell<Option<PanelHost>> = const { RefCell::new(None) };
+    }
+
+    fn paint_panel(g: &Glass, look: &Look) {
+        let p = &look.palette;
+        g.view.setMaterial(if look.dark {
+            NSVisualEffectMaterial::HUDWindow
+        } else {
+            NSVisualEffectMaterial::Popover
+        });
+        let fill = if look.reduce_transparency {
+            p.glass_solid
+        } else {
+            p.pop
+        };
+        g.tint.setFillColor(&ns_color(fill));
+        g.tint.setBorderColor(&ns_color(p.pop_border));
+    }
+
+    /// Where the panel is in screen coordinates for `rows` rows: centred in
+    /// the main window's content, `layout::TOP` below its top edge.
+    fn panel_frame(shared: &PanelShared, rows: usize) -> NSRect {
+        let bounds = shared.content.bounds();
+        let in_window = shared.content.convertRect_toView(bounds, None);
+        let screen = shared.parent.convertRectToScreen(in_window);
+        let (w, h) = (layout::width(screen.size.width), layout::height(rows));
+        let x = screen.origin.x + layout::left(screen.size.width);
+        let top = screen.origin.y + screen.size.height - layout::TOP;
+        NSRect::new(NSPoint::new(x, top - h), NSSize::new(w, h))
+    }
+
+    fn reposition(shared: &PanelShared) {
+        let rows = shared.rows.get();
+        if rows > 0 {
+            shared
+                .child
+                .setFrame_display(panel_frame(shared, rows), true);
+            shared.child.invalidateShadow();
+        }
+    }
+
+    /// Shows the panel with `rows` rows (0 hides it). The first rows attach the
+    /// panel window as a child above the main window and order it in (never
+    /// key; if it still became key while the app is active, the main window
+    /// gets the keyboard back); hiding detaches it and orders it out.
+    pub fn panel_set(rows: usize) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        PANEL.with(|p| {
+            let Some(host) = p.borrow().as_ref().map(|h| h.shared.clone()) else {
+                return;
+            };
+            let before = host.rows.get();
+            host.rows.set(rows);
+            if rows == 0 {
+                if before != 0 {
+                    host.parent.removeChildWindow(&host.child);
+                    host.child.orderOut(None);
+                    host.child.setIgnoresMouseEvents(true);
+                    host.hover.set(None);
+                    host.swallow_up.set(false);
+                    host.pressed.set(None);
+                }
+            } else {
+                if before == 0 {
+                    // SAFETY: both are live windows of this application; main thread.
+                    unsafe {
+                        host.parent
+                            .addChildWindow_ordered(&host.child, NSWindowOrderingMode::Above)
+                    };
+                    host.child.setAlphaValue(1.0);
+                }
+                reposition(&host);
+                if before == 0 {
+                    host.child.orderFront(None);
+                    // The panel never takes the keyboard from the address field.
+                    if let Some(mtm) = MainThreadMarker::new()
+                        && host.child.isKeyWindow()
+                        && NSApplication::sharedApplication(mtm).isActive()
+                    {
+                        host.parent.makeKeyWindow();
+                    }
+                }
+            }
+        });
+    }
+
+    /// Whether the event monitor swallows `event` (a mouse event on a row of
+    /// the panel); also reports clicks, hover and outside clicks.
+    fn monitor(shared: &PanelShared, event: &NSEvent) -> bool {
+        let rows = shared.rows.get();
+        if rows == 0
+            || !event
+                .window(shared.mtm())
+                .is_some_and(|w| w == shared.parent)
+        {
+            return false;
+        }
+        let at = shared
+            .content
+            .convertPoint_fromView(event.locationInWindow(), None);
+        let size = shared.content.bounds().size;
+        let from_top = if shared.content.isFlipped() {
+            at.y
+        } else {
+            size.height - at.y
+        };
+        let (panel_w, panel_h) = (layout::width(size.width), layout::height(rows));
+        let (x, y) = (at.x - layout::left(size.width), from_top - layout::TOP);
+        let inside = x >= 0.0 && x < panel_w && y >= 0.0 && y < panel_h;
+        let row = if inside {
+            layout::row_at(x, y, panel_w, rows)
+        } else {
+            None
+        };
+        let kind = event.r#type();
+        if kind == NSEventType::MouseMoved {
+            let hovered = row.filter(|_| inside);
+            if hovered != shared.hover.get() {
+                shared.hover.set(hovered);
+                (shared.events.hover)(hovered);
+            }
+            return inside;
+        }
+        if kind == NSEventType::LeftMouseDown {
+            if inside {
+                // Only remembered here: the row opens on the mouse-up.
+                shared.swallow_up.set(true);
+                shared.pressed.set(row);
+                return true;
+            }
+            if from_top > BAND_HEIGHT {
+                (shared.events.outside)();
+            }
+            return false;
+        }
+        if kind == NSEventType::LeftMouseUp {
+            let pressed = shared.pressed.take();
+            let swallowed = shared.swallow_up.replace(false);
+            if let Some(row) = release_row(pressed, row) {
+                (shared.events.click)(row);
+            }
+            return swallowed;
+        }
+        if kind == NSEventType::LeftMouseDragged {
+            return shared.swallow_up.get();
+        }
+        if kind == NSEventType::RightMouseDown || kind == NSEventType::ScrollWheel {
+            return inside;
+        }
+        false
+    }
+
+    impl PanelShared {
+        fn mtm(&self) -> MainThreadMarker {
+            MainThreadMarker::new().expect("panel state lives on the main thread")
+        }
+    }
+
+    /// Makes `panel_view` (the content view of the panel's own, already shown
+    /// window) the overlay host: transparent, glass under it. The window is
+    /// hidden (`orderOut`) and NOT attached to the main window until
+    /// [`panel_set`] shows rows; nothing is ordered on the main window. Returns false (and changes
+    /// nothing) off the main thread, before [`install`], or without a window.
+    pub fn panel_install(panel_view: &NSView, look: &Look, events: PanelEvents) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let Some(child) = panel_view.window() else {
+            println!("panel: view has no window");
+            return false;
+        };
+        // SAFETY: plain getter on a live view; main thread.
+        let Some(frame_view) = (unsafe { panel_view.superview() }) else {
+            println!("panel: content view has no superview");
+            return false;
+        };
+        let Some(parent) = CHROME.with(|c| c.borrow().as_ref().map(|c| c.window.clone())) else {
+            return false;
+        };
+        let Some(content) = parent.contentView() else {
+            return false;
+        };
+
+        child.setOpaque(false);
+        child.setBackgroundColor(Some(&NSColor::clearColor()));
+        // No window shadow: the glass is not part of the window's own shape, so a
+        // shadow would follow the row text instead of the panel.
+        child.setHasShadow(false);
+        child.setIgnoresMouseEvents(true);
+        child.setAlphaValue(1.0);
+        child.setCollectionBehavior(NSWindowCollectionBehavior::IgnoresCycle);
+
+        // Native glass under the Slint content: it blurs what is behind the
+        // window, the live page included.
+        let g = glass(mtm, frame_view.bounds(), PANEL_RADIUS);
+        g.view
+            .setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        g.view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        frame_view.addSubview_positioned_relativeTo(
+            &g.view,
+            NSWindowOrderingMode::Below,
+            Some(panel_view),
+        );
+        paint_panel(&g, look);
+
+        // Slint showed the panel window; keep it out of the window list (and
+        // detached from the main window) until it has rows.
+        child.orderOut(None);
+        parent.setAcceptsMouseMovedEvents(true);
+
+        let shared = Rc::new(PanelShared {
+            parent: parent.clone(),
+            content,
+            child,
+            rows: Cell::new(0),
+            hover: Cell::new(None),
+            swallow_up: Cell::new(false),
+            pressed: Cell::new(None),
+            events,
+        });
+
+        // Follow the main window: it moves its children itself, but a resize
+        // (or full screen) changes where the centre is.
+        {
+            let shared = shared.clone();
+            let block = RcBlock::new(move |_n: NonNull<NSNotification>| reposition(&shared));
+            let center = NSNotificationCenter::defaultCenter();
+            // SAFETY: the block runs on the main thread (the posting thread of
+            // window notifications) and only touches views and windows kept alive
+            // by the clone above; the notification names are valid constants.
+            let observers = unsafe {
+                [
+                    NSWindowDidResizeNotification,
+                    NSWindowDidEndLiveResizeNotification,
+                    NSWindowDidEnterFullScreenNotification,
+                    NSWindowDidExitFullScreenNotification,
+                ]
+                .map(|name| {
+                    center.addObserverForName_object_queue_usingBlock(
+                        Some(name),
+                        Some(&parent),
+                        None,
+                        &block,
+                    )
+                })
+            };
+            // The observers live for the process lifetime.
+            std::mem::forget(observers);
+        }
+
+        // Mouse events over the panel's rows: reported by row and kept from the page.
+        {
+            let shared = shared.clone();
+            let handler = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+                // SAFETY: AppKit passes a live event that stays valid for this call.
+                let swallowed = monitor(&shared, unsafe { event.as_ref() });
+                if swallowed {
+                    std::ptr::null_mut()
+                } else {
+                    event.as_ptr()
+                }
+            });
+            let mask = NSEventMask::LeftMouseDown
+                | NSEventMask::LeftMouseUp
+                | NSEventMask::LeftMouseDragged
+                | NSEventMask::RightMouseDown
+                | NSEventMask::MouseMoved
+                | NSEventMask::ScrollWheel;
+            // SAFETY: the block returns the event it was given or null, as required.
+            let token =
+                unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler) };
+            // The monitor lives for the process lifetime.
+            std::mem::forget(token);
+        }
+
+        PANEL.with(|p| *p.borrow_mut() = Some(PanelHost { shared, glass: g }));
+        true
     }
 
     /// Corner radius of the page area (`tokens.md` section 3, equals the window's).

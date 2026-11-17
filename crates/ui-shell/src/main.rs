@@ -5,7 +5,9 @@
 //! restored tab once, about 1 s apart, then the tab that was active. `--mock-keychain` (test
 //! option, CEF build) gives the engine Chromium's mock keychain: no real keychain access and no
 //! password dialog, but cookies and passwords of that run are not protected by it. `--show-close-button`
-//! (test option) keeps the island's close button (✕) visible, for screenshots. `--smoke` runs for 3 s, prints what
+//! (test option) keeps the island's close button (✕) visible, for screenshots. `--suggest-text <text>`
+//! (test option) opens the address field about 5 s after start as if the text had been typed, so the
+//! suggestion panel shows without keyboard input. `--smoke` runs for 3 s, prints what
 //! happened, then exits; on a profile with no saved tabs it first opens two.
 //!
 //! The window is the top bar of `design/tokens.md`: a band above the page with
@@ -16,6 +18,11 @@
 //! and follow the system light/dark setting and "Reduce Transparency" /
 //! "Reduce Motion" while running. Shortcuts: Cmd+T new tab, Cmd+W close,
 //! Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload.
+//!
+//! While the address field is open and has text, a panel with suggestions (open tabs, history, the search
+//! engine's suggestions) shows above the page, in its own transparent window
+//! (`chrome_native::panel_install`; the window is hidden and detached, and attached to the main window only while rows show); ↑/↓ select, Enter or a click opens, Esc closes. The searches run on
+//! the core thread (`suggest::spawn_worker`), never on the UI thread.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -37,6 +44,7 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use ui_shell::CHROME_HEIGHT;
 use ui_shell::bridge::{Bridge, CommandSender};
 use ui_shell::launch::{Options, USAGE};
+use ui_shell::suggest::{self, RequestSender};
 use ui_shell::theme::{self, Appearance};
 use ui_shell::ui::Shell;
 
@@ -72,10 +80,21 @@ thread_local! {
     static SHELL: RefCell<Option<Rc<Shell>>> = const { RefCell::new(None) };
 }
 
+/// Runs `f` on the shell, if it exists (UI thread only).
+fn with_shell(f: impl FnOnce(&Shell)) {
+    SHELL.with(|cell| {
+        if let Some(shell) = cell.borrow().as_ref() {
+            f(shell);
+        }
+    });
+}
+
 /// Opens app-core with the mock engine on its own thread (a small
 /// single-thread tokio runtime) and returns once it is ready.
 struct Core {
     sender: CommandSender,
+    /// Asks the suggestion worker (same runtime) for answers.
+    suggest: RequestSender,
     restored: usize,
     /// The `appearance.*` settings as stored when the core started.
     appearance: Appearance,
@@ -175,6 +194,12 @@ fn start_core(
                     tokio::spawn(wake_tabs(handle.clone()));
                 }
                 let appearance = read_appearance(&handle).await;
+                // Answers go back to the UI thread; nothing is polled.
+                let suggest = suggest::spawn_worker(handle.clone(), |reply| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_shell(|shell| shell.suggest_reply(reply));
+                    });
+                });
                 let bridge = Bridge::spawn(handle, |updates| {
                     // Hand the batch to the UI thread; no polling.
                     let _ = slint::invoke_from_event_loop(move || {
@@ -187,7 +212,12 @@ fn start_core(
                         });
                     });
                 });
-                let _ = ready_tx.send(Ok((bridge.sender(), report.restored_tabs, appearance)));
+                let _ = ready_tx.send(Ok((
+                    bridge.sender(),
+                    suggest,
+                    report.restored_tabs,
+                    appearance,
+                )));
                 // Serve the window's commands until it sends quit on close.
                 if let Err(err) = bridge.wait().await {
                     eprintln!("oxira: saving session failed: {err}");
@@ -196,8 +226,9 @@ fn start_core(
         })
         .map_err(|e| e.to_string())?;
     match ready_rx.recv() {
-        Ok(Ok((sender, restored, appearance))) => Ok(Core {
+        Ok(Ok((sender, suggest, restored, appearance))) => Ok(Core {
             sender,
+            suggest,
             restored,
             appearance,
             thread,
@@ -239,10 +270,16 @@ fn main() -> ExitCode {
 /// Test option `--show-close-button`, read once when the window is shown.
 static SHOW_CLOSE_BUTTON: AtomicBool = AtomicBool::new(false);
 
+/// Test option `--suggest-text`, read once when the suggestion panel is ready.
+static SUGGEST_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let smoke = options.smoke;
     let wake = options.wake_tabs;
     SHOW_CLOSE_BUTTON.store(options.show_close_button, Ordering::Relaxed);
+    if let Some(text) = &options.suggest_text {
+        let _ = SUGGEST_TEXT.set(text.clone());
+    }
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .select()?;
@@ -312,7 +349,11 @@ fn run_window(
     #[cfg(feature = "cef")] pump_out: &mut Option<Retained<objc2_foundation::NSTimer>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let sender = core.sender.clone();
-    let shell = Rc::new(Shell::new(move |cmd| sender.send(cmd))?);
+    let suggest = core.suggest.clone();
+    let shell = Rc::new(Shell::new(
+        move |cmd| sender.send(cmd),
+        move |request| suggest.send(request),
+    )?);
     SHELL.with(|cell| *cell.borrow_mut() = Some(shell.clone()));
     let result = show_and_run(
         core,
@@ -367,8 +408,65 @@ fn apply_look(shell: &Shell, appearance: &Appearance, system: SystemLook) {
     let dark = appearance.mode.is_dark(system.dark);
     shell.set_palette(&theme::palette(appearance.theme, dark, appearance.accent));
     shell.set_reduce_motion(system.reduce_motion);
+    shell.set_reduce_transparency(system.reduce_transparency);
     #[cfg(target_os = "macos")]
     chrome_native::apply(&look_of(appearance, system));
+}
+
+/// Shows the suggestion panel's window and, once it has a native handle, makes
+/// it the overlay host (see `chrome_native::panel_install`). Nothing is visible
+/// until the panel has rows.
+#[cfg(target_os = "macos")]
+fn start_panel_host(shell: &Rc<Shell>, look: chrome_native::Look) {
+    if let Err(err) = shell.panel_window.show() {
+        println!("panel: cannot show window: {err}");
+        return;
+    }
+    let timer = Rc::new(Timer::default());
+    let timer_in = timer.clone();
+    let tries = std::cell::Cell::new(0u32);
+    let shell = shell.clone();
+    let look = RefCell::new(Some(look));
+    timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+        let handle = shell.panel_window.window().window_handle();
+        let Ok(wh) = handle.window_handle() else {
+            tries.set(tries.get() + 1);
+            if tries.get() >= 30 {
+                println!("panel: native handle unavailable");
+                timer_in.stop();
+            }
+            return;
+        };
+        timer_in.stop();
+        let (RawWindowHandle::AppKit(h), Some(look)) = (wh.as_raw(), look.borrow_mut().take())
+        else {
+            return;
+        };
+        // SAFETY: `h.ns_view` is the live content view of the panel window;
+        // this timer runs on the main thread.
+        let content = unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+        let events = chrome_native::PanelEvents {
+            click: Box::new(|row| with_shell(|s| s.panel_click(row))),
+            hover: Box::new(|row| with_shell(|s| s.panel_hover(row))),
+            outside: Box::new(|| with_shell(Shell::panel_dismiss)),
+        };
+        if !chrome_native::panel_install(content, &look, events) {
+            println!("panel: not installed");
+            return;
+        }
+        shell.set_panel_host(chrome_native::panel_set);
+        if let Some(text) = SUGGEST_TEXT.get() {
+            // TEST option: open the field with this text a while later, when
+            // the page and the tabs have loaded.
+            let demo = Timer::default();
+            let shell = shell.clone();
+            demo.start(TimerMode::SingleShot, Duration::from_secs(4), move || {
+                shell.open_with_text(text);
+            });
+            std::mem::forget(demo);
+        }
+    });
+    // The timer's closure keeps itself alive until it stops.
 }
 
 fn show_and_run(
@@ -388,6 +486,17 @@ fn show_and_run(
     shell.set_close_always_visible(SHOW_CLOSE_BUTTON.load(Ordering::Relaxed));
     apply_look(shell, &appearance, SystemLook::read());
     shell.window.show()?;
+    {
+        // The panel window is a second window: it must go with the main one, or
+        // the event loop would keep running.
+        let panel = shell.panel_window.as_weak();
+        shell.window.window().on_close_requested(move || {
+            if let Some(panel) = panel.upgrade() {
+                let _ = panel.hide();
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
 
     // The system's light/dark, Reduce Transparency and Reduce Motion are checked
     // once a second (cheap getters), so a change while running is followed.
@@ -420,6 +529,8 @@ fn show_and_run(
     let attach_in = attach.clone();
     let tries = std::cell::Cell::new(0u32);
     let ui_weak = shell.window.as_weak();
+    #[cfg(target_os = "macos")]
+    let panel_shell = shell.clone();
     attach.start(TimerMode::Repeated, Duration::from_millis(250), move || {
         let Some(ui) = ui_weak.upgrade() else { return };
         let handle = ui.window().window_handle();
@@ -449,6 +560,7 @@ fn show_and_run(
                         f64::from(ui.get_island_w()),
                     );
                     if installed {
+                        start_panel_host(&panel_shell, look_of(&appearance, system.get()));
                         // The navigation pill sits right of the real window buttons.
                         #[allow(clippy::cast_possible_truncation)]
                         if let Some(x) = chrome_native::nav_pill_x() {

@@ -306,6 +306,7 @@ dependencies = [
  "core-tabs",
  "engine-api",
  "engine-mock",
+ "reqwest",
  "thiserror 2.0.21",
  "tokio",
  "url",

@@ -3,6 +3,8 @@
 //! The storage format of each key is unchanged: `privacy.default` holds
 //! `strict|balanced|off`; `privacy.sites` holds `host=mode` pairs separated by `;`,
 //! sorted by host; `search.engine` holds a built-in id or `custom:<name>|<template>`;
+//! `search.suggestions` holds `on` (default) or `off`: whether the address bar asks the chosen
+//! built-in search engine for suggestions while the user types;
 //! `resource.mode` holds a [`ResourceMode`] string; `downloads.dir` holds an absolute
 //! path; `appearance.theme` holds `obsidian|graphite|polar`, `appearance.mode` holds
 //! `auto|light|dark` and `appearance.accent` holds nothing (theme accent) or `#rrggbb`
@@ -64,6 +66,11 @@ const REGISTRY: &[SettingDef] = &[
         default: "duckduckgo",
     },
     SettingDef {
+        key: SUGGEST_KEY,
+        description: "Search suggestions while typing in the address bar: on (asks the chosen search engine) or off (no request)",
+        default: "on",
+    },
+    SettingDef {
         key: RESOURCE_KEY,
         description: "Resource mode: performance, balanced, aggressive or custom:<budget_mb|none>:<freeze_s>:<discard_s|none>:<grace_s>",
         default: "balanced",
@@ -89,6 +96,9 @@ const REGISTRY: &[SettingDef] = &[
         default: "",
     },
 ];
+
+/// Settings key holding the search-suggestions choice (`on` or `off`).
+pub const SUGGEST_KEY: &str = "search.suggestions";
 
 /// Settings key holding the color theme.
 pub const THEME_KEY: &str = "appearance.theme";
@@ -147,6 +157,7 @@ fn validate(key: &'static str, value: &str) -> Result<String, AppError> {
             choice.validate().map_err(|e| invalid(key, e.to_string()))?;
             Ok(choice.to_setting())
         }
+        SUGGEST_KEY => one_of(key, value, &["on", "off"]),
         THEME_KEY => one_of(key, value, &["obsidian", "graphite", "polar"]),
         MODE_KEY => one_of(key, value, &["auto", "light", "dark"]),
         ACCENT_KEY => {
@@ -277,6 +288,7 @@ mod tests {
                 "privacy.default",
                 "privacy.sites",
                 "search.engine",
+                "search.suggestions",
                 "resource.mode",
                 "downloads.dir",
                 "appearance.theme",
@@ -373,6 +385,21 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_setting_is_on_off_and_defaults_on() {
+        let s = storage();
+        assert_eq!(get(&s, "search.suggestions").unwrap().value, "on");
+        assert!(get(&s, "search.suggestions").unwrap().is_default);
+        assert_eq!(set(&s, "search.suggestions", " OFF ").unwrap().value, "off");
+        assert!(!get(&s, "search.suggestions").unwrap().is_default);
+        for bad in ["maybe", "", "true", "1"] {
+            assert!(is_invalid(set(&s, "search.suggestions", bad)), "{bad}");
+        }
+        // The rejected values changed nothing.
+        assert_eq!(get(&s, "search.suggestions").unwrap().value, "off");
+        assert!(set(&s, "search.suggestions", "on").unwrap().is_default);
+    }
+
+    #[test]
     fn unknown_key_is_a_distinct_error() {
         let s = storage();
         assert!(matches!(get(&s, "nope"), Err(AppError::UnknownSetting(k)) if k == "nope"));
@@ -394,6 +421,7 @@ mod tests {
                 "privacy.default" => "off",
                 "privacy.sites" => "a.com=off",
                 "search.engine" => "brave",
+                "search.suggestions" => "off",
                 "resource.mode" => "performance",
                 "appearance.theme" => "polar",
                 "appearance.mode" => "dark",

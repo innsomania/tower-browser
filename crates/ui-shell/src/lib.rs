@@ -8,6 +8,7 @@
 pub mod bridge;
 pub mod groups;
 pub mod launch;
+pub mod suggest;
 pub mod theme;
 pub mod ui;
 pub mod view_model;

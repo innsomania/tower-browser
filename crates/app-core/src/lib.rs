@@ -25,6 +25,7 @@ mod input;
 mod privacy;
 mod search;
 mod settings;
+mod suggest;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,9 +45,12 @@ pub use engine_api::{
     BrowserEngine, DownloadId, EngineError, EventSink, MemoryReport, ProcessKind, ProcessMemory,
     Url, ViewId,
 };
-pub use input::{resolve_input, resolve_input_for};
+pub use input::{input_is_address, resolve_input, resolve_input_for};
 pub use search::{SearchChoice, SearchEngine, builtin_engines, default_engine, find, search_url};
-pub use settings::{ACCENT_KEY, MODE_KEY, SettingDef, SettingInfo, THEME_KEY, known_settings};
+pub use settings::{
+    ACCENT_KEY, MODE_KEY, SUGGEST_KEY, SettingDef, SettingInfo, THEME_KEY, known_settings,
+};
+pub use suggest::{parse_suggestions, suggest_endpoint};
 
 use actor::Request;
 

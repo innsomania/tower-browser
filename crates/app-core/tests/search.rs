@@ -116,3 +116,61 @@ async fn custom_engine_round_trips_and_config_template_wins() {
     );
     handle.shutdown().await.unwrap();
 }
+
+/// None of these may touch the network (the test would then depend on it): the
+/// setting is off, the engine is custom or has no endpoint, or the text is an address.
+#[tokio::test]
+async fn suggestions_send_nothing_when_off_custom_or_unsupported() {
+    let dir = TempDir::new();
+    let handle = start(&dir, |_| {}).await;
+    assert_eq!(
+        handle
+            .get_setting("search.suggestions")
+            .await
+            .unwrap()
+            .value,
+        "on"
+    );
+    // On, but the text is an address.
+    assert!(
+        handle
+            .suggestions("https://a.test/x")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(handle.suggestions("example.com").await.unwrap().is_empty());
+    assert!(handle.suggestions("   ").await.unwrap().is_empty());
+    // On, but the engine has no suggest endpoint.
+    handle
+        .set_search_engine(SearchChoice::BuiltIn("qwant".into()))
+        .await
+        .unwrap();
+    assert!(handle.suggestions("wiki").await.unwrap().is_empty());
+    // On, but a custom engine.
+    handle
+        .set_search_engine(SearchChoice::Custom {
+            name: "Mine".into(),
+            template: "https://x.test/?q={}".into(),
+        })
+        .await
+        .unwrap();
+    assert!(handle.suggestions("wiki").await.unwrap().is_empty());
+    // Off with a supported engine.
+    handle
+        .set_search_engine(SearchChoice::BuiltIn("google".into()))
+        .await
+        .unwrap();
+    handle
+        .set_setting("search.suggestions", "off")
+        .await
+        .unwrap();
+    assert!(handle.suggestions("wiki").await.unwrap().is_empty());
+    assert!(
+        handle
+            .set_setting("search.suggestions", "maybe")
+            .await
+            .is_err()
+    );
+    handle.shutdown().await.unwrap();
+}

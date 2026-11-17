@@ -29,6 +29,25 @@ pub fn resolve_input_for(input: &str, choice: &SearchChoice) -> Url {
     resolve_with(input, |query| Some(search_url(choice, query)))
 }
 
+/// Whether [`resolve_input`] treats `input` as an address (a full `http`, `https`,
+/// `about` or `file` URL, or a whitespace-free text with a `.`) and not as search words.
+/// Empty input is neither.
+#[must_use]
+pub fn input_is_address(input: &str) -> bool {
+    let input = input.trim();
+    if input.is_empty() {
+        return false;
+    }
+    if let Ok(url) = Url::parse(input)
+        && matches!(url.scheme(), "http" | "https" | "about" | "file")
+    {
+        return true;
+    }
+    !input.chars().any(char::is_whitespace)
+        && input.contains('.')
+        && Url::parse(&format!("https://{input}")).is_ok()
+}
+
 /// `search` turns the raw (unencoded) search words into a URL.
 fn resolve_with(input: &str, search: impl Fn(&str) -> Option<Url>) -> Url {
     let input = input.trim();
@@ -40,8 +59,7 @@ fn resolve_with(input: &str, search: impl Fn(&str) -> Option<Url>) -> Url {
     {
         return url;
     }
-    if !input.chars().any(char::is_whitespace)
-        && input.contains('.')
+    if input_is_address(input)
         && let Ok(url) = Url::parse(&format!("https://{input}"))
     {
         return url;
@@ -51,7 +69,7 @@ fn resolve_with(input: &str, search: impl Fn(&str) -> Option<Url>) -> Url {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_input;
+    use super::{input_is_address, resolve_input};
 
     const T: &str = "https://duckduckgo.com/?q={}";
 
@@ -111,5 +129,21 @@ mod tests {
     fn empty_is_blank() {
         assert_eq!(r(""), "about:blank");
         assert_eq!(r("   "), "about:blank");
+    }
+
+    #[test]
+    fn address_or_search_words() {
+        for yes in [
+            "https://a.test/x",
+            " http://a.test ",
+            "about:blank",
+            "example.com",
+            "example.com/path",
+        ] {
+            assert!(input_is_address(yes), "{yes}");
+        }
+        for no in ["", "  ", "wiki", "rust book", "a b.com", "wikipedia talk"] {
+            assert!(!input_is_address(no), "{no}");
+        }
     }
 }
