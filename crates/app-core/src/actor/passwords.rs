@@ -48,7 +48,7 @@ pub(super) fn login_origins_of(storage: &Storage) -> HashSet<String> {
 
 impl Actor {
     /// The password key, loaded from the key store on first use.
-    fn password_key(&mut self) -> Result<Key, AppError> {
+    pub(super) fn password_key(&mut self) -> Result<Key, AppError> {
         if let Some(key) = &self.password_key {
             return Ok(key.clone());
         }
@@ -58,7 +58,7 @@ impl Actor {
     }
 
     /// Fails with an unknown-tab error when no window holds `view`.
-    fn require_view(&self, view: ViewId) -> Result<(), AppError> {
+    pub(super) fn require_view(&self, view: ViewId) -> Result<(), AppError> {
         let id = core_tabs::TabId(view.0);
         if self.windows.tab(id).is_some() {
             Ok(())

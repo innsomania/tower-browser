@@ -26,6 +26,7 @@ use crate::{
 };
 
 mod downloads;
+mod import;
 mod passwords;
 mod windows;
 
@@ -197,6 +198,26 @@ pub(crate) enum Request {
         query: String,
         limit: usize,
         reply: Reply<Vec<Bookmark>>,
+    },
+    ImportCheck {
+        view: ViewId,
+        reply: Reply<()>,
+    },
+    ImportBookmarks {
+        view: ViewId,
+        folder: String,
+        items: Vec<core_import::ImportedBookmark>,
+        reply: Reply<(usize, usize)>,
+    },
+    ImportVisits {
+        view: ViewId,
+        items: Vec<core_import::ImportedVisit>,
+        reply: Reply<(usize, usize)>,
+    },
+    ImportLogins {
+        view: ViewId,
+        items: Vec<core_import::ImportedLogin>,
+        reply: Reply<(usize, usize, usize)>,
     },
     SaveLogin {
         view: ViewId,
@@ -1345,6 +1366,23 @@ impl Actor {
             } => {
                 let result = self.storage.search_bookmarks(&query, limit);
                 let _ = reply.send(result.map_err(AppError::from));
+            }
+            Request::ImportCheck { view, reply } => {
+                let _ = reply.send(self.import_check(view));
+            }
+            Request::ImportBookmarks {
+                view,
+                folder,
+                items,
+                reply,
+            } => {
+                let _ = reply.send(self.import_bookmarks(view, &folder, items));
+            }
+            Request::ImportVisits { view, items, reply } => {
+                let _ = reply.send(self.import_visits(view, &items));
+            }
+            Request::ImportLogins { view, items, reply } => {
+                let _ = reply.send(self.import_logins(view, &items));
             }
             Request::SaveLogin {
                 view,

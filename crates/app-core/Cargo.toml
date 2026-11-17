@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 core-downloads.workspace = true
 core-filters.workspace = true
+core-import.workspace = true
 core-passwords.workspace = true
 core-privacy.workspace = true
 core-resource.workspace = true
@@ -26,4 +27,5 @@ zeroize.workspace = true
 
 [dev-dependencies]
 engine-mock.workspace = true
+rusqlite.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "time"] }

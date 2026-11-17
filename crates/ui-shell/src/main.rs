@@ -50,6 +50,14 @@
 //! interactive (mouse and keyboard). Its worker (`panels::spawn_worker`, on the core thread) reads
 //! the history and polls the downloads; private and protected windows only show a note there.
 //!
+//! The right pill's dots button opens the import menu in the same overlay window (`PopMode::Menu`):
+//! "Import from <Browser>" for each browser found on this Mac (Chrome, Edge, Brave, Arc, Vivaldi,
+//! Safari, Firefox: bookmarks and history) and "Import passwords from CSV file…" (a native
+//! `NSOpenPanel`, `chrome_native::pick_csv_file`). The import runs on the core thread
+//! (`panels::Request::Import`), never on the UI thread, and the result line shows in the menu;
+//! Safari without Full Disk Access shows the hint and a button that opens that settings pane.
+//! Private and protected windows show the rows disabled ("Open a normal window to import").
+//!
 //! Saved logins use the same overlay window (two more panels). When a page reports a submitted
 //! login (`TabInfo::login_offer`) the active tab shows "Save password for <site>?" with the user
 //! name and dots (the UI never receives the password) and the buttons "Save" and "Not now"; Esc
@@ -833,6 +841,7 @@ fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error
         move |request| panels.send(window, request),
     )?);
     shell.set_utc_offset_source(chrome_native::utc_offset_ms);
+    shell.set_file_picker(chrome_native::pick_csv_file);
     let win = Rc::new(WindowUi {
         shell: shell.clone(),
         private,

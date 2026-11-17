@@ -85,6 +85,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub use core_filters::{
     DangerSource, FilterList, ListOutcome, UpdateReport, default_danger_sources, default_lists,
 };
+pub use core_import::{ChromiumKind, ImportError, Source as ImportSource};
 #[cfg(target_os = "macos")]
 pub use core_passwords::KeychainKeyStore;
 pub use core_passwords::{Key, KeyStore, MemoryKeyStore, PasswordError};
@@ -164,6 +165,13 @@ pub enum AppError {
     /// store refused access).
     #[error("passwords: {0}")]
     Passwords(#[from] PasswordError),
+    /// An import needs a normal window: a private or protected window never
+    /// writes the normal profile.
+    #[error("open a normal window to import")]
+    ImportRefused,
+    /// Reading the other browser's data failed.
+    #[error("import: {0}")]
+    Import(#[from] core_import::ImportError),
     /// The browser was shut down.
     #[error("browser is closed")]
     Closed,
@@ -210,6 +218,10 @@ pub struct BrowserConfig {
     /// [`KeychainKeyStore`]. The key is loaded on the first password call,
     /// not at start. Set it with [`BrowserConfig::with_key_store`].
     pub key_store: Arc<dyn KeyStore>,
+    /// The home folder other browsers' data is looked for in (importing).
+    /// Defaults to `$HOME`; tests point it at a temporary folder. Set it with
+    /// [`BrowserConfig::with_home_dir`].
+    pub home_dir: PathBuf,
 }
 
 impl BrowserConfig {
@@ -229,7 +241,16 @@ impl BrowserConfig {
             filter_auto_update: true,
             downloads_dir: None,
             key_store: Arc::new(MemoryKeyStore::new()),
+            home_dir: std::env::var_os("HOME")
+                .map_or_else(|| PathBuf::from("/var/empty"), PathBuf::from),
         }
+    }
+
+    /// Look for other browsers' data below `home` instead of `$HOME`.
+    #[must_use]
+    pub fn with_home_dir(mut self, home: PathBuf) -> Self {
+        self.home_dir = home;
+        self
     }
 
     /// Use `store` for the password key (for example the macOS keychain).
@@ -398,6 +419,38 @@ pub struct DownloadInfo {
     pub live: bool,
 }
 
+/// What to bring over from another browser (see [`BrowserHandle::import`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImportWhat {
+    /// Bookmarks (browsers only).
+    pub bookmarks: bool,
+    /// History (browsers only).
+    pub history: bool,
+    /// Passwords (a CSV file only).
+    pub passwords: bool,
+}
+
+/// What an import added.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    /// Bookmarks added.
+    pub bookmarks: usize,
+    /// History visits added.
+    pub history: usize,
+    /// Logins added.
+    pub passwords: usize,
+    /// Logins that existed with another password and were overwritten.
+    pub passwords_updated: usize,
+    /// Entries left out: not a web address, already there, or a row missing a
+    /// value.
+    pub skipped: usize,
+}
+
+/// How many history visits go to the actor in one request.
+const IMPORT_VISIT_CHUNK: usize = 2000;
+/// How many bookmarks or logins go to the actor in one request.
+const IMPORT_CHUNK: usize = 500;
+
 /// [`EventSink`] that forwards engine events into the actor's channel.
 ///
 /// `emit` is synchronous and may be called from any thread.
@@ -445,6 +498,7 @@ impl Browser {
             .await
             .unwrap_or_default();
         let danger = Arc::new(privacy::DangerGuard::new(danger_list));
+        let import_home = Arc::new(config.home_dir.clone());
         let mut actor = actor::Actor::new(config, storage, engine, privacy, danger, ev_rx, cmd_rx);
         let restored_tabs = actor.init()?;
         let tabs_rx = actor.watch_tabs();
@@ -453,6 +507,7 @@ impl Browser {
             BrowserHandle {
                 tx: cmd_tx,
                 tabs_rx,
+                import_home,
             },
             StartReport {
                 restored_tabs,
@@ -467,6 +522,7 @@ impl Browser {
 pub struct BrowserHandle {
     tx: mpsc::Sender<Request>,
     tabs_rx: watch::Receiver<Vec<TabInfo>>,
+    import_home: Arc<PathBuf>,
 }
 
 impl BrowserHandle {
@@ -899,6 +955,115 @@ impl BrowserHandle {
             reply,
         })
         .await
+    }
+
+    /// The browsers found on this Mac that data can be imported from, in the
+    /// order Chrome, Edge, Brave, Arc, Vivaldi, Safari, Firefox. A password
+    /// CSV file is not listed (it is chosen by the user).
+    pub async fn import_sources(&self) -> Vec<ImportSource> {
+        let home = Arc::clone(&self.import_home);
+        tokio::task::spawn_blocking(move || core_import::detect(&home))
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Imports from `source` into the normal profile, called from a window
+    /// that holds `view`.
+    ///
+    /// - Bookmarks go into the root folder `Imported from <Browser>`, keeping
+    ///   the source's folders; an address that is already bookmarked anywhere
+    ///   is skipped, so a second import adds nothing.
+    /// - History keeps the original visit times (at most the newest 50,000
+    ///   visits); a visit already stored is skipped.
+    /// - Passwords come from a [`ImportSource::PasswordCsv`] file and are
+    ///   sealed like logins saved from a page. A login that exists with the
+    ///   same password is left alone; with another one it is overwritten.
+    ///
+    /// Files are read on a blocking thread, then written in small batches, so
+    /// the core stays responsive. Everything is read before anything is
+    /// written, so a failed read changes nothing. Passwords and file contents
+    /// are never logged.
+    ///
+    /// # Errors
+    /// [`AppError::ImportRefused`] from a private or protected window,
+    /// [`AppError::Tab`] for an unknown view, [`AppError::Import`] when the
+    /// data cannot be read (`ImportError::NeedsFullDiskAccess` for protected
+    /// Safari files), [`AppError::Passwords`], [`AppError::Storage`] or
+    /// [`AppError::Closed`].
+    pub async fn import(
+        &self,
+        view: ViewId,
+        source: ImportSource,
+        what: ImportWhat,
+    ) -> Result<ImportReport, AppError> {
+        self.call(|reply| Request::ImportCheck { view, reply })
+            .await?;
+        let home = Arc::clone(&self.import_home);
+        let read_source = source.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let bookmarks = if what.bookmarks {
+                Some(core_import::read_bookmarks(&read_source, &home)?)
+            } else {
+                None
+            };
+            let history = if what.history {
+                Some(core_import::read_history(&read_source, &home)?)
+            } else {
+                None
+            };
+            let logins = if what.passwords {
+                Some(core_import::read_logins(&read_source)?)
+            } else {
+                None
+            };
+            Ok::<_, core_import::ImportError>((bookmarks, history, logins))
+        })
+        .await
+        .map_err(|_| AppError::Closed)??;
+        let (bookmarks, history, logins) = read;
+        let mut report = ImportReport::default();
+        if let Some(found) = bookmarks {
+            report.skipped += found.skipped;
+            let folder = format!("Imported from {}", source.name());
+            for chunk in found.items.chunks(IMPORT_CHUNK) {
+                let items = chunk.to_vec();
+                let folder = folder.clone();
+                let (added, skipped) = self
+                    .call(|reply| Request::ImportBookmarks {
+                        view,
+                        folder,
+                        items,
+                        reply,
+                    })
+                    .await?;
+                report.bookmarks += added;
+                report.skipped += skipped;
+            }
+        }
+        if let Some(found) = history {
+            report.skipped += found.skipped;
+            for chunk in found.items.chunks(IMPORT_VISIT_CHUNK) {
+                let items = chunk.to_vec();
+                let (added, skipped) = self
+                    .call(|reply| Request::ImportVisits { view, items, reply })
+                    .await?;
+                report.history += added;
+                report.skipped += skipped;
+            }
+        }
+        if let Some(found) = logins {
+            report.skipped += found.skipped;
+            for chunk in found.items.chunks(IMPORT_CHUNK) {
+                let items = chunk.to_vec();
+                let (added, updated, skipped) = self
+                    .call(|reply| Request::ImportLogins { view, items, reply })
+                    .await?;
+                report.passwords += added;
+                report.passwords_updated += updated;
+                report.skipped += skipped;
+            }
+        }
+        Ok(report)
     }
 
     /// Saves a login typed on the page of `view` at `url`, encrypted with the

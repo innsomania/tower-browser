@@ -81,6 +81,50 @@ impl Storage {
         Ok(())
     }
 
+    /// Imports visits from another browser in one transaction. Each item is
+    /// `(url, title, time in Unix ms)`. A visit of the same url at the same
+    /// time is already there and is skipped, so importing the same data twice
+    /// adds nothing. An existing title is kept; an empty one is filled.
+    /// Returns how many visits were added.
+    pub fn import_visits(&mut self, visits: &[(Url, String, i64)]) -> Result<usize, StorageError> {
+        let tx = self.conn.transaction()?;
+        let mut added = 0;
+        for (url, title, at) in visits {
+            let known: Option<i64> = {
+                use rusqlite::OptionalExtension;
+                tx.query_row(
+                    "SELECT 1 FROM visits v JOIN urls u ON u.id = v.url_id
+                     WHERE u.url = ?1 AND v.visited_at = ?2",
+                    params![url.as_str(), at],
+                    |r| r.get(0),
+                )
+                .optional()?
+            };
+            if known.is_some() {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO urls(url, title, visit_count, last_visit) VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT(url) DO UPDATE SET
+                    title = CASE WHEN urls.title = '' THEN excluded.title ELSE urls.title END,
+                    visit_count = urls.visit_count + 1,
+                    last_visit = max(urls.last_visit, excluded.last_visit)",
+                params![url.as_str(), title, at],
+            )?;
+            let id: i64 =
+                tx.query_row("SELECT id FROM urls WHERE url = ?1", [url.as_str()], |r| {
+                    r.get(0)
+                })?;
+            tx.execute(
+                "INSERT INTO visits(url_id, visited_at) VALUES (?1, ?2)",
+                params![id, at],
+            )?;
+            added += 1;
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
     /// Replaces the stored title of an already visited `url` without counting a visit.
     ///
     /// Does nothing when the url was never visited or `title` is empty.
@@ -201,6 +245,35 @@ mod tests {
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn import_visits_keeps_times_skips_repeats_and_keeps_titles() {
+        let mut s = Storage::open_in_memory().unwrap();
+        s.record_visit(&u("https://a.example/"), "Mine", 5_000)
+            .unwrap();
+        let batch = vec![
+            (u("https://a.example/"), "Theirs".to_owned(), 1_000),
+            (u("https://a.example/"), String::new(), 5_000),
+            (u("https://b.example/"), "B".to_owned(), 2_000),
+        ];
+        // The visit of a.example at 5000 exists already; the other two are new.
+        assert_eq!(s.import_visits(&batch).unwrap(), 2);
+        assert_eq!(s.import_visits(&batch).unwrap(), 0);
+        let all = s.recent_history(10, None).unwrap();
+        let a = all
+            .iter()
+            .find(|e| e.url.host_str() == Some("a.example"))
+            .unwrap();
+        assert_eq!(
+            (a.title.as_str(), a.visit_count, a.last_visit),
+            ("Mine", 2, 5_000)
+        );
+        let b = all
+            .iter()
+            .find(|e| e.url.host_str() == Some("b.example"))
+            .unwrap();
+        assert_eq!((b.title.as_str(), b.last_visit), ("B", 2_000));
     }
 
     #[test]

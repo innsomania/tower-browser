@@ -77,7 +77,13 @@ struct PopState {
     /// A tab whose offer the user just answered: the prompt does not open
     /// again for it until the core has dropped the offer.
     suppressed: Option<TabId>,
+    /// The dots menu: the browsers found and the import status.
+    menu: panels::ImportMenu,
 }
+
+/// Opens a native file chooser for a password CSV file; `None` when the user
+/// cancels. Set by the application ([`Shell::set_file_picker`]).
+type FilePicker = Rc<dyn Fn() -> Option<std::path::PathBuf>>;
 
 /// The history, downloads and saved-login panels (see `panels`): one overlay
 /// window, one panel at a time. Cheap to clone.
@@ -89,6 +95,9 @@ struct Pop {
     history_rows: Rc<VecModel<HistoryRowItem>>,
     download_rows: Rc<VecModel<DownloadRowItem>>,
     login_rows: Rc<VecModel<LoginRowItem>>,
+    menu_rows: Rc<VecModel<MenuRowItem>>,
+    /// The native CSV file chooser.
+    picker: Rc<RefCell<Option<FilePicker>>>,
     icons: Rc<RefCell<IconCache>>,
     /// Sends a request to the panel worker (the window is added by the caller).
     ask: Rc<dyn Fn(panels::Request)>,
@@ -126,6 +135,10 @@ impl Pop {
                 }
                 PopMode::Downloads if panels::downloads_available(st.private) => {
                     Some(panels::Request::Downloads)
+                }
+                PopMode::Menu => {
+                    st.menu.reset();
+                    Some(panels::Request::ImportSources)
                 }
                 _ => None,
             }
@@ -205,6 +218,30 @@ impl Pop {
             }
             st.login_rows = panels::login_rows(entries);
             st.logins_loaded = true;
+        }
+        self.render(tabs);
+    }
+
+    /// The browsers the worker found (the dots menu).
+    fn on_import_sources(&self, sources: Vec<app_core::ImportSource>, tabs: &[TabView]) {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.mode != Some(PopMode::Menu) {
+                return;
+            }
+            st.menu.sources = sources;
+        }
+        self.render(tabs);
+    }
+
+    /// An import ended: shows its result in the dots menu (when it is open).
+    fn on_import(&self, csv: bool, outcome: &panels::ImportOutcome, tabs: &[TabView]) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.menu.status = panels::import_status(csv, outcome);
+            if st.mode != Some(PopMode::Menu) {
+                return;
+            }
         }
         self.render(tabs);
     }
@@ -353,6 +390,24 @@ impl Pop {
                     .collect();
                 rows_for_host = rows.len();
                 set_model(&self.login_rows, rows);
+            }
+            PopMode::Menu => {
+                window.set_mode(4);
+                window.set_note(SharedString::default());
+                let rows: Vec<MenuRowItem> = st
+                    .menu
+                    .rows(st.private)
+                    .into_iter()
+                    .map(|r| MenuRowItem {
+                        label: SharedString::from(r.label.as_str()),
+                        enabled: r.enabled,
+                    })
+                    .collect();
+                window.set_menu_status(SharedString::from(st.menu.status_text(st.private)));
+                window.set_menu_hint(SharedString::from(st.menu.hint_text(st.private)));
+                window.set_menu_settings(st.menu.shows_settings_button(st.private));
+                rows_for_host = st.menu.host_rows(st.private);
+                set_model(&self.menu_rows, rows);
             }
         }
         drop(st);
@@ -632,6 +687,80 @@ impl Ctx {
         self.pop.close();
     }
 
+    /// The right pill's dots button: opens (or closes) the import menu.
+    fn toggle_menu(&self) {
+        self.leave_editing();
+        let vm = self.vm.borrow();
+        self.pop.toggle(PopMode::Menu, vm.tabs());
+    }
+
+    /// A click on row `index` of the dots menu: starts that import. A browser
+    /// imports bookmarks and history; the CSV row asks for a file first and
+    /// imports its passwords. Nothing starts in a private or protected window
+    /// or while another import runs.
+    fn menu_pick(&self, index: i32) {
+        let row = {
+            let st = self.pop.state.borrow();
+            if st.mode != Some(PopMode::Menu) {
+                return;
+            }
+            let rows = st.menu.rows(st.private);
+            let Some(row) = usize::try_from(index)
+                .ok()
+                .and_then(|i| rows.get(i).cloned())
+            else {
+                return;
+            };
+            if !st.menu.can_start(&row) {
+                return;
+            }
+            row
+        };
+        let tab = self.vm.borrow().active_id();
+        let Some(tab) = tab else {
+            self.pop.state.borrow_mut().menu.status = panels::MenuStatus::Message {
+                text: "Open a page first".to_owned(),
+                hint: None,
+            };
+            self.pop.render(self.vm.borrow().tabs());
+            return;
+        };
+        let (source, what) = match row.action {
+            panels::MenuAction::Browser(source) => (
+                source,
+                app_core::ImportWhat {
+                    bookmarks: true,
+                    history: true,
+                    passwords: false,
+                },
+            ),
+            panels::MenuAction::Csv => {
+                let picker = self.pop.picker.borrow().clone();
+                let Some(path) = picker.and_then(|pick| pick()) else {
+                    return;
+                };
+                (
+                    app_core::ImportSource::PasswordCsv(path),
+                    app_core::ImportWhat {
+                        bookmarks: false,
+                        history: false,
+                        passwords: true,
+                    },
+                )
+            }
+        };
+        self.pop.state.borrow_mut().menu.status = panels::MenuStatus::Importing;
+        (self.pop.ask)(panels::Request::Import { tab, source, what });
+        self.pop.render(self.vm.borrow().tabs());
+    }
+
+    /// The "Open System Settings" button: shows the Full Disk Access pane.
+    fn open_full_disk_settings(&self) {
+        if let Err(err) = panels::run_open(&panels::settings_args()) {
+            eprintln!("oxira: cannot open System Settings: {err}");
+        }
+    }
+
     /// Closes the address field (and so its suggestion panel) before the
     /// history / downloads panel opens: one overlay panel at a time.
     fn leave_editing(&self) {
@@ -756,6 +885,10 @@ fn wire_pop(window: &PopWindow, ctx: &Ctx) {
     let c = ctx.clone();
     window.on_pick_login(move |id| c.fill_login(id));
     let c = ctx.clone();
+    window.on_menu_pick(move |index| c.menu_pick(index));
+    let c = ctx.clone();
+    window.on_open_settings(move || c.open_full_disk_settings());
+    let c = ctx.clone();
     window.on_toggle_history(move || {
         let vm = c.vm.borrow();
         c.pop.toggle(PopMode::History, vm.tabs());
@@ -835,7 +968,9 @@ impl Shell {
         let history_rows = Rc::new(VecModel::<HistoryRowItem>::default());
         let download_rows = Rc::new(VecModel::<DownloadRowItem>::default());
         let login_rows = Rc::new(VecModel::<LoginRowItem>::default());
+        let menu_rows = Rc::new(VecModel::<MenuRowItem>::default());
         pop_window.set_login_rows(ModelRc::from(login_rows.clone()));
+        pop_window.set_menu_rows(ModelRc::from(menu_rows.clone()));
         pop_window.set_history_rows(ModelRc::from(history_rows.clone()));
         pop_window.set_download_rows(ModelRc::from(download_rows.clone()));
         let pop = Pop {
@@ -851,10 +986,13 @@ impl Shell {
                 login_rows: Vec::new(),
                 logins_loaded: false,
                 suppressed: None,
+                menu: panels::ImportMenu::default(),
             })),
             history_rows,
             download_rows,
             login_rows,
+            menu_rows,
+            picker: Rc::new(RefCell::new(None)),
             icons: Rc::new(RefCell::new(IconCache::default())),
             ask: Rc::new(on_panels),
             host: Rc::new(RefCell::new(None)),
@@ -1035,6 +1173,8 @@ impl Shell {
         window.on_dismiss_pop(move || c.cancel_pop());
         let c = ctx.clone();
         window.on_show_logins(move || c.open_logins());
+        let c = ctx.clone();
+        window.on_show_import_menu(move || c.toggle_menu());
         wire_pop(&pop_window, &ctx);
         let c = ctx.clone();
         window.on_zoom_in(move || c.act(|m| m.zoom(ZoomAction::In)));
@@ -1102,6 +1242,13 @@ impl Shell {
         self.pop.render(self.vm.borrow().tabs());
     }
 
+    /// The native chooser of the password CSV file (the dots menu's "Import
+    /// passwords from CSV file…"): returns the chosen path, or `None` when the
+    /// user cancels. Called on the UI thread when that row is clicked.
+    pub fn set_file_picker(&self, picker: impl Fn() -> Option<std::path::PathBuf> + 'static) {
+        *self.pop.picker.borrow_mut() = Some(Rc::new(picker));
+    }
+
     /// Where the local time zone's offset from UTC (in ms) comes from; used to
     /// group the history by day and to clear "today". Default: UTC.
     pub fn set_utc_offset_source(&self, source: fn() -> i64) {
@@ -1124,6 +1271,12 @@ impl Shell {
             panels::Reply::Downloads(list) => self.pop.on_downloads(list, vm.tabs()),
             panels::Reply::Logins { tab, entries, .. } => {
                 self.pop.on_logins(tab, &entries, vm.tabs());
+            }
+            panels::Reply::ImportSources(sources) => {
+                self.pop.on_import_sources(sources, vm.tabs());
+            }
+            panels::Reply::Import { csv, outcome } => {
+                self.pop.on_import(csv, &outcome, vm.tabs());
             }
         }
     }

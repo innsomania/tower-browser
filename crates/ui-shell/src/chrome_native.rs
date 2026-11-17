@@ -45,13 +45,15 @@ const BAND_HEIGHT: f64 = 58.0;
 pub use imp::{
     Look, PanelEvents, PopEvents, WindowKey, add_page_view, apply, begin_window_drag,
     disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_install,
-    panel_set, pop_install, pop_set, reduce_motion, reduce_transparency, set_island,
+    panel_set, pick_csv_file, pop_install, pop_set, reduce_motion, reduce_transparency, set_island,
     set_page_fullscreen, system_is_dark, toggle_window_fullscreen, utc_offset_ms,
     window_is_fullscreen,
 };
 
 #[cfg(not(target_os = "macos"))]
-pub use fallback::{disable_window_tabbing, reduce_motion, system_is_dark, utc_offset_ms};
+pub use fallback::{
+    disable_window_tabbing, pick_csv_file, reduce_motion, system_is_dark, utc_offset_ms,
+};
 
 #[cfg(not(target_os = "macos"))]
 mod fallback {
@@ -65,6 +67,11 @@ mod fallback {
 
     pub fn reduce_motion() -> bool {
         false
+    }
+
+    /// No file chooser off macOS.
+    pub fn pick_csv_file() -> Option<std::path::PathBuf> {
+        None
     }
 
     /// No time zone is read here: UTC.
@@ -87,17 +94,17 @@ mod imp {
     use objc2_app_kit::{
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
         NSApplication, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSEvent, NSEventMask,
-        NSEventType, NSGradient, NSImage, NSImageScaling, NSImageView, NSTitlePosition, NSView,
-        NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-        NSVisualEffectView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
-        NSWindowDidBecomeKeyNotification, NSWindowDidEndLiveResizeNotification,
-        NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-        NSWindowDidResizeNotification, NSWindowOrderingMode, NSWindowStyleMask,
-        NSWindowTitleVisibility, NSWorkspace,
+        NSEventType, NSGradient, NSImage, NSImageScaling, NSImageView, NSModalResponseOK,
+        NSOpenPanel, NSTitlePosition, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+        NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
+        NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification,
+        NSWindowDidEndLiveResizeNotification, NSWindowDidEnterFullScreenNotification,
+        NSWindowDidExitFullScreenNotification, NSWindowDidResizeNotification, NSWindowOrderingMode,
+        NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
     };
     use objc2_foundation::{
         NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSRunLoop,
-        NSRunLoopCommonModes, NSSize, NSTimeZone, NSTimer,
+        NSRunLoopCommonModes, NSSize, NSString, NSTimeZone, NSTimer,
     };
 
     use super::BAND_HEIGHT;
@@ -1030,6 +1037,32 @@ mod imp {
 
         PANEL.with(|p| p.borrow_mut().insert(key, PanelHost { shared, glass: g }));
         true
+    }
+
+    /// Shows the system "open" chooser for the password CSV file of another
+    /// browser (CSV files only, one file, no folders) and returns the chosen
+    /// path, or `None` when the user cancels (or off the main thread). It
+    /// blocks until the panel closes, like any modal panel.
+    pub fn pick_csv_file() -> Option<std::path::PathBuf> {
+        let mtm = MainThreadMarker::new()?;
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setMessage(Some(&NSString::from_str(
+            "Choose the CSV file with the passwords exported from your other browser",
+        )));
+        panel.setPrompt(Some(&NSString::from_str("Import")));
+        let types = NSArray::from_retained_slice(&[NSString::from_str("csv")]);
+        // `allowedContentTypes` needs the UTType bindings; the file type
+        // list is still supported and only narrows what can be chosen.
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&types));
+        if panel.runModal() != NSModalResponseOK {
+            return None;
+        }
+        let path = panel.URL()?.path()?;
+        Some(std::path::PathBuf::from(path.to_string()))
     }
 
     /// The local time zone's offset from UTC in milliseconds (east is positive).

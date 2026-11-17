@@ -1,6 +1,7 @@
 //! The history panel (⌘Y), the downloads panel (the right pill's download
-//! button, ⌘⌥L) and the two saved-login popovers (the save prompt and the
-//! key button's list): the logic behind them without any window.
+//! button, ⌘⌥L), the two saved-login popovers (the save prompt and the
+//! key button's list) and the menu of the right pill's dots button (import
+//! from other browsers): the logic behind them without any window.
 //!
 //! All panels live in one overlay window per browser window (`PopWindow` in
 //! `ui/shell.slint`, hosted by `chrome_native::pop_install`), one at a time.
@@ -17,6 +18,12 @@
 //!   button shows ([`key_button_visible`]) and the rows of its list
 //!   ([`login_rows`]); the list is read on the worker
 //!   ([`Request::Logins`] / [`Reply::Logins`]), never on the UI thread;
+//! * the dots menu ([`ImportMenu`], [`import_status`]): one "Import from
+//!   <Browser>" row per browser found on this Mac plus "Import passwords from
+//!   CSV file…", the result lines, the Full Disk Access hint for Safari
+//!   ([`settings_args`]), and the disabled state in private and protected
+//!   windows ([`MENU_PRIVATE_NOTE`]). The import runs on the worker
+//!   ([`Request::Import`] / [`Reply::Import`]), never on the UI thread;
 //! * the panel sizes ([`layout`]) the native host and the tests share;
 //! * the worker ([`spawn_worker`]) that talks to app-core on the core thread,
 //!   never on the UI thread. It polls the downloads about every 500 ms while
@@ -30,10 +37,12 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use app_core::{
-    BrowserHandle, DownloadInfo, DownloadState, HistoryEntry, HistoryRange, LoginEntry, WindowId,
+    AppError, BrowserHandle, DownloadInfo, DownloadState, HistoryEntry, HistoryRange, ImportError,
+    ImportReport, ImportSource, ImportWhat, LoginEntry, WindowId,
 };
 use tokio::sync::mpsc;
 
@@ -64,6 +73,8 @@ pub enum PopMode {
     SaveLogin,
     /// The saved logins of the site (the key button in the address field).
     Logins,
+    /// The menu of the right pill's dots button (import from other browsers).
+    Menu,
 }
 
 /// Whether a window lists the history (not private, not protected).
@@ -178,6 +189,18 @@ pub mod layout {
     pub const LOGINS_EMPTY: f64 = 60.0;
     /// Padding under the list.
     pub const LOGINS_PAD_BOTTOM: f64 = 8.0;
+    /// Width of the dots menu.
+    pub const MENU_WIDTH: f64 = 320.0;
+    /// Distance of the dots menu from the window's top edge.
+    pub const MENU_TOP: f64 = 56.0;
+    /// Distance of the dots menu from the window's right edge.
+    pub const MENU_RIGHT: f64 = 14.0;
+    /// Header of the dots menu.
+    pub const MENU_HEADER: f64 = 46.0;
+    /// Height of one menu row (and of one unit of the status block).
+    pub const MENU_ROW: f64 = 40.0;
+    /// Padding under the menu.
+    pub const MENU_PAD_BOTTOM: f64 = 10.0;
     /// History panel's widest width.
     pub const HISTORY_MAX_WIDTH: f64 = 640.0;
     /// Distance of the history panel from the window's top edge.
@@ -204,7 +227,7 @@ pub mod layout {
 
     /// Where the panel `mode` goes in a window `win_w` x `win_h` wide, with
     /// `rows` downloads or logins listed (ignored for the history and the
-    /// save prompt). The two login popovers hang under the middle of the top
+    /// save prompt; for the dots menu see [`super::ImportMenu::host_rows`]). The two login popovers hang under the middle of the top
     /// bar, where the address field opens.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
@@ -222,6 +245,15 @@ pub mod layout {
                     top: DOWNLOADS_TOP,
                     width,
                     height: DOWNLOADS_HEADER + body + DOWNLOADS_PAD_BOTTOM,
+                }
+            }
+            PopMode::Menu => {
+                let width = MENU_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
+                Frame {
+                    left: (win_w - MENU_RIGHT - width).max(0.0),
+                    top: MENU_TOP,
+                    width,
+                    height: MENU_HEADER + rows as f64 * MENU_ROW + MENU_PAD_BOTTOM,
                 }
             }
             PopMode::SaveLogin | PopMode::Logins => {
@@ -765,6 +797,283 @@ pub fn run_open(args: &[OsString]) -> std::io::Result<()> {
         .map(drop)
 }
 
+// -------------------------------------------------------------- dots menu
+
+/// Shown in the dots menu of a private or protected window: importing writes
+/// the normal profile, so the import rows are disabled there.
+pub const MENU_PRIVATE_NOTE: &str = "Open a normal window to import";
+
+/// The row that imports passwords from a CSV file.
+pub const MENU_CSV_LABEL: &str = "Import passwords from CSV file…";
+
+/// Shown after a CSV import: the file holds every password in plain text.
+pub const CSV_DELETE_HINT: &str = "Delete the CSV file now; it holds your passwords in plain text.";
+
+/// Shown while an import runs.
+pub const IMPORTING_TEXT: &str = "Importing…";
+
+/// Shown when Safari cannot be read without Full Disk Access.
+pub const FULL_DISK_ACCESS_TEXT: &str = "Oxira needs Full Disk Access to read Safari data. System Settings → Privacy & Security → Full Disk Access.";
+
+/// The label of the button that opens the Full Disk Access settings.
+pub const OPEN_SETTINGS_LABEL: &str = "Open System Settings";
+
+/// The settings pane that lists Full Disk Access.
+const FULL_DISK_ACCESS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+
+/// The arguments for `/usr/bin/open` ([`run_open`]) that show the Full Disk
+/// Access settings pane. No shell is involved.
+#[must_use]
+pub fn settings_args() -> Vec<OsString> {
+    vec![OsString::from(FULL_DISK_ACCESS_URL)]
+}
+
+/// The menu row of one browser.
+#[must_use]
+pub fn import_label(source: &ImportSource) -> String {
+    format!("Import from {}", source.name())
+}
+
+/// What a menu row does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    /// Import bookmarks and history of this browser.
+    Browser(ImportSource),
+    /// Choose a CSV file and import its passwords.
+    Csv,
+}
+
+/// One row of the dots menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuRow {
+    /// The text.
+    pub label: String,
+    /// False in a private or protected window.
+    pub enabled: bool,
+    /// What a click does.
+    pub action: MenuAction,
+}
+
+/// The rows of the dots menu: "Import from <Browser>" for each detected
+/// source in the given order, then the CSV row. All are disabled in a private
+/// or protected window.
+#[must_use]
+pub fn menu_rows(sources: &[ImportSource], private: bool) -> Vec<MenuRow> {
+    sources
+        .iter()
+        .filter(|s| !matches!(s, ImportSource::PasswordCsv(_)))
+        .map(|s| MenuRow {
+            label: import_label(s),
+            enabled: !private,
+            action: MenuAction::Browser(s.clone()),
+        })
+        .chain(std::iter::once(MenuRow {
+            label: MENU_CSV_LABEL.to_owned(),
+            enabled: !private,
+            action: MenuAction::Csv,
+        }))
+        .collect()
+}
+
+/// What the worker reports about an import.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportOutcome {
+    /// It ran; this is what it added.
+    Done(ImportReport),
+    /// Safari data cannot be read without Full Disk Access.
+    NeedsFullDiskAccess,
+    /// A private or protected window may not import.
+    Refused,
+    /// Anything else; the text names the problem without any file content.
+    Failed(String),
+}
+
+impl ImportOutcome {
+    /// Sorts the result of [`app_core::BrowserHandle::import`].
+    #[must_use]
+    pub fn from_result(result: Result<ImportReport, AppError>) -> Self {
+        match result {
+            Ok(report) => Self::Done(report),
+            Err(AppError::Import(ImportError::NeedsFullDiskAccess)) => Self::NeedsFullDiskAccess,
+            Err(AppError::ImportRefused) => Self::Refused,
+            Err(err) => Self::Failed(err.to_string()),
+        }
+    }
+}
+
+/// `1234567` as "1,234,567".
+#[must_use]
+pub fn with_commas(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", with_commas(n), if n == 1 { one } else { many })
+}
+
+/// The result line of a browser import: "Imported 120 bookmarks, 4,000
+/// history items".
+#[must_use]
+pub fn browser_result_text(report: &ImportReport) -> String {
+    let mut parts = Vec::new();
+    if report.bookmarks > 0 {
+        parts.push(counted(report.bookmarks, "bookmark", "bookmarks"));
+    }
+    if report.history > 0 {
+        parts.push(counted(report.history, "history item", "history items"));
+    }
+    if parts.is_empty() {
+        "Nothing new to import".to_owned()
+    } else {
+        format!("Imported {}", parts.join(", "))
+    }
+}
+
+/// The result line of a CSV import: "Imported 12 passwords, 2 updated".
+#[must_use]
+pub fn csv_result_text(report: &ImportReport) -> String {
+    let mut parts = Vec::new();
+    if report.passwords > 0 {
+        parts.push(counted(report.passwords, "password", "passwords"));
+    }
+    if report.passwords_updated > 0 {
+        parts.push(format!("{} updated", with_commas(report.passwords_updated)));
+    }
+    if parts.is_empty() {
+        "No new passwords to import".to_owned()
+    } else {
+        format!("Imported {}", parts.join(", "))
+    }
+}
+
+/// What the menu's status block shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum MenuStatus {
+    /// Nothing.
+    #[default]
+    Idle,
+    /// An import is running.
+    Importing,
+    /// A result line and an optional hint under it.
+    Message {
+        /// The result.
+        text: String,
+        /// The advice under it.
+        hint: Option<&'static str>,
+    },
+    /// Safari needs Full Disk Access: the text and the settings button.
+    NeedsAccess,
+}
+
+/// The status block for the worker's answer; `csv` tells which import it was.
+#[must_use]
+pub fn import_status(csv: bool, outcome: &ImportOutcome) -> MenuStatus {
+    match outcome {
+        ImportOutcome::Done(report) if csv => MenuStatus::Message {
+            text: csv_result_text(report),
+            hint: Some(CSV_DELETE_HINT),
+        },
+        ImportOutcome::Done(report) => MenuStatus::Message {
+            text: browser_result_text(report),
+            hint: None,
+        },
+        ImportOutcome::NeedsFullDiskAccess => MenuStatus::NeedsAccess,
+        ImportOutcome::Refused => MenuStatus::Message {
+            text: MENU_PRIVATE_NOTE.to_owned(),
+            hint: None,
+        },
+        ImportOutcome::Failed(why) => MenuStatus::Message {
+            text: format!("Import failed: {why}"),
+            hint: None,
+        },
+    }
+}
+
+/// The state of the dots menu: the browsers found and the status block.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportMenu {
+    /// The browsers found on this Mac (empty until the worker answers).
+    pub sources: Vec<ImportSource>,
+    /// The status block.
+    pub status: MenuStatus,
+}
+
+impl ImportMenu {
+    /// Forgets the status of an earlier import (the menu opens again).
+    pub fn reset(&mut self) {
+        self.status = MenuStatus::Idle;
+    }
+
+    /// The rows of the menu (see [`menu_rows`]).
+    #[must_use]
+    pub fn rows(&self, private: bool) -> Vec<MenuRow> {
+        menu_rows(&self.sources, private)
+    }
+
+    /// Whether a row can be clicked: its window may import and no import is
+    /// running.
+    #[must_use]
+    pub fn can_start(&self, row: &MenuRow) -> bool {
+        row.enabled && self.status != MenuStatus::Importing
+    }
+
+    /// The note under the rows: the private-window note, else the status text.
+    #[must_use]
+    pub fn status_text(&self, private: bool) -> String {
+        if private {
+            return MENU_PRIVATE_NOTE.to_owned();
+        }
+        match &self.status {
+            MenuStatus::Idle => String::new(),
+            MenuStatus::Importing => IMPORTING_TEXT.to_owned(),
+            MenuStatus::Message { text, .. } => text.clone(),
+            MenuStatus::NeedsAccess => FULL_DISK_ACCESS_TEXT.to_owned(),
+        }
+    }
+
+    /// The advice under the status text (CSV delete hint), or empty.
+    #[must_use]
+    pub fn hint_text(&self, private: bool) -> String {
+        match (&self.status, private) {
+            (MenuStatus::Message { hint: Some(h), .. }, false) => (*h).to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    /// Whether the "Open System Settings" button shows.
+    #[must_use]
+    pub fn shows_settings_button(&self, private: bool) -> bool {
+        !private && self.status == MenuStatus::NeedsAccess
+    }
+
+    /// The row count the native host sizes the panel with: the rows plus the
+    /// status block, counted in row heights ([`layout::MENU_ROW`]).
+    #[must_use]
+    pub fn host_rows(&self, private: bool) -> usize {
+        let status = if private {
+            2
+        } else {
+            match &self.status {
+                MenuStatus::Idle => 0,
+                MenuStatus::Importing => 1,
+                MenuStatus::Message { hint: None, .. } => 2,
+                MenuStatus::Message { hint: Some(_), .. } => 3,
+                MenuStatus::NeedsAccess => 4,
+            }
+        };
+        self.rows(private).len() + status
+    }
+}
+
 // ----------------------------------------------------------------- worker
 
 /// What the UI asks the panel worker for.
@@ -800,6 +1109,20 @@ pub enum Request {
         /// The tab's address.
         url: String,
     },
+    /// Which browsers can be imported from (the dots menu opened); answered
+    /// with [`Reply::ImportSources`] to the asking window.
+    ImportSources,
+    /// Import from `source` into the profile, from the window of tab `tab`;
+    /// answered with [`Reply::Import`] to the asking window. It runs beside
+    /// the other requests, so history and downloads stay responsive.
+    Import {
+        /// The window's active tab (the core finds the window from it).
+        tab: u64,
+        /// Where from.
+        source: ImportSource,
+        /// What to bring over.
+        what: ImportWhat,
+    },
 }
 
 /// What the worker answers.
@@ -827,6 +1150,15 @@ pub enum Reply {
         /// The saved user names, never the passwords.
         entries: Vec<LoginEntry>,
     },
+    /// The browsers found on this Mac (only to the window that asked).
+    ImportSources(Vec<ImportSource>),
+    /// An import ended (only to the window that asked).
+    Import {
+        /// Whether it was a password CSV import.
+        csv: bool,
+        /// How it went.
+        outcome: ImportOutcome,
+    },
 }
 
 /// Sends requests to the worker.
@@ -849,6 +1181,11 @@ pub fn spawn_worker(
     sink: impl Fn(Option<WindowId>, Reply) + Send + Sync + 'static,
 ) -> RequestSender {
     let (tx, mut rx) = mpsc::unbounded_channel::<(WindowId, Request)>();
+    let shared = Arc::new(sink);
+    let sink = {
+        let shared = Arc::clone(&shared);
+        move |window: Option<WindowId>, reply: Reply| (*shared)(window, reply)
+    };
     tokio::spawn(async move {
         let mut visible: BTreeSet<WindowId> = BTreeSet::new();
         let mut live = false;
@@ -885,6 +1222,23 @@ pub fn spawn_worker(
                         let view = app_core::TabId(tab).view();
                         let entries = handle.logins_for(view, &url).await.unwrap_or_default();
                         sink(Some(window), Reply::Logins { tab, url, entries });
+                        continue;
+                    }
+                    Request::ImportSources => {
+                        let sources = handle.import_sources().await;
+                        sink(Some(window), Reply::ImportSources(sources));
+                        continue;
+                    }
+                    Request::Import { tab, source, what } => {
+                        let handle = handle.clone();
+                        let shared = Arc::clone(&shared);
+                        tokio::spawn(async move {
+                            let csv = matches!(source, ImportSource::PasswordCsv(_));
+                            let view = app_core::TabId(tab).view();
+                            let outcome =
+                                ImportOutcome::from_result(handle.import(view, source, what).await);
+                            (*shared)(Some(window), Reply::Import { csv, outcome });
+                        });
                         continue;
                     }
                     Request::DeleteUrl(url) => {
@@ -1390,5 +1744,246 @@ mod tests {
         let small = frame(PopMode::History, 0, 480.0, 400.0);
         assert_eq!(small.width, 440.0);
         assert_eq!(small.height, 310.0);
+    }
+    // ------------------------------------------------------------ dots menu
+
+    fn chrome() -> ImportSource {
+        ImportSource::Chromium(app_core::ChromiumKind::Chrome)
+    }
+
+    fn report(bookmarks: usize, history: usize) -> ImportReport {
+        ImportReport {
+            bookmarks,
+            history,
+            ..ImportReport::default()
+        }
+    }
+
+    #[test]
+    fn the_menu_has_one_row_per_detected_browser_then_the_csv_row() {
+        let sources = [
+            chrome(),
+            ImportSource::Safari,
+            ImportSource::Firefox,
+            ImportSource::PasswordCsv(PathBuf::from("/x.csv")),
+        ];
+        let rows = menu_rows(&sources, false);
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Import from Chrome",
+                "Import from Safari",
+                "Import from Firefox",
+                "Import passwords from CSV file…"
+            ]
+        );
+        assert!(rows.iter().all(|r| r.enabled));
+        assert_eq!(rows[0].action, MenuAction::Browser(chrome()));
+        assert_eq!(rows[3].action, MenuAction::Csv);
+        // No browser found: only the CSV row.
+        assert_eq!(menu_rows(&[], false).len(), 1);
+    }
+
+    #[test]
+    fn every_chromium_browser_has_its_own_label() {
+        use app_core::ChromiumKind;
+        let names: Vec<String> = ChromiumKind::ALL
+            .iter()
+            .map(|k| import_label(&ImportSource::Chromium(*k)))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Import from Chrome",
+                "Import from Edge",
+                "Import from Brave",
+                "Import from Arc",
+                "Import from Vivaldi"
+            ]
+        );
+    }
+
+    #[test]
+    fn private_and_protected_windows_show_the_rows_disabled_with_a_note() {
+        let mut menu = ImportMenu {
+            sources: vec![chrome(), ImportSource::Safari],
+            ..ImportMenu::default()
+        };
+        let rows = menu.rows(true);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| !r.enabled));
+        assert!(rows.iter().all(|r| !menu.can_start(r)));
+        assert_eq!(menu.status_text(true), "Open a normal window to import");
+        // Even a stale result is not shown there.
+        menu.status = MenuStatus::NeedsAccess;
+        assert_eq!(menu.status_text(true), MENU_PRIVATE_NOTE);
+        assert!(!menu.shows_settings_button(true));
+        assert!(menu.rows(false).iter().all(|r| menu.can_start(r)));
+    }
+
+    #[test]
+    fn no_row_starts_while_an_import_runs() {
+        let mut menu = ImportMenu {
+            sources: vec![chrome()],
+            ..ImportMenu::default()
+        };
+        menu.status = MenuStatus::Importing;
+        assert_eq!(menu.status_text(false), "Importing…");
+        assert!(menu.rows(false).iter().all(|r| !menu.can_start(r)));
+        menu.reset();
+        assert_eq!(menu.status_text(false), "");
+    }
+
+    #[test]
+    fn counts_get_thousands_separators() {
+        assert_eq!(with_commas(0), "0");
+        assert_eq!(with_commas(999), "999");
+        assert_eq!(with_commas(1000), "1,000");
+        assert_eq!(with_commas(4000), "4,000");
+        assert_eq!(with_commas(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn the_browser_result_line_names_what_was_imported() {
+        assert_eq!(
+            browser_result_text(&report(120, 4000)),
+            "Imported 120 bookmarks, 4,000 history items"
+        );
+        assert_eq!(
+            browser_result_text(&report(1, 1)),
+            "Imported 1 bookmark, 1 history item"
+        );
+        assert_eq!(
+            browser_result_text(&report(0, 7)),
+            "Imported 7 history items"
+        );
+        assert_eq!(browser_result_text(&report(3, 0)), "Imported 3 bookmarks");
+        assert_eq!(browser_result_text(&report(0, 0)), "Nothing new to import");
+    }
+
+    #[test]
+    fn the_csv_result_line_counts_new_and_updated_passwords() {
+        let r = ImportReport {
+            passwords: 12,
+            passwords_updated: 2,
+            ..ImportReport::default()
+        };
+        assert_eq!(csv_result_text(&r), "Imported 12 passwords, 2 updated");
+        let one = ImportReport {
+            passwords: 1,
+            ..ImportReport::default()
+        };
+        assert_eq!(csv_result_text(&one), "Imported 1 password");
+        assert_eq!(
+            csv_result_text(&ImportReport::default()),
+            "No new passwords to import"
+        );
+    }
+
+    #[test]
+    fn a_csv_result_carries_the_delete_hint_and_a_browser_result_does_not() {
+        let done = ImportOutcome::Done(ImportReport {
+            passwords: 2,
+            ..ImportReport::default()
+        });
+        let MenuStatus::Message { text, hint } = import_status(true, &done) else {
+            panic!("a message");
+        };
+        assert_eq!(text, "Imported 2 passwords");
+        assert_eq!(
+            hint,
+            Some("Delete the CSV file now; it holds your passwords in plain text.")
+        );
+        let browser = import_status(false, &ImportOutcome::Done(report(5, 0)));
+        assert_eq!(
+            browser,
+            MenuStatus::Message {
+                text: "Imported 5 bookmarks".to_owned(),
+                hint: None
+            }
+        );
+        let menu = ImportMenu {
+            status: import_status(true, &done),
+            ..ImportMenu::default()
+        };
+        assert_eq!(menu.hint_text(false), CSV_DELETE_HINT);
+        assert_eq!(menu.hint_text(true), "");
+    }
+
+    #[test]
+    fn safari_without_access_shows_the_hint_and_the_settings_button() {
+        let status = import_status(false, &ImportOutcome::NeedsFullDiskAccess);
+        assert_eq!(status, MenuStatus::NeedsAccess);
+        let menu = ImportMenu {
+            status,
+            ..ImportMenu::default()
+        };
+        assert_eq!(
+            menu.status_text(false),
+            "Oxira needs Full Disk Access to read Safari data. System Settings → Privacy & Security → Full Disk Access."
+        );
+        assert!(menu.shows_settings_button(false));
+        assert!(!ImportMenu::default().shows_settings_button(false));
+        assert_eq!(
+            settings_args(),
+            vec![OsString::from(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+            )]
+        );
+    }
+
+    #[test]
+    fn outcomes_sort_the_core_errors() {
+        assert_eq!(
+            ImportOutcome::from_result(Ok(report(1, 2))),
+            ImportOutcome::Done(report(1, 2))
+        );
+        assert_eq!(
+            ImportOutcome::from_result(Err(AppError::Import(ImportError::NeedsFullDiskAccess))),
+            ImportOutcome::NeedsFullDiskAccess
+        );
+        assert_eq!(
+            ImportOutcome::from_result(Err(AppError::ImportRefused)),
+            ImportOutcome::Refused
+        );
+        assert!(matches!(
+            ImportOutcome::from_result(Err(AppError::Import(ImportError::NotFound(
+                "Bookmarks".into()
+            )))),
+            ImportOutcome::Failed(why) if why.contains("not found")
+        ));
+        assert_eq!(
+            import_status(false, &ImportOutcome::Refused),
+            MenuStatus::Message {
+                text: MENU_PRIVATE_NOTE.to_owned(),
+                hint: None
+            }
+        );
+    }
+
+    #[test]
+    fn the_menu_panel_hangs_under_the_right_pill_and_grows_with_its_rows() {
+        let menu = ImportMenu {
+            sources: vec![chrome(), ImportSource::Safari],
+            ..ImportMenu::default()
+        };
+        let idle = layout::frame(PopMode::Menu, menu.host_rows(false), 1100.0, 760.0);
+        assert!((idle.left + idle.width - (1100.0 - layout::MENU_RIGHT)).abs() < f64::EPSILON);
+        assert!((idle.top - layout::MENU_TOP).abs() < f64::EPSILON);
+        assert!(
+            (idle.height
+                - (layout::MENU_HEADER + 3.0 * layout::MENU_ROW + layout::MENU_PAD_BOTTOM))
+                .abs()
+                < f64::EPSILON
+        );
+        let access = ImportMenu {
+            status: MenuStatus::NeedsAccess,
+            ..menu.clone()
+        };
+        assert!(access.host_rows(false) > menu.host_rows(false));
+        assert!(menu.host_rows(true) > menu.host_rows(false));
+        let narrow = layout::frame(PopMode::Menu, 3, 300.0, 400.0);
+        assert!(narrow.left >= 0.0 && narrow.width <= 300.0 - 2.0 * layout::MARGIN);
     }
 }

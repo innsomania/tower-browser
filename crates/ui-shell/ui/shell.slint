@@ -1,7 +1,7 @@
 // Browser top bar (design/tokens.md): a 58 px band with a left pill (the real
 // window buttons, native), a navigation pill (back, forward, reload / stop),
 // a pill of pinned tabs' favicons (only while a tab is pinned), the island in the middle, a round search pill and a round new-tab pill
-// beside it, and a right pill (star, shield or zoom badge, private-window button, download, menu). The native page view starts
+// beside it, and a right pill (star, shield or zoom badge, private-window button, download, dots menu). The native page view starts
 // below CHROME_HEIGHT (58 px, mirrored in src/lib.rs).
 //
 // On macOS the window is transparent: the band background and the glass of
@@ -57,6 +57,13 @@ export struct HistoryRowItem {
 export struct LoginRowItem {
     id: int,
     label: string,
+}
+
+// One row of the dots menu (`PopWindow` mode 4): an import action. `enabled`
+// is false in a private or protected window (src/panels.rs `menu_rows`).
+export struct MenuRowItem {
+    label: string,
+    enabled: bool,
 }
 
 // One row of the downloads panel. `progress` is 0..1 and drawn when
@@ -622,6 +629,12 @@ export component PopWindow inherits Window {
     in property <[LoginRowItem]> login-rows;
     in property <bool> logins-loaded: false;
     in property <string> logins-empty-text;
+    // Dots menu (mode 4): the import rows, the status line under them, the
+    // advice under that, and whether the "Open System Settings" button shows.
+    in property <[MenuRowItem]> menu-rows;
+    in property <string> menu-status;
+    in property <string> menu-hint;
+    in property <bool> menu-settings: false;
     in-out property <string> query;
     // 0 nothing, 1 choosing the range, 2 asking to confirm it.
     in-out property <int> clear-step: 0;
@@ -642,6 +655,9 @@ export component PopWindow inherits Window {
     callback save-login();
     callback not-now();
     callback pick-login(int);
+    // A click on a row of the dots menu (its index); the Full Disk Access button.
+    callback menu-pick(int);
+    callback open-settings();
     // Esc or a click outside (the save prompt then counts as "Not now").
     callback dismiss();
     // The same shortcut again (⌘Y or ⌘⌥L) closes it.
@@ -1243,6 +1259,69 @@ export component PopWindow inherits Window {
                 }
             }
         }
+
+        // ------------------------------------------------------- dots menu
+        VerticalLayout {
+            visible: root.mode == 4;
+            padding: 8px;
+            padding-top: 0px;
+            Rectangle {
+                height: 46px;
+                Text {
+                    text: "Import";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    x: 10px;
+                    y: 14px;
+                }
+            }
+            for row[i] in root.menu-rows : Rectangle {
+                height: 40px;
+                border-radius: 10px;
+                background: (menu-area.has-hover && row.enabled) ? Theme.accent-soft : transparent;
+                Text {
+                    text: row.label;
+                    color: Theme.text;
+                    opacity: row.enabled ? 1.0 : 0.4;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                }
+                menu-area := TouchArea {
+                    enabled: row.enabled;
+                    clicked => { root.menu-pick(i); }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 6px;
+                    alignment: start;
+                    if root.menu-status != "" : Text {
+                        text: root.menu-status;
+                        color: Theme.text;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if root.menu-hint != "" : Text {
+                        text: root.menu-hint;
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    if root.menu-settings : HorizontalLayout {
+                        alignment: start;
+                        PopChip { label: "Open System Settings"; strong: true; clicked => { root.open-settings(); } }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1390,6 +1469,8 @@ export component ShellWindow inherits Window {
     callback show-history();
     // The right pill's download button and ⌘⌥L: the downloads panel.
     callback toggle-downloads();
+    // The right pill's dots button: opens (or closes) the import menu.
+    callback show-import-menu();
     // Esc while the history / downloads panel is open (and the main window has the keyboard).
     callback dismiss-pop();
     // The key button: list the saved logins of the page.
@@ -1809,7 +1890,7 @@ export component ShellWindow inherits Window {
             clicked => { root.new-tab(); }
         }
 
-        // Right pill: star (bookmark), shield (or zoom badge), private-window button, download arrow and menu. The star, the badge, the private-window button and the download button (it opens the downloads panel; a ring around it shows the progress of the live downloads) act; the shield and the menu do nothing yet.
+        // Right pill: star (bookmark), shield (or zoom badge), private-window button, download arrow and dots menu. The star, the badge, the private-window button and the download button (it opens the downloads panel; a ring around it shows the progress of the live downloads) act; the dots button opens the import menu (import from other browsers); the shield does nothing yet.
         Rectangle {
             x: root.width - 176px;
             y: 10px;
@@ -1946,14 +2027,23 @@ export component ShellWindow inherits Window {
                 }
                 dl-area := TouchArea { clicked => { root.toggle-downloads(); } }
             }
-            Image {
-                source: @image-url("icons/dots.svg");
-                colorize: Theme.text;
-                image-fit: contain;
-                x: 136px;
+            Rectangle {
+                x: 129.5px;
                 y: (parent.height - self.height) / 2;
-                width: 15px;
-                height: 15px;
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: dots-area.has-hover ? Theme.accent-soft : transparent;
+                Image {
+                    source: @image-url("icons/dots.svg");
+                    colorize: Theme.text;
+                    image-fit: contain;
+                    width: 15px;
+                    height: 15px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+                dots-area := TouchArea { clicked => { root.show-import-menu(); } }
             }
         }
     }

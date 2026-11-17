@@ -39,3 +39,6 @@ core-passwords = { path = "crates/core-passwords" }
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "getrandom"] }
 zeroize = "1.9.2"
 security-framework = "3.7.0"
+core-import = { path = "crates/core-import" }
+plist = "1.10.4"
+csv = "1.4.0"
