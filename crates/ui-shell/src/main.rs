@@ -10,7 +10,7 @@
 //! suggestion panel shows without keyboard input. `--find-text <text>` (test option) opens the find
 //! bar on the active tab with that text once its page has loaded, and `--zoom-percent <n>` (test
 //! option) zooms the active tab's site to n percent then, so screenshots show both without input.
-//! `--pin-tab <n>` (test option) pins the n-th tab 2 s after start. `--smoke` runs for 3 s, prints what
+//! `--pin-tab <n>` (test option, may be repeated) pins the n-th tab 2 s after start. `--smoke` runs for 3 s, prints what
 //! happened, then exits; on a profile with no saved tabs it first opens two.
 //!
 //! The window is the top bar of `design/tokens.md`: a band above the page with
@@ -26,9 +26,10 @@
 //! right pill shows a level other than 100 % and a click on it resets).
 //!
 //! Tiles: a drag moves a tile (and its tabs) along the island, a right-click opens the tab menu in
-//! the island's place (Pin / Unpin, Mute / Unmute, Close; Esc or ✕ cancels), a pinned tab is its own
-//! icon-only tile at the start (no title, no ✕), and a speaker badge on a tile whose page plays
-//! sound mutes or unmutes it.
+//! the island's place (Pin / Unpin, Mute / Unmute, Close; Esc or ✕ cancels). Pinned tabs leave the
+//! island and show as one favicon each in a pill right of the navigation pill (click activates,
+//! right-click opens the same menu; at most five, more stay in the island). A muted tab shows a
+//! speaker-off badge on its tile or pill icon; a click unmutes.
 //!
 //! While the address field is open and has text, a panel with suggestions (open tabs, history, the search
 //! engine's suggestions) shows above the page, in its own transparent window
@@ -288,8 +289,8 @@ static SUGGEST_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static FIND_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static ZOOM_PERCENT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 
-/// Test option `--pin-tab`: the number of the tab to pin (1 is the first).
-static PIN_TAB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+/// Test option `--pin-tab`: the numbers of the tabs to pin (1 is the first).
+static PIN_TABS: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
 
 fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let smoke = options.smoke;
@@ -304,8 +305,8 @@ fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::E
     if let Some(percent) = options.zoom_percent {
         let _ = ZOOM_PERCENT.set(percent);
     }
-    if let Some(n) = options.pin_tab {
-        let _ = PIN_TAB.set(n);
+    if !options.pin_tabs.is_empty() {
+        let _ = PIN_TABS.set(options.pin_tabs.clone());
     }
     slint::BackendSelector::new()
         .backend_name("winit".into())
@@ -600,6 +601,8 @@ fn show_and_run(
                                 chrome_native::set_island(
                                     f64::from(ui.get_island_x()),
                                     f64::from(ui.get_island_w()),
+                                    f64::from(ui.get_pinned_x()),
+                                    f64::from(ui.get_pinned_w()),
                                 );
                             }
                         });
@@ -671,13 +674,15 @@ fn show_and_run(
         });
     }
 
-    // TEST option `--pin-tab`: pins that tab once the tabs are in the window.
+    // TEST option `--pin-tab`: pins those tabs once the tabs are in the window.
     let pin_timer = Timer::default();
-    if let Some(n) = PIN_TAB.get() {
+    if let Some(numbers) = PIN_TABS.get() {
         let shell = shell.clone();
-        let n = *n;
+        let numbers = numbers.clone();
         pin_timer.start(TimerMode::SingleShot, Duration::from_secs(2), move || {
-            shell.pin_tab_number(n);
+            for n in &numbers {
+                shell.pin_tab_number(*n);
+            }
         });
     }
 

@@ -355,8 +355,6 @@ pub(crate) struct Actor {
     /// Views the user muted; sent again after a load because a revived view
     /// starts unmuted.
     muted: HashSet<ViewId>,
-    /// Views that play sound now (as the engine reported).
-    audible: HashSet<ViewId>,
     /// Current tab list for [`crate::BrowserHandle::watch_tabs`].
     tabs_tx: watch::Sender<Vec<TabInfo>>,
 }
@@ -398,7 +396,6 @@ impl Actor {
             find: HashMap::new(),
             closed: VecDeque::new(),
             muted: HashSet::new(),
-            audible: HashSet::new(),
             tabs_tx: watch::channel(Vec::new()).0,
             config,
             search,
@@ -931,11 +928,7 @@ impl Actor {
                 let _ = reply.send(self.tab_op(false, |t| t.freeze(id)));
             }
             Request::Discard { id, reply } => {
-                let result = self.tab_op(false, |t| t.discard(id));
-                if result.is_ok() {
-                    self.audible.remove(&id.view());
-                }
-                let _ = reply.send(result);
+                let _ = reply.send(self.tab_op(false, |t| t.discard(id)));
             }
             Request::Tabs { reply } => {
                 let _ = reply.send(Ok(self.tab_infos()));
@@ -1158,7 +1151,6 @@ impl Actor {
                 zoom: zoom::host_of(&t.url).map_or(zoom::DEFAULT_PERCENT, |h| self.zoom.level(&h)),
                 find: self.find.get(&t.id.view()).copied(),
                 muted: self.muted.contains(&t.id.view()),
-                audible: self.audible.contains(&t.id.view()),
             })
             .collect()
     }
@@ -1182,14 +1174,6 @@ impl Actor {
                 self.zoom_sent.remove(view);
                 self.find.remove(view);
                 self.muted.remove(view);
-                self.audible.remove(view);
-            }
-            EngineEvent::AudioStateChanged { view, playing } => {
-                if *playing {
-                    self.audible.insert(*view);
-                } else {
-                    self.audible.remove(view);
-                }
             }
             EngineEvent::UrlChanged { view, .. } => self.sync_zoom(*view, false),
             EngineEvent::LoadFinished { view, .. } => {

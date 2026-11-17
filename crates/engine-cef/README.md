@@ -31,8 +31,8 @@ then `ViewClosed`. **Downloads:** page downloads and `StartDownload` (CEF `start
 
 ## Sound (B9)
 
-`SetMuted` calls `BrowserHost::set_audio_muted`. `AudioStateChanged` comes from a
-per-view `AudioHandler`: `get_audio_parameters` returns true (proceed),
-`on_audio_stream_started` sends `playing: true` and `on_audio_stream_stopped`
-sends `playing: false`; PCM packets are ignored and the sound keeps playing.
-A muted page still reports that it plays. A discarded and revived view is unmuted.
+`SetMuted` calls `BrowserHost::set_audio_muted`. There is no CEF `AudioHandler`: its
+`get_audio_parameters` returning true starts audio stream *capture* ("proceed with audio stream
+capture", `cef_audio_handler.h`), and nothing in the CEF headers says capture leaves normal
+playback untouched, so the app does not register one and does not know which tab plays sound.
+A discarded and revived view is unmuted (the core mutes it again after the load).

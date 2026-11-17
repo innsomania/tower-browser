@@ -3,8 +3,7 @@
 //! What works: starting CEF with an external message pump, one real browser
 //! per `CreateView` as a native child of a parent view the app provides,
 //! `Navigate`, `Reload`, `Stop`, `GoBack`, `GoForward`, `Find` / `StopFinding` (with the
-//! `FindResult` event), `SetZoom`, `Print` (the system print dialog), `SetMuted` (`set_audio_muted`; the
-//! `AudioStateChanged` event comes from the audio handler), `SetVisible` (needed so
+//! `FindResult` event), `SetZoom`, `Print` (the system print dialog), `SetMuted` (`set_audio_muted`), `SetVisible` (needed so
 //! only the active tab shows), `CloseView` (needed for shutdown), and the events
 //! `ViewCreated`, `LoadStarted`, `LoadFinished`, `LoadFailed`, `UrlChanged`,
 //! `TitleChanged`, `FaviconChanged` (decoded page icon, see the README),
@@ -47,7 +46,6 @@ use engine_api::{
     RequestPolicy, ViewId,
 };
 
-mod audio_handler;
 mod cef_init;
 mod client;
 mod command_handler;

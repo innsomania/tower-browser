@@ -49,40 +49,54 @@ pub fn nav_x(left_pill_end: f32) -> f32 {
     left_pill_end + NAV_GAP
 }
 
-/// The island's longest width in a window `window_w` wide when the
-/// navigation pill starts at `nav_x`: the island stays centred, so it must
-/// leave the navigation pill's width, the search pill and the growth of the
-/// open address field free on BOTH sides. Mirrored by `island-max` in
-/// `ui/shell.slint`.
+/// Pinned tabs shown in the pinned pill; pinned tabs beyond this many stay in
+/// the island like other tabs (so the island keeps room).
+pub const PINNED_CAP: usize = 5;
+/// Width of the pinned pill with one tab (round, like the "+" pill) and the
+/// room each further favicon adds; mirrored by `pinned-w` in `ui/shell.slint`.
+pub const PINNED_BASE_W: f32 = 38.0;
+pub const PINNED_STEP: f32 = 30.0;
+
+/// Width of the pinned pill holding `count` favicons; 0 without any (no pill).
 #[must_use]
-pub fn island_max(window_w: f32, nav_x: f32) -> f32 {
-    let each_side = nav_x + NAV_W + NAV_GAP + SEARCH_OFFSET + EDIT_GROW / 2.0;
+pub fn pinned_w(count: usize) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let more = (count.min(PINNED_CAP) - 1) as f32;
+    PINNED_BASE_W + more * PINNED_STEP
+}
+
+/// Room the left side needs right of the navigation pill's start: the
+/// navigation pill, and with a pinned pill (`pinned_w` > 0) its gap and width.
+fn left_room(nav_x: f32, pinned_w: f32) -> f32 {
+    let pill = if pinned_w > 0.0 {
+        NAV_GAP + pinned_w
+    } else {
+        0.0
+    };
+    nav_x + NAV_W + pill
+}
+
+/// The island's longest width in a window `window_w` wide when the
+/// navigation pill starts at `nav_x` and the pinned pill is `pinned_w` wide
+/// (0: none): the island stays centred, so it must leave the navigation pill,
+/// the pinned pill, the search pill and the growth of the open address field
+/// free on BOTH sides. Mirrored by `island-max` in `ui/shell.slint`.
+#[must_use]
+pub fn island_max(window_w: f32, nav_x: f32, pinned_w: f32) -> f32 {
+    let each_side = left_room(nav_x, pinned_w) + NAV_GAP + SEARCH_OFFSET + EDIT_GROW / 2.0;
     (window_w - 2.0 * each_side).clamp(ISLAND_MIN, ISLAND_MAX)
 }
 
 /// Left edge of the island: centred in the window, but never closer to the
-/// navigation pill than its search pill needs (in a window too narrow for
-/// both, the island moves right instead of overlapping). Mirrored by
-/// `island-x` in `ui/shell.slint`.
+/// navigation pill (and the pinned pill) than its search pill needs (in a
+/// window too narrow for both, the island moves right instead of
+/// overlapping). Mirrored by `island-x` in `ui/shell.slint`.
 #[must_use]
-pub fn island_x(window_w: f32, island_w: f32, nav_x: f32) -> f32 {
-    ((window_w - island_w) / 2.0).max(nav_x + NAV_W + NAV_GAP + SEARCH_OFFSET)
-}
-
-/// Start of the group key of a pinned tab (a pinned tab is a group of its
-/// own); the control character cannot be part of a site.
-pub const PIN_PREFIX: &str = "\u{1}pin:";
-
-/// The group key of the pinned tab `id`.
-#[must_use]
-pub fn pin_key(id: TabId) -> String {
-    format!("{PIN_PREFIX}{id}")
-}
-
-/// Whether `key` is the key of a pinned tab's group.
-#[must_use]
-pub fn is_pin_key(key: &str) -> bool {
-    key.starts_with(PIN_PREFIX)
+pub fn island_x(window_w: f32, island_w: f32, nav_x: f32, pinned_w: f32) -> f32 {
+    ((window_w - island_w) / 2.0).max(left_room(nav_x, pinned_w) + NAV_GAP + SEARCH_OFFSET)
 }
 
 /// The site key of an address: the registrable domain, the host itself for IP
@@ -236,11 +250,11 @@ mod tests {
         let nav = nav_x(88.0);
         assert!((nav - 94.0).abs() < f32::EPSILON);
         for w in [700.0_f32, 900.0, 1100.0, 1600.0] {
-            let max = island_max(w, nav);
+            let max = island_max(w, nav, 0.0);
             assert!((ISLAND_MIN..=ISLAND_MAX).contains(&max), "{w}: {max}");
             // Even with the address field open the island stays centred ...
             let edit_w = max + EDIT_GROW;
-            let x = island_x(w, edit_w, nav);
+            let x = island_x(w, edit_w, nav, 0.0);
             if max > ISLAND_MIN {
                 assert!((x - (w - edit_w) / 2.0).abs() < 0.01, "{w}: centred");
             }
@@ -248,19 +262,56 @@ mod tests {
             assert!(x - SEARCH_OFFSET >= nav + NAV_W + NAV_GAP - 0.01, "{w}");
         }
         // Wide windows keep the full 460 px.
-        assert!((island_max(1600.0, nav) - ISLAND_MAX).abs() < f32::EPSILON);
+        assert!((island_max(1600.0, nav, 0.0) - ISLAND_MAX).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn island_leaves_room_for_the_pinned_pill() {
+        let nav = 94.0;
+        // No pinned tab: exactly the values from before the pill existed.
+        assert!((pinned_w(0)).abs() < f32::EPSILON);
+        for w in [700.0_f32, 1000.0, 1600.0] {
+            let max = island_max(w, nav, 0.0);
+            let each_side = nav + NAV_W + NAV_GAP + SEARCH_OFFSET + EDIT_GROW / 2.0;
+            assert!((max - (w - 2.0 * each_side).clamp(ISLAND_MIN, ISLAND_MAX)).abs() < 0.01);
+            let x = island_x(w, max, nav, 0.0);
+            assert!(
+                (x - ((w - max) / 2.0).max(nav + NAV_W + NAV_GAP + SEARCH_OFFSET)).abs() < 0.01
+            );
+        }
+        // One pinned tab: round pill; each more adds a step; capped.
+        assert!((pinned_w(1) - 38.0).abs() < f32::EPSILON);
+        assert!((pinned_w(2) - 68.0).abs() < f32::EPSILON);
+        assert!((pinned_w(PINNED_CAP + 3) - pinned_w(PINNED_CAP)).abs() < f32::EPSILON);
+        // With the pill the island starts right of the pill and its search pill.
+        for count in 1..=PINNED_CAP {
+            let pw = pinned_w(count);
+            for w in [480.0_f32, 900.0, 1100.0, 1600.0] {
+                let max = island_max(w, nav, pw);
+                assert!(max >= ISLAND_MIN, "{w}");
+                assert!(max <= island_max(w, nav, 0.0) + 0.01, "{w}");
+                for iw in [max, max + EDIT_GROW] {
+                    let x = island_x(w, iw, nav, pw);
+                    let pill_end = nav + NAV_W + NAV_GAP + pw;
+                    assert!(
+                        x - SEARCH_OFFSET >= pill_end + NAV_GAP - 0.01,
+                        "{w} {count}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
     fn island_shrinks_then_moves_in_a_narrow_window() {
         let nav = 94.0;
         // Narrower window, narrower island (never below the minimum).
-        assert!(island_max(800.0, nav) < island_max(1000.0, nav));
-        assert!((island_max(480.0, nav) - ISLAND_MIN).abs() < f32::EPSILON);
+        assert!(island_max(800.0, nav, 0.0) < island_max(1000.0, nav, 0.0));
+        assert!((island_max(480.0, nav, 0.0) - ISLAND_MIN).abs() < f32::EPSILON);
         // At the minimum width the island no longer fits centred beside both
         // pills: it moves right, away from the navigation pill.
-        let w = island_max(480.0, nav);
-        let x = island_x(480.0, w, nav);
+        let w = island_max(480.0, nav, 0.0);
+        let x = island_x(480.0, w, nav, 0.0);
         assert!(x > (480.0 - w) / 2.0);
         assert!(x - SEARCH_OFFSET >= nav + NAV_W + NAV_GAP - 0.01);
     }

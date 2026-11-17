@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use app_core::{Browser, BrowserHandle, TabId};
 use common::{Log, SinkSlot, TempDir, factory};
-use engine_api::{EngineCommand, EngineEvent};
+use engine_api::EngineCommand;
 
 async fn start(dir: &TempDir) -> (BrowserHandle, Log, SinkSlot) {
     let log: Log = Arc::new(Mutex::new(Vec::new()));
@@ -148,9 +148,9 @@ async fn a_closed_pinned_tab_comes_back_pinned() {
 }
 
 #[tokio::test]
-async fn mute_sends_the_command_and_audible_follows_the_engine() {
+async fn mute_sends_the_command_and_is_remembered() {
     let dir = TempDir::new();
-    let (handle, log, slot) = start(&dir).await;
+    let (handle, log, _slot) = start(&dir).await;
     let [a, b, _] = three(&handle).await;
     let tab = |tabs: Vec<app_core::TabInfo>, id| tabs.into_iter().find(|t| t.id == id).unwrap();
 
@@ -161,20 +161,6 @@ async fn mute_sends_the_command_and_audible_follows_the_engine() {
     }));
     assert!(tab(handle.tabs().await.unwrap(), b).muted);
     assert!(!tab(handle.tabs().await.unwrap(), a).muted);
-
-    let sink = slot.lock().unwrap().clone().unwrap();
-    sink.emit(EngineEvent::AudioStateChanged {
-        view: b.view(),
-        playing: true,
-    });
-    // A request is answered after the earlier events were applied.
-    let info = tab(handle.tabs().await.unwrap(), b);
-    assert!(info.audible && info.muted);
-    sink.emit(EngineEvent::AudioStateChanged {
-        view: b.view(),
-        playing: false,
-    });
-    assert!(!tab(handle.tabs().await.unwrap(), b).audible);
 
     handle.set_muted(b, false).await.unwrap();
     assert!(!tab(handle.tabs().await.unwrap(), b).muted);

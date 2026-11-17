@@ -41,9 +41,10 @@ pub struct Options {
     /// TEST option: once the active tab has loaded, its site is zoomed to this percent (one of
     /// the zoom steps, 25 to 500). Never on by default.
     pub zoom_percent: Option<u16>,
-    /// TEST option: about 2 s after start the n-th tab of the strip (1 is the first) is pinned,
-    /// so a screenshot shows a pinned tile without a mouse. Never on by default.
-    pub pin_tab: Option<usize>,
+    /// TEST option (may be given several times): about 2 s after start the n-th tab of the strip
+    /// (1 is the first) is pinned, so a screenshot shows the pinned pill without a mouse. Never
+    /// on by default.
+    pub pin_tabs: Vec<usize>,
     pub selection: Selection,
     /// Registry folder; default is the platform folder.
     pub root: Option<PathBuf>,
@@ -101,9 +102,6 @@ impl Options {
                     options.zoom_percent = Some(percent);
                 }
                 "--pin-tab" => {
-                    if options.pin_tab.is_some() {
-                        return Err("--pin-tab given twice".to_owned());
-                    }
                     let value = rest.next().ok_or("--pin-tab needs a number")?;
                     let n: usize = value
                         .parse()
@@ -111,7 +109,10 @@ impl Options {
                     if n == 0 {
                         return Err("--pin-tab counts from 1".to_owned());
                     }
-                    options.pin_tab = Some(n);
+                    if options.pin_tabs.contains(&n) {
+                        return Err(format!("--pin-tab {n} given twice"));
+                    }
+                    options.pin_tabs.push(n);
                 }
                 "--private" | "--profile-name" => {
                     if chosen {
@@ -268,13 +269,19 @@ mod tests {
 
     #[test]
     fn pin_tab_is_a_test_option_off_by_default() {
-        assert_eq!(parse(&[]).unwrap().pin_tab, None);
-        assert_eq!(parse(&["--pin-tab", "2"]).unwrap().pin_tab, Some(2));
+        assert!(parse(&[]).unwrap().pin_tabs.is_empty());
+        assert_eq!(parse(&["--pin-tab", "2"]).unwrap().pin_tabs, [2]);
+        assert_eq!(
+            parse(&["--pin-tab", "1", "--pin-tab", "3"])
+                .unwrap()
+                .pin_tabs,
+            [1, 3]
+        );
         assert!(USAGE.contains("--pin-tab"));
         assert!(parse(&["--pin-tab"]).is_err());
         assert!(parse(&["--pin-tab", "0"]).is_err());
         assert!(parse(&["--pin-tab", "x"]).is_err());
-        assert!(parse(&["--pin-tab", "1", "--pin-tab", "2"]).is_err());
+        assert!(parse(&["--pin-tab", "2", "--pin-tab", "2"]).is_err());
     }
 
     #[test]

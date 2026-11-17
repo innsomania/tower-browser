@@ -5,7 +5,7 @@
 //!
 //! * BELOW the Slint surface: the band background (base color and two light
 //!   blobs) and the glass (`NSVisualEffectView`) of the navigation pill, the
-//!   island, the search pill, the new-tab pill and the right pill. Slint draws icons, tiles and
+//!   pinned-tabs pill (hidden without pinned tabs), the island, the search pill, the new-tab pill and the right pill. Slint draws icons, tiles and
 //!   text above them; the glass blurs the band under it.
 //! * ABOVE the Slint surface: the left pill, which holds the real window
 //!   buttons (they cannot be drawn by Slint).
@@ -120,6 +120,7 @@ mod imp {
         blob_1: Retained<NSImageView>,
         blob_2: Retained<NSImageView>,
         nav: Glass,
+        pinned: Glass,
         island: Glass,
         search: Glass,
         new_tab: Glass,
@@ -418,6 +419,10 @@ mod imp {
             g
         };
         let nav = make_below(nav_x_of(&window), NAV_WIDTH, false);
+        // The pinned-tabs pill (right of the navigation pill) starts hidden;
+        // `set_island` places and shows it while a tab is pinned.
+        let pinned = make_below(nav_x_of(&window) + NAV_WIDTH + NAV_GAP, PILL_HEIGHT, false);
+        pinned.view.setHidden(true);
         let island = make_below(island_x, island_w, false);
         let search = make_below(island_x - ROUND_OFFSET, PILL_HEIGHT, false);
         let new_tab = make_below(island_x + island_w + ROUND_GAP, PILL_HEIGHT, false);
@@ -499,6 +504,7 @@ mod imp {
             blob_1,
             blob_2,
             nav,
+            pinned,
             island,
             search,
             new_tab,
@@ -516,7 +522,9 @@ mod imp {
         c.backdrop.setFillColor(&ns_color(p.band));
         c.blob_1.setImage(Some(&blob_image(p.band_blob_1)));
         c.blob_2.setImage(Some(&blob_image(p.band_blob_2)));
-        for g in [&c.nav, &c.island, &c.search, &c.new_tab, &c.right, &c.left] {
+        for g in [
+            &c.nav, &c.pinned, &c.island, &c.search, &c.new_tab, &c.right, &c.left,
+        ] {
             paint_glass(g, look);
         }
         // The window's look: light/dark forced by the setting, else the system's.
@@ -559,8 +567,9 @@ mod imp {
     }
 
     /// The island is at `x` (left edge) with width `w`, in points: the island
-    /// glass and the two round pills follow.
-    pub fn set_island(x: f64, w: f64) {
+    /// glass and the two round pills follow. The pinned-tabs pill is at
+    /// `pinned_x` with width `pinned_w`; a width of 0 hides it.
+    pub fn set_island(x: f64, w: f64, pinned_x: f64, pinned_w: f64) {
         if MainThreadMarker::new().is_none() {
             return;
         }
@@ -574,6 +583,10 @@ mod imp {
                 set(&chrome.island, x, w);
                 set(&chrome.search, x - ROUND_OFFSET, PILL_HEIGHT);
                 set(&chrome.new_tab, x + w + ROUND_GAP, PILL_HEIGHT);
+                chrome.pinned.view.setHidden(pinned_w <= 0.0);
+                if pinned_w > 0.0 {
+                    set(&chrome.pinned, pinned_x, pinned_w);
+                }
             }
         });
     }

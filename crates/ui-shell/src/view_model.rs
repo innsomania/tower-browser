@@ -31,12 +31,11 @@ pub struct TabView {
     pub zoom: u16,
     /// Result of the tab's search: (matches, selected match).
     pub find: Option<(u32, u32)>,
-    /// The tab is pinned: it stays at the start, as an icon-only tile.
+    /// The tab is pinned: it stays at the start and shows in the pinned pill
+    /// (the first `groups::PINNED_CAP` of them; more stay in the island).
     pub pinned: bool,
     /// The user muted the tab.
     pub muted: bool,
-    /// The page plays sound (a muted page still counts).
-    pub audible: bool,
 }
 
 impl TabView {
@@ -84,9 +83,7 @@ impl TabView {
             active,
             title: if active { title } else { String::new() },
             domain: if active { domain } else { String::new() },
-            pinned: false,
             muted: false,
-            audible: false,
         }
     }
 
@@ -104,7 +101,6 @@ impl TabView {
             find: None,
             pinned: false,
             muted: false,
-            audible: false,
         }
     }
 }
@@ -184,41 +180,18 @@ pub struct IslandTile {
     pub title: String,
     /// Short domain shown instead of the title while the pointer is over it.
     pub domain: String,
-    /// A pinned tab: icon only, never a title or a close button.
-    pub pinned: bool,
-    /// The tab that makes sound (or was muted) in this tile is muted.
+    /// The tab that was muted in this tile (or pill icon) is muted: the
+    /// speaker badge shows.
     pub muted: bool,
-    /// A tab of this tile plays sound; with `muted` it decides the speaker
-    /// badge (shown when either is set).
-    pub audible: bool,
 }
 
 /// One site group: its key and its tabs in tab order. The key is the site
 /// (registrable domain, see `groups::site_of`; empty for tabs without a
-/// host), or for a pinned tab `groups::PIN_PREFIX` plus its id: a pinned tab
-/// is a group of its own, and these groups come first.
+/// host). Tabs shown in the pinned pill belong to no group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub site: String,
     pub tabs: Vec<TabId>,
-}
-
-impl Group {
-    /// Whether this is the tile of one pinned tab.
-    #[must_use]
-    pub fn is_pinned(&self) -> bool {
-        groups::is_pin_key(&self.site)
-    }
-}
-
-/// The key of the group a tab belongs to: its site, or for a pinned tab a key
-/// of its own.
-fn group_key(tab: &TabView) -> String {
-    if tab.pinned {
-        groups::pin_key(tab.id)
-    } else {
-        groups::site_of(&tab.url)
-    }
 }
 
 /// The tile letter of a site: the first letter of its registrable domain.
@@ -372,11 +345,74 @@ impl ViewModel {
                 tabs: self
                     .tabs
                     .iter()
-                    .filter(|t| group_key(t) == *site)
+                    .filter(|t| !self.in_pill(t.id) && groups::site_of(&t.url) == *site)
                     .map(|t| t.id)
                     .collect(),
             })
             .collect()
+    }
+
+    /// The pinned tabs shown in the pinned pill, in tab order: the first
+    /// `groups::PINNED_CAP` pinned tabs.
+    pub fn pill_tabs(&self) -> Vec<&TabView> {
+        self.tabs
+            .iter()
+            .filter(|t| t.pinned)
+            .take(groups::PINNED_CAP)
+            .collect()
+    }
+
+    fn in_pill(&self, id: TabId) -> bool {
+        self.pill_tabs().iter().any(|t| t.id == id)
+    }
+
+    /// One icon of the pinned pill per pinned tab (the pill is absent when
+    /// the list is empty). `group` is the icon's index in the pill.
+    pub fn pill_tiles(&self) -> Vec<IslandTile> {
+        self.pill_tabs()
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let mut tile = t.tile(Some(t.id) == self.active);
+                let site = groups::site_of(&t.url);
+                if !site.is_empty() {
+                    tile.letter = site_letter(&site);
+                    tile.color = color_of(&site);
+                }
+                tile.title = String::new();
+                tile.domain = String::new();
+                tile.muted = t.muted;
+                tile.group = i;
+                tile
+            })
+            .collect()
+    }
+
+    /// Click on icon `index` of the pinned pill: its tab becomes active.
+    pub fn click_pill(&mut self, index: usize) -> Vec<Command> {
+        match self.pill_tabs().get(index).map(|t| t.id) {
+            Some(id) => self.activate_tab(id),
+            None => Vec::new(),
+        }
+    }
+
+    /// Right-click on icon `index` of the pinned pill: the tab menu.
+    pub fn open_pill_menu(&mut self, index: usize) {
+        let Some(tab) = self.pill_tabs().get(index).map(|t| t.id) else {
+            return;
+        };
+        self.open_menu_for(tab);
+    }
+
+    /// Click on the speaker badge of pill icon `index`: unmutes the tab.
+    pub fn pill_unmute(&mut self, index: usize) -> Vec<Command> {
+        match self.pill_tabs().get(index) {
+            Some(t) if t.muted => vec![Command::SetMuted {
+                tab: t.id,
+                muted: false,
+            }],
+            _ => Vec::new(),
+        }
     }
 
     /// The island's tiles for an island whose row has `available` px: one per
@@ -408,15 +444,8 @@ impl ViewModel {
                     tile.letter = site_letter(&site);
                     tile.color = color_of(&site);
                 }
-                tile.pinned = g.is_pinned();
-                if tile.pinned {
-                    // A pinned tile is icon only, even while active.
-                    tile.title = String::new();
-                    tile.domain = String::new();
-                }
-                if let Some(t) = self.sound_tab(g) {
+                if let Some(t) = self.muted_tab(g) {
                     tile.muted = t.muted;
-                    tile.audible = t.audible;
                 }
                 // The active tab's icon when it has one, else the first tab of
                 // the group that has one.
@@ -448,25 +477,23 @@ impl ViewModel {
                 active: false,
                 title: String::new(),
                 domain: String::new(),
-                pinned: false,
                 muted: false,
-                audible: false,
             });
         }
         tiles
     }
 
     /// The tab of a group the speaker badge speaks for: the active tab when
-    /// it plays or is muted, else the first such tab of the group.
-    fn sound_tab(&self, g: &Group) -> Option<&TabView> {
+    /// it is muted, else the first muted tab of the group.
+    fn muted_tab(&self, g: &Group) -> Option<&TabView> {
         let in_group = || {
             g.tabs
                 .iter()
                 .filter_map(|id| self.tabs.iter().find(|t| t.id == *id))
         };
         in_group()
-            .find(|t| Some(t.id) == self.active && (t.audible || t.muted))
-            .or_else(|| in_group().find(|t| t.audible || t.muted))
+            .find(|t| Some(t.id) == self.active && t.muted)
+            .or_else(|| in_group().find(|t| t.muted))
     }
 
     /// The tab a click or menu on group `group` is about: the active tab when
@@ -546,17 +573,17 @@ impl ViewModel {
         vec![Command::ReopenClosed]
     }
 
-    /// A click on the speaker badge of group `group`: mute or unmute the tab
-    /// that makes the sound.
+    /// A click on the speaker badge of group `group` (shown only while a tab
+    /// of the group is muted): unmute that tab.
     pub fn toggle_group_mute(&mut self, group: usize) -> Vec<Command> {
         let all = self.groups();
         let Some(g) = all.get(group) else {
             return Vec::new();
         };
-        match self.sound_tab(g) {
+        match self.muted_tab(g) {
             Some(t) => vec![Command::SetMuted {
                 tab: t.id,
-                muted: !t.muted,
+                muted: false,
             }],
             None => Vec::new(),
         }
@@ -564,32 +591,23 @@ impl ViewModel {
 
     /// A drag of the tile of group `group` by `steps` tiles (negative: to the
     /// left). The group order changes at once; the tabs follow in the core
-    /// (the returned moves) so the order survives a restart. A pinned tile
-    /// stays among the pinned ones and the others behind them.
+    /// (the returned moves) so the order survives a restart. The tabs of the
+    /// pinned pill stay first.
     pub fn move_group(&mut self, group: usize, steps: i32) -> Vec<Command> {
         let len = self.group_order.len();
         if group >= len || steps == 0 {
             return Vec::new();
         }
-        let pinned = self
-            .group_order
-            .iter()
-            .filter(|k| groups::is_pin_key(k))
-            .count();
         let target = i64::try_from(group).unwrap_or(0) + i64::from(steps);
-        let mut target = usize::try_from(target.max(0)).unwrap_or(0).min(len - 1);
-        target = if groups::is_pin_key(&self.group_order[group]) {
-            target.min(pinned.saturating_sub(1))
-        } else {
-            target.max(pinned)
-        };
+        let target = usize::try_from(target.max(0)).unwrap_or(0).min(len - 1);
         if target == group {
             return Vec::new();
         }
         let key = self.group_order.remove(group);
         self.group_order.insert(target, key);
         // The tab order that matches the groups: each group's tabs together.
-        let wanted: Vec<TabId> = self.groups().into_iter().flat_map(|g| g.tabs).collect();
+        let mut wanted: Vec<TabId> = self.pill_tabs().iter().map(|t| t.id).collect();
+        wanted.extend(self.groups().into_iter().flat_map(|g| g.tabs));
         let mut current: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
         let mut cmds = Vec::new();
         for (index, id) in wanted.iter().enumerate() {
@@ -626,9 +644,12 @@ impl ViewModel {
     /// Right-click on the tile of group `group`: the menu opens for that
     /// group's tab (it replaces the island's row, like the find bar).
     pub fn open_menu(&mut self, group: usize) {
-        let Some(tab) = self.group_tab(group) else {
-            return;
-        };
+        if let Some(tab) = self.group_tab(group) {
+            self.open_menu_for(tab);
+        }
+    }
+
+    fn open_menu_for(&mut self, tab: TabId) {
         self.end_edit();
         let closed = self.find.close();
         self.pending.extend(closed);
@@ -852,10 +873,13 @@ impl ViewModel {
 
     pub fn apply(&mut self, update: Update) {
         self.apply_update(update);
-        let sites: Vec<String> = self.tabs.iter().map(group_key).collect();
+        let sites: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| !self.in_pill(t.id))
+            .map(|t| groups::site_of(&t.url))
+            .collect();
         groups::sync_order(&mut self.group_order, &sites);
-        // Pinned tiles come first (the sort keeps the order within each part).
-        self.group_order.sort_by_key(|k| !groups::is_pin_key(k));
     }
 
     fn apply_update(&mut self, update: Update) {
@@ -1647,20 +1671,21 @@ mod tests {
 
     // ---- B9: pin, mute, move, reopen, menu ----
 
-    fn sound(id: TabId, url: &str, audible: bool, muted: bool) -> TabView {
+    fn muted(id: TabId, url: &str) -> TabView {
         TabView {
-            audible,
-            muted,
+            muted: true,
             ..tab(id, url)
         }
     }
 
     #[test]
-    fn a_pinned_tab_is_its_own_icon_only_tile_at_the_start() {
+    fn pinned_tabs_leave_the_island_and_fill_the_pill_in_order() {
         let mut vm = ViewModel::new();
         open_titled(&mut vm, 1, "https://a.test/", "A", true);
         open_titled(&mut vm, 2, "https://b.test/", "B", false);
         open_titled(&mut vm, 3, "https://b.test/x", "B2", false);
+        open_titled(&mut vm, 4, "https://c.test/", "C", false);
+        assert!(vm.pill_tiles().is_empty());
         assert_eq!(
             vm.pin_tab_at(2),
             vec![Command::SetPinned {
@@ -1672,28 +1697,64 @@ mod tests {
             pinned: true,
             ..tab(3, "https://b.test/x")
         }));
-        vm.apply(Update::TabsReordered(vec![3, 1, 2]));
+        vm.apply(Update::TabChanged(TabView {
+            pinned: true,
+            ..tab(1, "https://a.test/")
+        }));
+        vm.apply(Update::TabsReordered(vec![3, 1, 2, 4]));
+        // The pill lists them in tab order; the island has the others only.
+        let pill = vm.pill_tiles();
+        assert_eq!(pill.len(), 2);
+        assert_eq!((pill[0].group, pill[1].group), (0, 1));
+        assert_eq!(pill[0].letter, "B");
+        assert_eq!(pill[1].letter, "A");
+        assert!(pill.iter().all(|t| t.title.is_empty()));
+        assert!(!pill[0].active && pill[1].active);
         let groups = vm.groups();
-        assert_eq!(groups[0].tabs, [3]);
-        assert!(groups[0].is_pinned());
-        assert_eq!(groups[1].tabs, [1]);
-        assert_eq!(groups[2].tabs, [2]);
-        let tiles = vm.island_tiles(WIDE);
-        assert!(tiles[0].pinned && !tiles[1].pinned);
-        // Same site letter as its site, even though it left the group.
-        assert_eq!(tiles[0].letter, "B");
-        // Even active, a pinned tile has no title.
+        assert_eq!(
+            groups.iter().map(|g| g.site.as_str()).collect::<Vec<_>>(),
+            ["b.test", "c.test"]
+        );
+        assert_eq!(groups[0].tabs, [2]);
+        assert_eq!(vm.island_tiles(WIDE).len(), 2);
+        // A click activates the tab; the active pinned icon is marked, and
+        // no island tile is active then.
+        assert_eq!(vm.click_pill(0), vec![Command::ActivateTab(3)]);
         vm.apply(Update::TabActivated(3));
-        let tiles = vm.island_tiles(WIDE);
-        assert!(tiles[0].active && tiles[0].title.is_empty() && tiles[0].domain.is_empty());
-        // A pinned tab shown first stays first when more tabs appear.
-        open_titled(&mut vm, 4, "https://c.test/", "C", false);
-        assert!(vm.groups()[0].is_pinned());
-        assert_eq!(vm.groups().len(), 4);
+        assert!(vm.pill_tiles()[0].active && !vm.pill_tiles()[1].active);
+        assert!(vm.island_tiles(WIDE).iter().all(|t| !t.active));
+        assert!(vm.click_pill(0).is_empty());
+        assert!(vm.click_pill(9).is_empty());
+        // Right-click opens the tab menu of that tab.
+        vm.open_pill_menu(1);
+        assert_eq!(vm.menu().map(|m| (m.tab, m.pinned)), Some((1, true)));
+        // Unpinning puts the tab back in its site group.
+        vm.apply(Update::TabChanged(tab(1, "https://a.test/")));
+        assert_eq!(vm.pill_tiles().len(), 1);
+        assert_eq!(vm.groups().len(), 3);
     }
 
     #[test]
-    fn dragging_a_tile_reorders_groups_and_tabs_but_not_across_the_pinned_block() {
+    fn pinned_tabs_beyond_the_cap_stay_in_the_island() {
+        let mut vm = ViewModel::new();
+        let n = groups::PINNED_CAP + 2;
+        for i in 0..n {
+            let id = TabId::try_from(i + 1).unwrap();
+            let url = format!("https://s{i}.test/");
+            vm.apply(Update::TabOpened {
+                tab: TabView {
+                    pinned: true,
+                    ..tab(id, &url)
+                },
+                activate: i == 0,
+            });
+        }
+        assert_eq!(vm.pill_tiles().len(), groups::PINNED_CAP);
+        assert_eq!(vm.groups().len(), 2);
+    }
+
+    #[test]
+    fn dragging_a_tile_reorders_groups_and_tabs_but_pinned_tabs_stay_first() {
         let mut vm = ViewModel::new();
         open(&mut vm, 1, "https://a.test/", true);
         open(&mut vm, 2, "https://b.test/", false);
@@ -1720,17 +1781,18 @@ mod tests {
         assert!(vm.move_group(2, 3).is_empty());
         assert!(vm.move_group(9, 1).is_empty());
         assert!(vm.move_group(1, 0).is_empty());
-        // Pinned first: a pinned tile cannot leave, another cannot enter.
+        // A pinned tab leaves the island; the tabs left reorder behind it.
         vm.apply(Update::TabChanged(TabView {
             pinned: true,
             ..tab(1, "https://a.test/")
         }));
+        assert_eq!(sites(&vm), ["b.test", "c.test"]);
         assert_eq!(
-            sites(&vm).iter().filter(|s| groups::is_pin_key(s)).count(),
-            1
+            vm.move_group(0, 1),
+            vec![Command::MoveTab { tab: 3, index: 1 }]
         );
-        assert!(vm.move_group(0, 2).is_empty());
-        assert!(vm.move_group(1, -1).is_empty());
+        assert_eq!(sites(&vm), ["c.test", "b.test"]);
+        assert_eq!(vm.tabs()[0].id, 1);
     }
 
     #[test]
@@ -1743,26 +1805,30 @@ mod tests {
     }
 
     #[test]
-    fn the_speaker_badge_speaks_for_the_tab_that_plays() {
+    fn the_speaker_badge_shows_only_on_muted_tabs_and_unmutes() {
         let mut vm = ViewModel::new();
         open(&mut vm, 1, "https://a.test/", true);
         open(&mut vm, 2, "https://b.test/", false);
-        assert!(vm.island_tiles(WIDE).iter().all(|t| !t.audible && !t.muted));
+        assert!(vm.island_tiles(WIDE).iter().all(|t| !t.muted));
         assert!(vm.toggle_group_mute(1).is_empty());
-        vm.apply(Update::TabChanged(sound(2, "https://b.test/", true, false)));
+        vm.apply(Update::TabChanged(muted(2, "https://b.test/")));
         let tiles = vm.island_tiles(WIDE);
-        assert!(!tiles[0].audible && tiles[1].audible && !tiles[1].muted);
+        assert!(!tiles[0].muted && tiles[1].muted);
         assert_eq!(
             vm.toggle_group_mute(1),
             vec![Command::SetMuted {
                 tab: 2,
-                muted: true
+                muted: false
             }]
         );
-        vm.apply(Update::TabChanged(sound(2, "https://b.test/", true, true)));
-        assert!(vm.island_tiles(WIDE)[1].muted);
+        // The same in the pinned pill.
+        vm.apply(Update::TabChanged(TabView {
+            pinned: true,
+            ..muted(2, "https://b.test/")
+        }));
+        assert!(vm.pill_tiles()[0].muted);
         assert_eq!(
-            vm.toggle_group_mute(1),
+            vm.pill_unmute(0),
             vec![Command::SetMuted {
                 tab: 2,
                 muted: false
@@ -1832,7 +1898,8 @@ mod tests {
             muted: true,
             ..tab(1, "https://a.test/")
         }));
-        vm.open_menu(0);
+        // A pinned tab is in the pill: its menu opens from there.
+        vm.open_pill_menu(0);
         assert_eq!(
             vm.menu(),
             Some(TabMenu {

@@ -271,14 +271,6 @@ pub enum EngineEvent {
         /// 1-based number of the selected match; 0 without matches.
         active: u32,
     },
-    /// The page started (`playing`) or stopped playing sound. Sent only when
-    /// the state changes; a muted page still reports that it plays.
-    AudioStateChanged {
-        /// The view.
-        view: ViewId,
-        /// Whether sound is playing now.
-        playing: bool,
-    },
     /// Back/forward availability changed.
     NavigationStateChanged {
         /// The view.

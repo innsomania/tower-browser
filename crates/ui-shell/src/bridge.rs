@@ -63,7 +63,6 @@ fn tab_view(info: &TabInfo) -> TabView {
         find: info.find.map(|f| (f.count, f.active)),
         pinned: info.pinned,
         muted: info.muted,
-        audible: info.audible,
     }
 }
 

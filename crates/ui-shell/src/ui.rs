@@ -206,6 +206,7 @@ impl Shell {
         let vm = Rc::new(RefCell::new(ViewModel::new()));
         let tiles = Rc::new(VecModel::<TileItem>::default());
         window.set_tiles(ModelRc::from(tiles.clone()));
+        window.set_pins(ModelRc::from(Rc::new(VecModel::<TileItem>::default())));
         let icons = Rc::new(RefCell::new(IconCache::default()));
         let ctx = Ctx {
             window: window.as_weak(),
@@ -266,6 +267,24 @@ impl Shell {
         window.on_tile_mute(move |g| {
             let group = usize::try_from(g).unwrap_or(usize::MAX);
             c.act(|m| m.toggle_group_mute(group));
+        });
+        let c = ctx.clone();
+        window.on_pin_activate(move |i| {
+            let index = usize::try_from(i).unwrap_or(usize::MAX);
+            c.act(|m| m.click_pill(index));
+        });
+        let c = ctx.clone();
+        window.on_pin_menu(move |i| {
+            let index = usize::try_from(i).unwrap_or(usize::MAX);
+            c.act(|m| {
+                m.open_pill_menu(index);
+                Vec::new()
+            });
+        });
+        let c = ctx.clone();
+        window.on_pin_unmute(move |i| {
+            let index = usize::try_from(i).unwrap_or(usize::MAX);
+            c.act(|m| m.pill_unmute(index));
         });
         let c = ctx.clone();
         window.on_menu_pin(move || c.act(ViewModel::menu_pin));
@@ -556,29 +575,29 @@ fn render(
 ) {
     let mut cache = icons.borrow_mut();
     let mut used = Vec::new();
+    let mut item = |t: crate::view_model::IslandTile| TileItem {
+        icon: t.favicon.as_ref().map_or_else(slint::Image::default, |f| {
+            used.push(f.rgba.as_ptr() as usize);
+            cache.image(f)
+        }),
+        has_icon: t.favicon.is_some(),
+        letter: SharedString::from(t.letter.as_str()),
+        tile_color: slint::Color::from_rgb_u8(t.color[0], t.color[1], t.color[2]),
+        active: t.active,
+        title: SharedString::from(t.title.as_str()),
+        domain: SharedString::from(t.domain.as_str()),
+        group: i32::try_from(t.group).unwrap_or(-1),
+        badge: i32::try_from(t.badge).unwrap_or(0),
+        overflow: t.overflow,
+        title_max: t.title_max,
+        muted: t.muted,
+    };
     let wanted: Vec<TileItem> = vm
         .island_tiles(ui.get_row_available())
         .into_iter()
-        .map(|t| TileItem {
-            icon: t.favicon.as_ref().map_or_else(slint::Image::default, |f| {
-                used.push(f.rgba.as_ptr() as usize);
-                cache.image(f)
-            }),
-            has_icon: t.favicon.is_some(),
-            letter: SharedString::from(t.letter.as_str()),
-            tile_color: slint::Color::from_rgb_u8(t.color[0], t.color[1], t.color[2]),
-            active: t.active,
-            title: SharedString::from(t.title.as_str()),
-            domain: SharedString::from(t.domain.as_str()),
-            group: i32::try_from(t.group).unwrap_or(-1),
-            badge: i32::try_from(t.badge).unwrap_or(0),
-            overflow: t.overflow,
-            title_max: t.title_max,
-            pinned: t.pinned,
-            audible: t.audible,
-            muted: t.muted,
-        })
+        .map(&mut item)
         .collect();
+    let pins: Vec<TileItem> = vm.pill_tiles().into_iter().map(&mut item).collect();
     cache.images.retain(|k, _| used.contains(k));
     drop(cache);
     let active = wanted.iter().position(|t| t.active);
@@ -592,6 +611,22 @@ fn render(
             }
         } else {
             tiles.push(item);
+        }
+    }
+    // The pinned pill's icons: the model is created with the window and
+    // updated in place like the tiles.
+    if let Some(model) = ui.get_pins().as_any().downcast_ref::<VecModel<TileItem>>() {
+        while model.row_count() > pins.len() {
+            model.remove(model.row_count() - 1);
+        }
+        for (i, pin) in pins.into_iter().enumerate() {
+            if i < model.row_count() {
+                if model.row_data(i).as_ref() != Some(&pin) {
+                    model.set_row_data(i, pin);
+                }
+            } else {
+                model.push(pin);
+            }
         }
     }
     ui.set_active_index(active.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));

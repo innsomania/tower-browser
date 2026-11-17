@@ -208,9 +208,6 @@ pub struct TabInfo {
     pub find: Option<FindStatus>,
     /// Whether the user muted the tab (memory only).
     pub muted: bool,
-    /// Whether the page plays sound now, as the engine reported (memory only;
-    /// a muted page still counts).
-    pub audible: bool,
 }
 
 /// Result of a find-in-page search.

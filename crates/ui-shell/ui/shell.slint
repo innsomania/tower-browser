@@ -1,6 +1,6 @@
 // Browser top bar (design/tokens.md): a 58 px band with a left pill (the real
 // window buttons, native), a navigation pill (back, forward, reload / stop),
-// the island in the middle, a round search pill and a round new-tab pill
+// a pill of pinned tabs' favicons (only while a tab is pinned), the island in the middle, a round search pill and a round new-tab pill
 // beside it, and a right pill. The native page view starts
 // below CHROME_HEIGHT (58 px, mirrored in src/lib.rs).
 //
@@ -25,10 +25,7 @@ export struct TileItem {
     // else the colored letter tile.
     icon: image,
     has-icon: bool,
-    // A pinned tab: icon only, no title and no close button.
-    pinned: bool,
-    // Speaker badge: shown when a tab of the tile plays sound or is muted.
-    audible: bool,
+    // Speaker-off badge: shown when a tab of the tile (or pill icon) is muted.
     muted: bool,
 }
 
@@ -137,7 +134,7 @@ component TileEntry inherits Rectangle {
     callback edit-title();
     callback close();
     // Right-click on the icon (the tab menu), a drag of the icon by this
-    // many px (negative: left), and a click on the speaker badge.
+    // many px (negative: left), and a click on the speaker-off badge (unmutes).
     callback context();
     callback drag(length);
     callback toggle-mute();
@@ -148,10 +145,10 @@ component TileEntry inherits Rectangle {
     // after the close button's room (the 80 px title minimum of src/groups.rs
     // is then shared with it).
     property <length> text-w: clamp(measure.preferred-width, 60px, max(60px, root.item.title-max - root.close-w));
-    property <length> slot-w: root.item.active && !root.item.pinned ? root.text-w + 8px + root.close-w : 0px;
+    property <length> slot-w: root.item.active ? root.text-w + 8px + root.close-w : 0px;
     // The pointer is over the title area (title, or the close button on it).
     property <bool> over-title: hover-area.has-hover || close-area.has-hover;
-    property <bool> show-close: root.item.active && !root.item.pinned && !root.editing && (root.over-title || Theme.close-always-visible);
+    property <bool> show-close: root.item.active && !root.editing && (root.over-title || Theme.close-always-visible);
     animate slot-w {
         duration: Theme.island-ms;
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -209,23 +206,6 @@ component TileEntry inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    if root.item.pinned : Rectangle {
-        x: 0px;
-        y: 2px;
-        width: 12px;
-        height: 12px;
-        border-radius: 6px;
-        background: Theme.accent;
-        Image {
-            source: @image-url("icons/pin.svg");
-            colorize: Theme.accent-on;
-            image-fit: contain;
-            width: 8px;
-            height: 8px;
-            x: 2px;
-            y: 2px;
-        }
-    }
     TouchArea {
         x: 0px;
         y: 0px;
@@ -252,8 +232,9 @@ component TileEntry inherits Rectangle {
             self.was-dragged = false;
         }
     }
-    // Speaker badge at the icon's bottom-right; a click mutes or unmutes.
-    if (root.item.audible || root.item.muted) && !root.item.overflow : Rectangle {
+    // Speaker-off badge at the icon's bottom-right (only while the tab is
+    // muted); a click unmutes.
+    if root.item.muted && !root.item.overflow : Rectangle {
         x: 14px;
         y: 19px;
         width: 15px;
@@ -263,7 +244,7 @@ component TileEntry inherits Rectangle {
         border-width: 1px;
         border-color: Theme.glass-border;
         Image {
-            source: root.item.muted ? @image-url("icons/speaker-off.svg") : @image-url("icons/speaker.svg");
+            source: @image-url("icons/speaker-off.svg");
             colorize: speaker-area.has-hover ? Theme.accent-on : Theme.text;
             image-fit: contain;
             width: 9px;
@@ -304,7 +285,7 @@ component TileEntry inherits Rectangle {
         y: 0px;
         width: root.slot-w;
         height: root.height;
-        enabled: root.item.active && !root.item.pinned && !root.editing;
+        enabled: root.item.active && !root.editing;
         clicked => { root.edit-title(); }
     }
     // Close button: 16 px round hit area at the right end of the active
@@ -319,7 +300,7 @@ component TileEntry inherits Rectangle {
         border-radius: 8px;
         background: close-area.has-hover ? Theme.accent-soft : transparent;
         opacity: root.show-close ? 1 : 0;
-        visible: root.item.active && !root.item.pinned;
+        visible: root.item.active;
         animate opacity { duration: Theme.hover-ms; easing: ease-out; }
         Image {
             source: @image-url("icons/close.svg");
@@ -331,7 +312,7 @@ component TileEntry inherits Rectangle {
             y: (parent.height - self.height) / 2;
         }
         close-area := TouchArea {
-            enabled: root.item.active && !root.item.pinned && !root.editing;
+            enabled: root.item.active && !root.editing;
             clicked => { root.close(); }
         }
     }
@@ -354,6 +335,55 @@ component MenuButton inherits Rectangle {
         vertical-alignment: center;
     }
     area := TouchArea { clicked => { root.clicked(); } }
+}
+
+// One favicon of the pinned pill (28 px hover area, 16 px icon). The active
+// tab gets the island's active highlight; a muted tab a speaker-off badge.
+component PinIcon inherits Rectangle {
+    in property <TileItem> item;
+    callback activate();
+    callback context();
+    callback unmute();
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: root.item.active ? Theme.accent-soft : (area.has-hover ? Theme.accent-soft.transparentize(0.5) : transparent);
+    Tile {
+        x: 2px;
+        y: 2px;
+        letter: root.item.letter;
+        fill: root.item.tile-color;
+        icon: root.item.icon;
+        has-icon: root.item.has-icon;
+    }
+    area := TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                root.context();
+            }
+        }
+        clicked => { root.activate(); }
+    }
+    if root.item.muted : Rectangle {
+        x: 15px;
+        y: 15px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: badge-area.has-hover ? Theme.accent : Theme.glass-solid;
+        border-width: 1px;
+        border-color: Theme.glass-border;
+        Image {
+            source: @image-url("icons/speaker-off.svg");
+            colorize: badge-area.has-hover ? Theme.accent-on : Theme.text;
+            image-fit: contain;
+            width: 8px;
+            height: 8px;
+            x: 2px;
+            y: 2px;
+        }
+        badge-area := TouchArea { clicked => { root.unmute(); } }
+    }
 }
 
 component RoundPill inherits Rectangle {
@@ -489,6 +519,9 @@ export component ShellWindow inherits Window {
     background: Theme.native ? transparent : Theme.band;
 
     in property <[TileItem]> tiles;
+    // Icons of the pinned pill, in pinned order (empty: no pill). The Rust
+    // side holds at most `PINNED_CAP` (src/groups.rs).
+    in property <[TileItem]> pins;
     in property <int> active-index: -1;
     // Whether the island shows the address field (the view-model decides).
     in property <bool> editing;
@@ -520,8 +553,16 @@ export component ShellWindow inherits Window {
     // Island geometry (logical px), also read by the native glass views. The
     // island stays centred, so it leaves the navigation pill, the search pill
     // (44 px) and the open address field's growth (10 px) free on both sides;
-    // mirrored by `island_max` and `island_x` in src/groups.rs.
-    property <length> island-max: max(80px, min(460px, root.width - 2 * (root.nav-end + 6px + 44px + 10px)));
+    // with a pinned pill `left-end` is the pill's right edge; mirrored by `island_max` and `island_x` in src/groups.rs.
+    // Pinned pill (right of the navigation pill; absent without pinned tabs):
+    // round for one icon, 30 px more for each further one (mirrored by
+    // `pinned_w` in src/groups.rs). It pushes the island's limits right too.
+    out property <length> pinned-x: root.nav-end + 6px;
+    out property <length> pinned-w: root.pins.length == 0 ? 0px : 38px + (root.pins.length - 1) * 30px;
+    property <length> left-end: root.pins.length == 0 ? root.nav-end : root.pinned-x + root.pinned-w;
+    changed pinned-w => { root.layout-changed(); }
+    changed pinned-x => { root.layout-changed(); }
+    property <length> island-max: max(80px, min(460px, root.width - 2 * (root.left-end + 6px + 44px + 10px)));
     property <length> edit-w: root.island-max + 20px;
     property <length> normal-w: clamp(row.preferred-width + 17px, 38px, root.island-max);
     // The find bar takes the island's place and size, like the address field.
@@ -534,7 +575,7 @@ export component ShellWindow inherits Window {
     // Room for the island's row (also read by the Rust side to decide "+N").
     out property <length> row-available: root.island-max - 17px;
     changed row-available => { root.row-resized(); }
-    out property <length> island-x: max((root.width - root.island-w) / 2, root.nav-end + 6px + 44px);
+    out property <length> island-x: max((root.width - root.island-w) / 2, root.left-end + 6px + 44px);
     changed island-x => { root.layout-changed(); }
     changed island-w => { root.layout-changed(); }
 
@@ -544,10 +585,15 @@ export component ShellWindow inherits Window {
     // ⌘⇧T reopens the last closed tab.
     callback reopen-closed();
     // Right-click on a group's tile, a drag of it by some px, a click on its
-    // speaker badge, and the buttons of the tab menu.
+    // speaker-off badge, and the buttons of the tab menu.
     callback tile-menu(int);
     callback tile-drag(int, length);
     callback tile-mute(int);
+    // Pinned pill: click, right-click, and a click on the speaker-off badge
+    // of icon i.
+    callback pin-activate(int);
+    callback pin-menu(int);
+    callback pin-unmute(int);
     callback menu-pin();
     callback menu-mute();
     callback menu-close();
@@ -891,6 +937,27 @@ export component ShellWindow inherits Window {
                 y: 5px;
                 glyph: root.loading ? @image-url("icons/close.svg") : @image-url("icons/reload.svg");
                 clicked => { root.reload-or-stop(); }
+            }
+        }
+
+        // Pinned pill: one favicon per pinned tab. The native glass under it
+        // is drawn by src/chrome_native.rs.
+        if root.pins.length > 0 : Rectangle {
+            x: root.pinned-x;
+            y: 10px;
+            width: root.pinned-w;
+            height: 38px;
+            border-radius: 19px;
+            background: Theme.native ? transparent : Theme.glass-solid;
+            border-width: Theme.native ? 0px : 1px;
+            border-color: Theme.glass-border;
+            for pin[i] in root.pins : PinIcon {
+                x: 5px + i * 30px;
+                y: 5px;
+                item: pin;
+                activate => { root.pin-activate(i); }
+                context => { root.pin-menu(i); }
+                unmute => { root.pin-unmute(i); }
             }
         }
 
