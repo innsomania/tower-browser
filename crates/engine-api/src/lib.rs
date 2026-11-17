@@ -273,6 +273,15 @@ pub enum EngineEvent {
         /// Requested URL.
         url: Url,
     },
+    /// The user chose "Search ... for ..." in a page's context menu: the app
+    /// opens a new tab with its chosen search engine for `text`, like a
+    /// `NewViewRequested` from `opener`.
+    SearchRequested {
+        /// View whose menu it was.
+        opener: ViewId,
+        /// The selected text (not empty).
+        text: String,
+    },
     /// A subresource was blocked by the request policy.
     ResourceBlocked {
         /// The view.
@@ -500,6 +509,10 @@ pub trait BrowserEngine: Send + Sync {
     fn execute(&self, command: EngineCommand) -> Result<(), EngineError>;
     /// Set or clear the subresource request policy (default: allow all).
     fn set_request_policy(&self, policy: Option<Arc<dyn RequestPolicy>>);
+    /// Tell the engine the display name of the app's search engine, for the
+    /// "Search ... for ..." item of its context menu. The app calls it at
+    /// start and whenever the choice changes. Default: ignored.
+    fn set_search_engine_name(&self, _name: &str) {}
 }
 
 #[cfg(test)]

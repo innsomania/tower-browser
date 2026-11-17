@@ -60,6 +60,10 @@ impl BrowserEngine for RecordingEngine {
     fn set_request_policy(&self, policy: Option<Arc<dyn RequestPolicy>>) {
         self.inner.set_request_policy(policy);
     }
+
+    fn set_search_engine_name(&self, name: &str) {
+        self.inner.set_search_engine_name(name);
+    }
 }
 
 /// Engine factory that records commands into `log` and stores the sink in `slot`.

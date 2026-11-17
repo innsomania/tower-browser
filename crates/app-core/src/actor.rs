@@ -17,7 +17,7 @@ use tokio::time::{Interval, MissedTickBehavior};
 
 use crate::input::resolve_input_for;
 use crate::privacy::{self, DEFAULT_KEY, SITES_KEY};
-use crate::search::{DEFAULT_TEMPLATE, SearchChoice, builtin_engines};
+use crate::search::{DEFAULT_TEMPLATE, SearchChoice, builtin_engines, search_url};
 use crate::settings::{self, SettingInfo};
 use crate::zoom::{self, SiteZoom, ZoomAction};
 use crate::{AppError, BrowserConfig, DownloadInfo, FindStatus, TabInfo};
@@ -337,6 +337,7 @@ impl Actor {
         }
         engine.set_request_policy(Some(privacy.clone()));
         let search = initial_search(&config, &storage);
+        engine.set_search_engine_name(&search.name());
         let mode = initial_mode(&storage);
         let source = (config.memory_source)();
         let started_ms = to_ms((config.clock)());
@@ -796,6 +797,7 @@ impl Actor {
                 });
                 if result.is_ok() {
                     self.search = choice;
+                    self.engine.set_search_engine_name(&self.search.name());
                 }
                 let _ = reply.send(result);
             }
@@ -926,6 +928,7 @@ impl Actor {
                     Ok(Some(value)) => SearchChoice::from_setting(&value).unwrap_or_default(),
                     _ => SearchChoice::default(),
                 };
+                self.engine.set_search_engine_name(&self.search.name());
             }
             RESOURCE_KEY => self.mode = initial_mode(&self.storage),
             _ => {}
@@ -1053,6 +1056,15 @@ impl Actor {
                 self.touch(id);
                 if let Err(err) = self.exec(cmds) {
                     eprintln!("oxira: opening requested view failed: {err}");
+                }
+                self.log_save();
+            }
+            EngineEvent::SearchRequested { text, .. } => {
+                let url = self.clean(search_url(&self.search, text));
+                let (id, cmds) = self.tabs.open(url, false);
+                self.touch(id);
+                if let Err(err) = self.exec(cmds) {
+                    eprintln!("oxira: opening search tab failed: {err}");
                 }
                 self.log_save();
             }

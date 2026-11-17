@@ -38,6 +38,41 @@ pub unsafe fn remove_from_superview(handle: *mut c_void) {
     view.removeFromSuperview();
 }
 
+/// Replaces the general pasteboard's contents with plain `text`. Returns
+/// whether the pasteboard took it (false off the main thread, or if the text
+/// cannot be made into a string).
+pub fn copy_text(text: &str) -> bool {
+    use std::ffi::CString;
+
+    use objc2::rc::Retained;
+    use objc2::{class, msg_send};
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+
+    if MainThreadMarker::new().is_none() {
+        return false;
+    }
+    // An interior NUL cannot be part of a C string; drop such bytes.
+    let Ok(c_text) = CString::new(text.replace('\0', "")) else {
+        return false;
+    };
+    // SAFETY: `+[NSString stringWithUTF8String:]` takes a NUL-terminated UTF-8
+    // C string that outlives the call, and returns an autoreleased NSString
+    // (or nil), retained here.
+    let string: Option<Retained<AnyObject>> =
+        unsafe { msg_send![class!(NSString), stringWithUTF8String: c_text.as_ptr()] };
+    let Some(string) = string else {
+        return false;
+    };
+    let pasteboard = NSPasteboard::generalPasteboard();
+    pasteboard.clearContents();
+    // SAFETY: `-[NSPasteboard setString:forType:]` takes an NSString and a
+    // pasteboard type (an NSString constant) and returns BOOL; both arguments
+    // are live objects, and this runs on the main thread (checked above).
+    let ok: Bool =
+        unsafe { msg_send![&*pasteboard, setString: &*string, forType: NSPasteboardTypeString] };
+    ok.as_bool()
+}
+
 /// Current size of a view's bounds in whole points.
 ///
 /// A null handle gives `None`.

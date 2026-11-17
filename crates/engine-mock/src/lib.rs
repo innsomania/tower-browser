@@ -186,6 +186,8 @@ pub struct MockEngine {
     downloads: Mutex<DownloadTable>,
     /// `Find`, `StopFinding` and `SetZoom` commands in the order they arrived.
     page_commands: Mutex<Vec<EngineCommand>>,
+    /// Last name given to `set_search_engine_name`.
+    search_name: Mutex<Option<String>>,
 }
 
 impl MockEngine {
@@ -205,7 +207,13 @@ impl MockEngine {
             policy: Mutex::new(None),
             downloads: Mutex::new(DownloadTable::default()),
             page_commands: Mutex::new(Vec::new()),
+            search_name: Mutex::new(None),
         }
+    }
+
+    /// Test control: the search engine name the app last announced.
+    pub fn search_engine_name(&self) -> Option<String> {
+        lock(&self.search_name).clone()
     }
 
     /// Test control: the `Find`, `StopFinding` and `SetZoom` commands this
@@ -697,6 +705,10 @@ impl BrowserEngine for MockEngine {
 
     fn set_request_policy(&self, policy: Option<Arc<dyn RequestPolicy>>) {
         *lock(&self.policy) = policy;
+    }
+
+    fn set_search_engine_name(&self, name: &str) {
+        *lock(&self.search_name) = Some(name.to_owned());
     }
 }
 

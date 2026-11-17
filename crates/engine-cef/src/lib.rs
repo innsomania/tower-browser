@@ -20,6 +20,10 @@
 //! URL. The page's own address, title and load events are NOT sent, and a
 //! `Reload` while it shows retries the failed URL.
 //!
+//! The right-click menu is Chrome-like (`context_menu`, `context_menu_handler`):
+//! link, image, selection, text field and page items; "Open ... in new tab" goes
+//! through `NewViewRequested`, "Search ..." through `SearchRequested`.
+//!
 //! Downloads work: see `download_handler`.
 //!
 //! Resource management works: see `resource` and the README (freeze,
@@ -45,6 +49,8 @@ use engine_api::{
 mod cef_init;
 mod client;
 mod command_handler;
+mod context_menu;
+mod context_menu_handler;
 mod display_handler;
 mod download_handler;
 mod error_page;
@@ -108,6 +114,8 @@ pub(crate) struct Inner {
     downloads: Mutex<download_handler::Downloads>,
     pub(crate) slots: Mutex<resource::Slots>,
     pub(crate) policy: Mutex<Option<Arc<dyn RequestPolicy>>>,
+    /// Display name of the app's search engine, for the context menu.
+    pub(crate) search_engine: Mutex<String>,
     me: OnceLock<Weak<Inner>>,
 }
 
@@ -161,6 +169,7 @@ impl CefShared {
             downloads: Mutex::new(download_handler::Downloads::default()),
             slots: Mutex::new(resource::Slots::default()),
             policy: Mutex::new(None),
+            search_engine: Mutex::new(String::new()),
             me: OnceLock::new(),
         });
         let _ = inner.me.set(Arc::downgrade(&inner));
@@ -292,6 +301,10 @@ impl BrowserEngine for CefEngine {
 
     fn set_request_policy(&self, policy: Option<Arc<dyn RequestPolicy>>) {
         *lock(&self.shared.0.policy) = policy;
+    }
+
+    fn set_search_engine_name(&self, name: &str) {
+        name.clone_into(&mut lock(&self.shared.0.search_engine));
     }
 }
 
