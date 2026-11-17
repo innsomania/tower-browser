@@ -35,3 +35,7 @@ xattr = { version = "1.7.0", default-features = false }
 core-downloads = { path = "crates/core-downloads" }
 core-profiles = { path = "crates/core-profiles" }
 psl = "2.1.255"
+core-passwords = { path = "crates/core-passwords" }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "getrandom"] }
+zeroize = "1.9.2"
+security-framework = "3.7.0"

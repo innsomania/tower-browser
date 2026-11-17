@@ -246,12 +246,24 @@ struct TestWindows {
     private: Option<String>,
 }
 
+/// Where the password key lives: the macOS keychain normally, memory only
+/// with `--mock-keychain` (which never asks the keychain for anything).
+fn key_store(mock_keychain: bool) -> Arc<dyn app_core::KeyStore> {
+    #[cfg(target_os = "macos")]
+    if !mock_keychain {
+        return Arc::new(app_core::KeychainKeyStore::new());
+    }
+    let _ = mock_keychain;
+    Arc::new(app_core::MemoryKeyStore::new())
+}
+
 fn start_core(
     data_dir: PathBuf,
     smoke: bool,
     wake: bool,
     test_windows: TestWindows,
     make_engine: EngineFactory,
+    key_store: Arc<dyn app_core::KeyStore>,
 ) -> Result<Core, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -262,7 +274,7 @@ fn start_core(
         .name("oxira-core".into())
         .spawn(move || {
             runtime.block_on(async move {
-                let mut config = BrowserConfig::new(data_dir);
+                let mut config = BrowserConfig::new(data_dir).with_key_store(key_store);
                 // Keep filter lists current: app-core updates them in the background at start (never
                 // blocks the window; core-filters ETag/age rules decide). `--smoke` stays offline.
                 config.filter_auto_update = !smoke;
@@ -455,6 +467,7 @@ fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::E
         test_windows,
         data_dir,
         make_engine,
+        key_store(options.mock_keychain),
         #[cfg(feature = "cef")]
         &cef_shared,
     );
@@ -471,9 +484,10 @@ fn run_with_core(
     test_windows: TestWindows,
     data_dir: PathBuf,
     make_engine: EngineFactory,
+    key_store: Arc<dyn app_core::KeyStore>,
     #[cfg(feature = "cef")] cef_shared: &engine_cef::CefShared,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let core = start_core(data_dir, smoke, wake, test_windows, make_engine)?;
+    let core = start_core(data_dir, smoke, wake, test_windows, make_engine, key_store)?;
     #[cfg(feature = "cef")]
     let mut pump = None;
     let result = run_windows(

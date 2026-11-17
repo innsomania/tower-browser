@@ -33,8 +33,18 @@
 //! [`BrowserHandle::new_protected_window`]. It opens on that link, not on the
 //! home page, is never saved or remembered (no history, downloads refused, its
 //! closed tabs are not kept) and everything is dropped when it closes. The app
-//! has no password manager and no extension system, so there is nothing to
-//! turn off there.
+//! has no extension system, and it neither saves nor fills passwords (see
+//! "Passwords").
+//!
+//! # Passwords
+//!
+//! Logins are stored encrypted (AES-256-GCM, `core-passwords`); the key comes
+//! from [`BrowserConfig::key_store`] and is loaded on the first password call
+//! ([`BrowserHandle::save_login`], [`BrowserHandle::logins_for`],
+//! [`BrowserHandle::login_password`]). Only `https` pages (and `http` on
+//! `localhost`) save or fill, a login only fills its exact origin, private
+//! windows may fill but never save, protected windows do neither. Passwords
+//! are never logged and never written to disk in plain text.
 //!
 //! # History
 //!
@@ -65,6 +75,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub use core_filters::{
     DangerSource, FilterList, ListOutcome, UpdateReport, default_danger_sources, default_lists,
 };
+#[cfg(target_os = "macos")]
+pub use core_passwords::KeychainKeyStore;
+pub use core_passwords::{Key, KeyStore, MemoryKeyStore, PasswordError};
 pub use core_privacy::PrivacyMode;
 pub use core_resource::{
     Action, FixedSource, ModeParams, ParseModeError, ResourceMode, SysinfoSource, SystemMemory,
@@ -137,6 +150,10 @@ pub enum AppError {
     /// The page cannot be bookmarked (not a web or file page, or a protected window).
     #[error("cannot bookmark: {0}")]
     NotBookmarkable(String),
+    /// The password key or a sealed password failed (for example the key
+    /// store refused access).
+    #[error("passwords: {0}")]
+    Passwords(#[from] PasswordError),
     /// The browser was shut down.
     #[error("browser is closed")]
     Closed,
@@ -178,6 +195,11 @@ pub struct BrowserConfig {
     /// Downloads folder override (for tests). When set it wins over the stored
     /// `downloads.dir` setting. Default `None`.
     pub downloads_dir: Option<PathBuf>,
+    /// Where the password key lives. The default is a [`MemoryKeyStore`], so
+    /// nothing touches the system keychain unless the caller passes a
+    /// [`KeychainKeyStore`]. The key is loaded on the first password call,
+    /// not at start. Set it with [`BrowserConfig::with_key_store`].
+    pub key_store: Arc<dyn KeyStore>,
 }
 
 impl BrowserConfig {
@@ -196,7 +218,15 @@ impl BrowserConfig {
             danger_sources: default_danger_sources(),
             filter_auto_update: true,
             downloads_dir: None,
+            key_store: Arc::new(MemoryKeyStore::new()),
         }
+    }
+
+    /// Use `store` for the password key (for example the macOS keychain).
+    #[must_use]
+    pub fn with_key_store(mut self, store: Arc<dyn KeyStore>) -> Self {
+        self.key_store = store;
+        self
     }
 
     /// Use `make` to create the system memory source (for example a [`FixedSource`] in
@@ -268,6 +298,27 @@ pub struct TabInfo {
     pub fullscreen: bool,
     /// Whether the tab's current address has a bookmark (the star is filled).
     pub bookmarked: bool,
+}
+
+/// A saved login offered for filling: the user name only, never the password.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginEntry {
+    /// Storage id; [`BrowserHandle::login_password`] takes it.
+    pub id: i64,
+    /// The saved user name.
+    pub username: String,
+}
+
+/// A saved login in the settings list: where it belongs and who it is for,
+/// never the password.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginSummary {
+    /// Storage id; [`BrowserHandle::delete_login`] takes it.
+    pub id: i64,
+    /// The origin (`https://example.com`).
+    pub origin: String,
+    /// The saved user name.
+    pub username: String,
 }
 
 /// Public view of one window.
@@ -816,6 +867,91 @@ impl BrowserHandle {
             reply,
         })
         .await
+    }
+
+    /// Saves a login typed on the page of `view` at `url`, encrypted with the
+    /// password key (the key is loaded on this first call). The same origin and
+    /// user name replace the earlier password. Returns `Ok(true)` when saved
+    /// and `Ok(false)`, writing nothing, when it is refused: a private or
+    /// protected window, an address that is not `https` (or `http` on
+    /// `localhost` / `127.0.0.1`), or an empty password. The password is never
+    /// logged.
+    ///
+    /// # Errors
+    /// [`AppError::Tab`] for an unknown view, [`AppError::Passwords`] if the key
+    /// is unavailable, [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn save_login(
+        &self,
+        view: ViewId,
+        url: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<bool, AppError> {
+        let (url, username, password) = (url.to_owned(), username.to_owned(), password.to_owned());
+        self.call(|reply| Request::SaveLogin {
+            view,
+            url,
+            username,
+            password,
+            reply,
+        })
+        .await
+    }
+
+    /// The saved user names that can fill the page of `view` at `url` (exact
+    /// origin match), newest first, without passwords. A protected view gets an
+    /// empty list; a private view may read. Rows that no longer decrypt (for
+    /// example after the keychain item was reset) are skipped and noted on
+    /// stderr without their content.
+    ///
+    /// # Errors
+    /// [`AppError::Tab`] for an unknown view, [`AppError::Passwords`] if the key
+    /// is unavailable, [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn logins_for(&self, view: ViewId, url: &str) -> Result<Vec<LoginEntry>, AppError> {
+        let url = url.to_owned();
+        self.call(|reply| Request::LoginsFor { view, url, reply })
+            .await
+    }
+
+    /// The password of login `id` for the page of `view` at `url`: only when the
+    /// login was saved for exactly that page's origin (otherwise, and for a
+    /// protected view, `None`). A successful read records the use time. The
+    /// password is never logged.
+    ///
+    /// # Errors
+    /// [`AppError::Tab`] for an unknown view, [`AppError::Passwords`] if the key
+    /// is unavailable, [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn login_password(
+        &self,
+        view: ViewId,
+        id: i64,
+        url: &str,
+    ) -> Result<Option<String>, AppError> {
+        let url = url.to_owned();
+        self.call(|reply| Request::LoginPassword {
+            view,
+            id,
+            url,
+            reply,
+        })
+        .await
+    }
+
+    /// Every saved login (origin and user name, no password), newest first,
+    /// for a settings list. Does not load the key.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn saved_logins(&self) -> Result<Vec<LoginSummary>, AppError> {
+        self.call(|reply| Request::SavedLogins { reply }).await
+    }
+
+    /// Deletes a saved login; an unknown id is not an error.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn delete_login(&self, id: i64) -> Result<(), AppError> {
+        self.call(|reply| Request::DeleteLogin { id, reply }).await
     }
 
     /// All built-in search engines.

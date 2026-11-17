@@ -20,9 +20,13 @@ use crate::privacy::{self, DEFAULT_KEY, SITES_KEY};
 use crate::search::{DEFAULT_TEMPLATE, SearchChoice, builtin_engines, search_url};
 use crate::settings::{self, SettingInfo};
 use crate::zoom::{self, SiteZoom, ZoomAction};
-use crate::{AppError, BrowserConfig, DownloadInfo, FindStatus, TabInfo, WindowInfo};
+use crate::{
+    AppError, BrowserConfig, DownloadInfo, FindStatus, LoginEntry, LoginSummary, TabInfo,
+    WindowInfo,
+};
 
 mod downloads;
+mod passwords;
 mod windows;
 
 use windows::Windows;
@@ -193,6 +197,31 @@ pub(crate) enum Request {
         query: String,
         limit: usize,
         reply: Reply<Vec<Bookmark>>,
+    },
+    SaveLogin {
+        view: ViewId,
+        url: String,
+        username: String,
+        password: String,
+        reply: Reply<bool>,
+    },
+    LoginsFor {
+        view: ViewId,
+        url: String,
+        reply: Reply<Vec<LoginEntry>>,
+    },
+    LoginPassword {
+        view: ViewId,
+        id: i64,
+        url: String,
+        reply: Reply<Option<String>>,
+    },
+    SavedLogins {
+        reply: Reply<Vec<LoginSummary>>,
+    },
+    DeleteLogin {
+        id: i64,
+        reply: Reply<()>,
     },
     SearchEngine {
         reply: Reply<SearchChoice>,
@@ -419,6 +448,8 @@ pub(crate) struct Actor {
     /// Addresses that have at least one bookmark (kept in step with storage so
     /// the tab list never queries the database).
     bookmarked: HashSet<String>,
+    /// The password key, loaded from the key store on the first password call.
+    password_key: Option<core_passwords::Key>,
     /// Current tab list for [`crate::BrowserHandle::watch_tabs`].
     tabs_tx: watch::Sender<Vec<TabInfo>>,
 }
@@ -467,6 +498,7 @@ impl Actor {
             muted: HashSet::new(),
             fullscreen: HashSet::new(),
             bookmarked: bookmarked_set(&storage),
+            password_key: None,
             tabs_tx: watch::channel(Vec::new()).0,
             config,
             search,
@@ -1288,6 +1320,32 @@ impl Actor {
             } => {
                 let result = self.storage.search_bookmarks(&query, limit);
                 let _ = reply.send(result.map_err(AppError::from));
+            }
+            Request::SaveLogin {
+                view,
+                url,
+                username,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(self.save_login(view, &url, &username, &password));
+            }
+            Request::LoginsFor { view, url, reply } => {
+                let _ = reply.send(self.logins_for(view, &url));
+            }
+            Request::LoginPassword {
+                view,
+                id,
+                url,
+                reply,
+            } => {
+                let _ = reply.send(self.login_password(view, id, &url));
+            }
+            Request::SavedLogins { reply } => {
+                let _ = reply.send(self.saved_logins());
+            }
+            Request::DeleteLogin { id, reply } => {
+                let _ = reply.send(self.storage.delete_login(id).map_err(AppError::from));
             }
             Request::SearchEngine { reply } => {
                 let _ = reply.send(Ok(self.search.clone()));

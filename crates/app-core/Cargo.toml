@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 core-downloads.workspace = true
 core-filters.workspace = true
+core-passwords.workspace = true
 core-privacy.workspace = true
 core-resource.workspace = true
 core-storage.workspace = true

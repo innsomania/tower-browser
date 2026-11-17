@@ -7,6 +7,7 @@
 mod bookmarks;
 mod downloads;
 mod history;
+mod logins;
 mod session;
 mod settings;
 
@@ -20,6 +21,7 @@ use thiserror::Error;
 pub use bookmarks::{Bookmark, BookmarkId, BookmarkKind};
 pub use downloads::{DownloadRecord, DownloadState, NewDownload};
 pub use history::HistoryEntry;
+pub use logins::{LoginRow, LoginSummaryRow};
 
 /// Errors returned by [`Storage`].
 #[derive(Debug, Error)]
@@ -66,6 +68,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v2.sql"),
     include_str!("migrations/v3.sql"),
     include_str!("migrations/v4.sql"),
+    include_str!("migrations/v5.sql"),
 ];
 
 fn schema_version() -> i64 {
@@ -251,7 +254,7 @@ mod tests {
         }
         let (s, report) = Storage::open(&db).unwrap();
         assert!(report.recovered_from.is_none());
-        assert_eq!(version(&s), 4);
+        assert_eq!(version(&s), 5);
         let n: i64 = s
             .conn
             .query_row("SELECT count(*) FROM urls", [], |r| r.get(0))
@@ -280,7 +283,7 @@ mod tests {
         }
         let (s, report) = Storage::open(&db).unwrap();
         assert!(report.recovered_from.is_none());
-        assert_eq!(version(&s), 4);
+        assert_eq!(version(&s), 5);
         let n: i64 = s
             .conn
             .query_row("SELECT count(*) FROM urls", [], |r| r.get(0))
@@ -291,15 +294,15 @@ mod tests {
     }
 
     #[test]
-    fn too_new_boundary_with_four_migrations() {
-        assert_eq!(schema_version(), 4);
+    fn too_new_boundary_with_five_migrations() {
+        assert_eq!(schema_version(), 5);
         let dir = TempDir::new();
         let db = dir.path().join("o.db");
         {
             let c = Connection::open(&db).unwrap();
-            c.pragma_update(None, "user_version", 5).unwrap();
+            c.pragma_update(None, "user_version", 6).unwrap();
         }
-        assert!(matches!(Storage::open(&db), Err(StorageError::TooNew(5))));
+        assert!(matches!(Storage::open(&db), Err(StorageError::TooNew(6))));
         let db2 = dir.path().join("p.db");
         drop(Storage::open(&db2).unwrap());
         assert!(Storage::open(&db2).is_ok());
