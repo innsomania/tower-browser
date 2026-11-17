@@ -1,7 +1,7 @@
 // Browser top bar (design/tokens.md): a 58 px band with a left pill (the real
 // window buttons, native), a navigation pill (back, forward, reload / stop),
 // a pill of pinned tabs' favicons (only while a tab is pinned), the island in the middle, a round search pill and a round new-tab pill
-// beside it, and a right pill (shield or zoom badge, private-window button, download, menu). The native page view starts
+// beside it, and a right pill (star, shield or zoom badge, private-window button, download, menu). The native page view starts
 // below CHROME_HEIGHT (58 px, mirrored in src/lib.rs).
 //
 // On macOS the window is transparent: the band background and the glass of
@@ -30,7 +30,7 @@ export struct TileItem {
 }
 
 // One row of the suggestion panel (`SuggestWindow`). `kind`: 0 go to address,
-// 1 search, 2 open tab, 3 history, 4 web suggestion (src/suggest.rs).
+// 1 search, 2 open tab, 3 history, 4 web suggestion, 5 bookmark (src/suggest.rs).
 export struct SuggestRow {
     kind: int,
     title: string,
@@ -86,7 +86,7 @@ component SuggestIcon inherits Rectangle {
         image-fit: contain;
     }
     if !root.item.has-icon : Image {
-        source: root.item.kind == 0 ? @image-url("icons/globe.svg") : root.item.kind == 2 ? @image-url("icons/tab.svg") : root.item.kind == 3 ? @image-url("icons/clock.svg") : @image-url("icons/search.svg");
+        source: root.item.kind == 0 ? @image-url("icons/globe.svg") : root.item.kind == 2 ? @image-url("icons/tab.svg") : root.item.kind == 3 ? @image-url("icons/clock.svg") : root.item.kind == 5 ? @image-url("icons/star.svg") : @image-url("icons/search.svg");
         colorize: root.on ? Theme.accent-on : Theme.text;
         image-fit: contain;
         width: 14px;
@@ -534,6 +534,11 @@ export component ShellWindow inherits Window {
     // Zoom of the active tab's site in percent; the right pill shows a badge
     // when it is not 100.
     in property <int> zoom-percent: 100;
+    // The star in the right pill: filled while the active page is bookmarked,
+    // dimmed (and inert) when the page cannot be (about:blank, a data: page,
+    // a protected window).
+    in property <bool> bookmarked: false;
+    in property <bool> can-bookmark: false;
     // The tab menu (right-click on a tile) replaces the island's row while
     // it is open; the labels follow the tab's state.
     in property <bool> menu-open: false;
@@ -634,6 +639,10 @@ export component ShellWindow inherits Window {
     callback find-end();
     // ⌘P prints the active tab.
     callback print();
+    // ⌘D and a click on the star: bookmark the page, or remove its bookmark.
+    callback toggle-bookmark();
+    // ⌘⌥B: opens the address field with the list of all bookmarks.
+    callback show-bookmarks();
     // ⌘+ / ⌘- / ⌘0 and a click on the zoom badge.
     callback zoom-in();
     callback zoom-out();
@@ -713,6 +722,12 @@ export component ShellWindow inherits Window {
                     return accept;
                 }
                 if (event.text == "l" || event.text == "k") { root.start-edit(); return accept; }
+                if (event.modifiers.alt && (event.text == "b" || event.text == "B" || event.text == "∫")) {
+                    root.show-bookmarks();
+                    addr.focus();
+                    return accept;
+                }
+                if (event.text == "d" || event.text == "D") { root.toggle-bookmark(); return accept; }
                 if (event.text == "[") { root.back(); return accept; }
                 if (event.text == "]") { root.forward(); return accept; }
                 if (event.text == "r") { root.reload(); return accept; }
@@ -1015,20 +1030,45 @@ export component ShellWindow inherits Window {
             clicked => { root.new-tab(); }
         }
 
-        // Right pill: shield (or zoom badge), private-window button, download arrow and menu. Only the badge and the private-window button do something yet.
+        // Right pill: star (bookmark), shield (or zoom badge), private-window button, download arrow and menu. Only the star, the badge and the private-window button do something yet.
         Rectangle {
-            x: root.width - 146px;
+            x: root.width - 176px;
             y: 10px;
-            width: 136px;
+            width: 166px;
             height: 38px;
             border-radius: 19px;
             background: Theme.native ? transparent : Theme.glass-solid;
             border-width: Theme.native ? 0px : 1px;
             border-color: Theme.glass-border;
+            // Star: same as Cmd+D. 28 px round hover area around a 15 px icon
+            // (its centre stays 18 px in); filled in the accent color while the
+            // page is bookmarked.
+            Rectangle {
+                x: 4px;
+                y: (parent.height - self.height) / 2;
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: (root.can-bookmark && star-area.has-hover) ? Theme.accent-soft : transparent;
+                Image {
+                    source: root.bookmarked ? @image-url("icons/star-fill.svg") : @image-url("icons/star.svg");
+                    colorize: root.bookmarked ? Theme.accent : Theme.text;
+                    opacity: root.can-bookmark ? 1.0 : 0.35;
+                    image-fit: contain;
+                    width: 15px;
+                    height: 15px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+                star-area := TouchArea {
+                    enabled: root.can-bookmark;
+                    clicked => { root.toggle-bookmark(); }
+                }
+            }
             // Zoom badge: shown while the site is not at 100 %, in place of the
             // shield (which does nothing yet); a click goes back to 100 %.
             if root.zoom-percent != 100 : Rectangle {
-                x: 5px;
+                x: 35px;
                 y: 8px;
                 width: 36px;
                 height: 22px;
@@ -1049,15 +1089,15 @@ export component ShellWindow inherits Window {
                 source: @image-url("icons/shield.svg");
                 colorize: Theme.text;
                 image-fit: contain;
-                x: 15px;
+                x: 45px;
                 y: (parent.height - self.height) / 2;
                 width: 15px;
                 height: 15px;
             }
             // Private window: same as Cmd+Shift+N. 28 px round hover area
-            // around a 15 px icon (the icon's centre stays 51.5 px in).
+            // around a 15 px icon (the icon's centre stays 81.5 px in).
             Rectangle {
-                x: 37.5px;
+                x: 67.5px;
                 y: (parent.height - self.height) / 2;
                 width: 28px;
                 height: 28px;
@@ -1078,7 +1118,7 @@ export component ShellWindow inherits Window {
                 source: @image-url("icons/download.svg");
                 colorize: Theme.text;
                 image-fit: contain;
-                x: 73px;
+                x: 103px;
                 y: (parent.height - self.height) / 2;
                 width: 19px;
                 height: 19px;
@@ -1087,7 +1127,7 @@ export component ShellWindow inherits Window {
                 source: @image-url("icons/dots.svg");
                 colorize: Theme.text;
                 image-fit: contain;
-                x: 106px;
+                x: 136px;
                 y: (parent.height - self.height) / 2;
                 width: 15px;
                 height: 15px;

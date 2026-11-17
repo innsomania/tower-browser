@@ -38,6 +38,10 @@ pub struct TabView {
     pub muted: bool,
     /// The tab's page is in full screen (a video's full-screen button).
     pub fullscreen: bool,
+    /// The tab's address has a bookmark (the star is filled).
+    pub bookmarked: bool,
+    /// The tab is in a protected window, which saves nothing (no bookmarks).
+    pub protected: bool,
 }
 
 impl TabView {
@@ -104,7 +108,19 @@ impl TabView {
             pinned: false,
             muted: false,
             fullscreen: false,
+            bookmarked: false,
+            protected: false,
         }
+    }
+
+    /// Whether the star may be used: a web or local file page in a window
+    /// that saves things (about:blank, data: pages and protected windows no).
+    #[must_use]
+    pub fn can_bookmark(&self) -> bool {
+        !self.protected
+            && ["http://", "https://", "file://"]
+                .iter()
+                .any(|p| self.url.starts_with(p))
     }
 }
 
@@ -265,6 +281,8 @@ pub enum Command {
         tab: TabId,
         muted: bool,
     },
+    /// The star (⌘D): bookmark the tab's page, or remove its bookmark.
+    ToggleBookmark(TabId),
     /// Change the zoom of the tab's site.
     Zoom {
         tab: TabId,
@@ -832,6 +850,27 @@ impl ViewModel {
             Some(tab) => vec![Command::Print(tab)],
             None => Vec::new(),
         }
+    }
+
+    // ---- bookmarks ----
+
+    /// ⌘D or a click on the star: bookmarks the active page, or removes its
+    /// bookmark. Nothing for a page that cannot be bookmarked.
+    pub fn toggle_bookmark(&mut self) -> Vec<Command> {
+        match self.active_tab() {
+            Some(tab) if tab.can_bookmark() => vec![Command::ToggleBookmark(tab.id)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the active page is bookmarked (the star is filled).
+    pub fn is_bookmarked(&self) -> bool {
+        self.active_tab().is_some_and(|t| t.bookmarked)
+    }
+
+    /// Whether the star of the active page is usable.
+    pub fn can_bookmark(&self) -> bool {
+        self.active_tab().is_some_and(TabView::can_bookmark)
     }
 
     // ---- zoom ----
@@ -1694,6 +1733,31 @@ mod tests {
             ..tab(1, "https://a.example/")
         }));
         assert_eq!(vm.zoom_percent(), 150);
+    }
+
+    #[test]
+    fn the_star_follows_the_active_page_and_only_web_pages_can_use_it() {
+        let mut vm = ViewModel::new();
+        assert!(vm.toggle_bookmark().is_empty());
+        assert!(!vm.can_bookmark() && !vm.is_bookmarked());
+        open(&mut vm, 1, "about:blank", true);
+        assert!(!vm.can_bookmark());
+        assert!(vm.toggle_bookmark().is_empty());
+        vm.apply(Update::TabChanged(TabView {
+            bookmarked: true,
+            ..tab(1, "https://a.example/")
+        }));
+        assert!(vm.can_bookmark() && vm.is_bookmarked());
+        assert_eq!(vm.toggle_bookmark(), vec![Command::ToggleBookmark(1)]);
+        // A protected window saves nothing: the star is inert there.
+        vm.apply(Update::TabChanged(TabView {
+            protected: true,
+            ..tab(1, "https://a.example/")
+        }));
+        assert!(!vm.can_bookmark());
+        assert!(vm.toggle_bookmark().is_empty());
+        vm.apply(Update::TabChanged(tab(1, "data:text/html,warning")));
+        assert!(!vm.can_bookmark());
     }
 
     // ---- B9: pin, mute, move, reopen, menu ----

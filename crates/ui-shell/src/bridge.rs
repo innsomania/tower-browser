@@ -73,6 +73,8 @@ fn tab_view(info: &TabInfo) -> TabView {
         pinned: info.pinned,
         muted: info.muted,
         fullscreen: info.fullscreen,
+        bookmarked: info.bookmarked,
+        protected: info.protected,
     }
 }
 
@@ -354,6 +356,7 @@ async fn execute(
         } => handle.find(to_core(tab), &text, forward, find_next).await,
         Command::StopFinding(id) => handle.stop_finding(to_core(id)).await,
         Command::Print(id) => handle.print(to_core(id)).await,
+        Command::ToggleBookmark(id) => handle.toggle_bookmark(to_core(id)).await.map(|_| ()),
         Command::Zoom { tab, action } => handle.zoom(to_core(tab), action).await,
         Command::ReopenClosed => match window {
             Some(window) => handle.reopen_closed_tab_in(window).await.map(|_| ()),

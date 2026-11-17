@@ -25,7 +25,7 @@
 //! Cmd+N new window, Cmd+Shift+N private window, Cmd+Shift+W close the window (the last one quits; the
 //! window you press it in is the one that acts), Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
 //! find bar replaces the island; Enter / Cmd+G next, Shift+Enter / Shift+Cmd+G previous, Esc or ✕
-//! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset, Cmd+P print (system print dialog), Cmd+Shift+T reopen the last closed tab (zoom is per site; a badge in the
+//! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset, Cmd+P print (system print dialog), Cmd+Shift+T reopen the last closed tab, Cmd+D bookmark the page (again: remove the bookmark; the star at the left end of the right pill shows and does the same, dimmed on pages that cannot be bookmarked and in protected windows), Cmd+Option+B address field with the list of all bookmarks (the field emptied shows it too) (zoom is per site; a badge in the
 //! right pill shows a level other than 100 % and a click on it resets).
 //!
 //! Tiles: a drag moves a tile (and its tabs) along the island, a right-click opens the tab menu in
@@ -40,7 +40,7 @@
 //! nothing of it is saved or restored (see `app_core`). The red close button closes only that window, except the
 //! last one, which ends the app as before.
 //!
-//! While the address field is open and has text, a panel with suggestions (open tabs, history, the search
+//! While the address field is open and has text, a panel with suggestions (open tabs, bookmarks, history, the search
 //! engine's suggestions) shows above the page, in its own transparent window
 //! (`chrome_native::panel_install`; the window is hidden and detached, and attached to the main window only while rows show); ↑/↓ select, Enter or a click opens, Esc closes. The searches run on
 //! the core thread (`suggest::spawn_worker`), never on the UI thread.

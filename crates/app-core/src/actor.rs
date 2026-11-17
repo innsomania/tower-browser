@@ -7,7 +7,7 @@ use std::sync::Arc;
 use core_filters::{DangerCache, FilterCache, UpdateReport};
 use core_privacy::{PrivacyEngine, PrivacyMode, clean_url};
 use core_resource::{Action, ResourceMode, Snapshot, SystemMemorySource, TabState, plan};
-use core_storage::{BookmarkId, HistoryEntry, Storage};
+use core_storage::{Bookmark, BookmarkId, HistoryEntry, Storage};
 use core_tabs::{Lifecycle, TabError, TabId, TabManager, WindowId};
 use engine_api::{
     BrowserEngine, EngineCommand, EngineError, EngineEvent, MemoryReport, Url, ViewId,
@@ -167,6 +167,18 @@ pub(crate) enum Request {
         title: String,
         url: Url,
         reply: Reply<BookmarkId>,
+    },
+    ToggleBookmark {
+        id: TabId,
+        reply: Reply<bool>,
+    },
+    Bookmarks {
+        reply: Reply<Vec<Bookmark>>,
+    },
+    SearchBookmarks {
+        query: String,
+        limit: usize,
+        reply: Reply<Vec<Bookmark>>,
     },
     SearchEngine {
         reply: Reply<SearchChoice>,
@@ -390,6 +402,9 @@ pub(crate) struct Actor {
     /// Views whose page is in full screen. Only an active tab stays in it
     /// (see [`Actor::sync_fullscreen`]).
     fullscreen: HashSet<ViewId>,
+    /// Addresses that have at least one bookmark (kept in step with storage so
+    /// the tab list never queries the database).
+    bookmarked: HashSet<String>,
     /// Current tab list for [`crate::BrowserHandle::watch_tabs`].
     tabs_tx: watch::Sender<Vec<TabInfo>>,
 }
@@ -437,6 +452,7 @@ impl Actor {
             closed: VecDeque::new(),
             muted: HashSet::new(),
             fullscreen: HashSet::new(),
+            bookmarked: bookmarked_set(&storage),
             tabs_tx: watch::channel(Vec::new()).0,
             config,
             search,
@@ -1221,6 +1237,21 @@ impl Actor {
             Request::AddBookmark { title, url, reply } => {
                 let at = (self.config.clock)();
                 let result = self.storage.add_bookmark(None, &title, &url, at);
+                self.refresh_bookmarked();
+                let _ = reply.send(result.map_err(AppError::from));
+            }
+            Request::ToggleBookmark { id, reply } => {
+                let _ = reply.send(self.toggle_bookmark(id));
+            }
+            Request::Bookmarks { reply } => {
+                let _ = reply.send(self.storage.all_bookmarks().map_err(AppError::from));
+            }
+            Request::SearchBookmarks {
+                query,
+                limit,
+                reply,
+            } => {
+                let result = self.storage.search_bookmarks(&query, limit);
                 let _ = reply.send(result.map_err(AppError::from));
             }
             Request::SearchEngine { reply } => {
@@ -1434,6 +1465,48 @@ impl Actor {
         executed.and(saved).map(|()| id)
     }
 
+    /// Reloads the set of bookmarked addresses from storage.
+    fn refresh_bookmarked(&mut self) {
+        self.bookmarked = bookmarked_set(&self.storage);
+    }
+
+    /// The star of a tab: adds a bookmark for the tab's page, or removes every
+    /// bookmark with that exact address. Returns whether the page is
+    /// bookmarked afterwards.
+    ///
+    /// Only `http`, `https` and `file` pages can be bookmarked, and a protected
+    /// window saves nothing, so it is refused. A private window may bookmark:
+    /// it is the user's own explicit action. History is not touched.
+    fn toggle_bookmark(&mut self, id: TabId) -> Result<bool, AppError> {
+        if self.windows.is_protected_view(id.view()) {
+            return Err(AppError::NotBookmarkable(
+                "a protected window saves nothing".into(),
+            ));
+        }
+        let tab = self.windows.tab(id).ok_or(TabError::UnknownTab(id))?;
+        let (url, title) = (tab.url.clone(), tab.title.trim().to_owned());
+        if !bookmarkable(&url) {
+            return Err(AppError::NotBookmarkable(url.to_string()));
+        }
+        let existing = self.storage.bookmarks_for_url(&url)?;
+        let now = existing.is_empty();
+        if now {
+            let title = if title.is_empty() {
+                short_url(&url)
+            } else {
+                title
+            };
+            let at = (self.config.clock)();
+            self.storage.add_bookmark(None, &title, &url, at)?;
+        } else {
+            for b in existing {
+                self.storage.delete_bookmark(b.id)?;
+            }
+        }
+        self.refresh_bookmarked();
+        Ok(now)
+    }
+
     fn tab_infos(&self) -> Vec<TabInfo> {
         self.windows
             .all()
@@ -1458,6 +1531,7 @@ impl Actor {
                 find: self.find.get(&t.id.view()).copied(),
                 muted: self.muted.contains(&t.id.view()),
                 fullscreen: self.fullscreen.contains(&t.id.view()),
+                bookmarked: self.bookmarked.contains(t.url.as_str()),
             })
             .collect()
     }
@@ -1588,4 +1662,28 @@ impl Actor {
             eprintln!("oxira: recording history failed: {err}");
         }
     }
+}
+
+/// Whether a page can be bookmarked: web and local file pages only (not
+/// `about:blank`, `data:` pages such as the dangerous-site warning, or engine
+/// pages).
+fn bookmarkable(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https" | "file")
+}
+
+/// A short readable form of an address, used when a page has no title.
+fn short_url(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    let path = url.path().trim_end_matches('/');
+    format!("{host}{path}")
+}
+
+/// Addresses of all stored bookmarks.
+fn bookmarked_set(storage: &Storage) -> HashSet<String> {
+    storage
+        .all_bookmarks()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|b| b.url.map(|u| u.to_string()))
+        .collect()
 }

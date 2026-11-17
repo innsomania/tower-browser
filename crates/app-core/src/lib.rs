@@ -61,7 +61,9 @@ pub use core_resource::{
     Action, FixedSource, ModeParams, ParseModeError, ResourceMode, SysinfoSource, SystemMemory,
     SystemMemorySource,
 };
-pub use core_storage::{BookmarkId, DownloadState, HistoryEntry, StorageError};
+pub use core_storage::{
+    Bookmark, BookmarkId, BookmarkKind, DownloadState, HistoryEntry, StorageError,
+};
 pub use core_tabs::{Lifecycle, TabError, TabId, WindowId};
 pub use engine_api::{
     BrowserEngine, DownloadId, EngineError, EventSink, MemoryReport, ProcessKind, ProcessMemory,
@@ -122,6 +124,9 @@ pub enum AppError {
     /// A protected window only opens `http` and `https` addresses.
     #[error("not a web address: {0}")]
     NotWebAddress(String),
+    /// The page cannot be bookmarked (not a web or file page, or a protected window).
+    #[error("cannot bookmark: {0}")]
+    NotBookmarkable(String),
     /// The browser was shut down.
     #[error("browser is closed")]
     Closed,
@@ -251,6 +256,8 @@ pub struct TabInfo {
     /// in full screen: leaving the tab (switch, close) ends it, and the
     /// engine is told to make the page leave full screen.
     pub fullscreen: bool,
+    /// Whether the tab's current address has a bookmark (the star is filled).
+    pub bookmarked: bool,
 }
 
 /// Public view of one window.
@@ -704,6 +711,49 @@ impl BrowserHandle {
         let url = url.clone();
         self.call(|reply| Request::AddBookmark { title, url, reply })
             .await
+    }
+
+    /// The star of a tab (Cmd+D): bookmarks the tab's page at the root level,
+    /// or removes every bookmark with that exact address when it already has
+    /// one. Returns whether the page is bookmarked afterwards. The tab's
+    /// [`TabInfo::bookmarked`] follows.
+    ///
+    /// Only `http`, `https` and `file` pages qualify; a private window may
+    /// bookmark, a protected window is refused and writes nothing.
+    ///
+    /// # Errors
+    /// [`AppError::NotBookmarkable`], [`AppError::Tab`], [`AppError::Storage`]
+    /// or [`AppError::Closed`].
+    pub async fn toggle_bookmark(&self, tab: TabId) -> Result<bool, AppError> {
+        self.call(|reply| Request::ToggleBookmark { id: tab, reply })
+            .await
+    }
+
+    /// All bookmarks (folders skipped, nesting flattened), newest first.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn bookmarks(&self) -> Result<Vec<Bookmark>, AppError> {
+        self.call(|reply| Request::Bookmarks { reply }).await
+    }
+
+    /// Bookmarks whose title or address contains `query` (case-insensitive),
+    /// newest first, at most `limit`.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn search_bookmarks(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Bookmark>, AppError> {
+        let query = query.to_owned();
+        self.call(|reply| Request::SearchBookmarks {
+            query,
+            limit,
+            reply,
+        })
+        .await
     }
 
     /// All built-in search engines.

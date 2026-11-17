@@ -13,7 +13,9 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("oxira-ui-suggest-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("oxira-ui-suggest-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
@@ -68,6 +70,7 @@ async fn worker_answers_history_then_web_and_drops_superseded_requests() {
             seq,
             entries,
             engine,
+            ..
         } => {
             assert_eq!(seq, 1);
             assert_eq!(engine, "Mine");
@@ -110,3 +113,70 @@ async fn worker_answers_history_then_web_and_drops_superseded_requests() {
 }
 
 use std::sync::Arc;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_answers_bookmarks_for_text_and_lists_them_for_empty_text() {
+    let dir = TempDir::new();
+    let mut config = BrowserConfig::new(dir.0.clone());
+    config.filter_auto_update = false;
+    config.resource_tick = None;
+    let (handle, _) = Browser::start(config, |s| Arc::new(MockEngine::new(s)))
+        .await
+        .unwrap();
+    handle
+        .set_search_engine(SearchChoice::Custom {
+            name: "Mine".into(),
+            template: "https://x.test/?q={}".into(),
+        })
+        .await
+        .unwrap();
+    for (title, url) in [
+        ("Rust Book", "https://doc.rust-lang.org/book/"),
+        ("Example", "https://example.com/"),
+    ] {
+        handle
+            .add_bookmark(title, &app_core::Url::parse(url).unwrap())
+            .await
+            .unwrap();
+    }
+    let (tx, rx) = mpsc::channel();
+    let worker = spawn_worker(handle.clone(), move |reply| {
+        let _ = tx.send(reply);
+    });
+    let next = |rx: &mpsc::Receiver<Reply>| {
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("the worker answers")
+    };
+
+    worker.send(request(1, "RUST book"));
+    match next(&rx) {
+        Reply::History { seq, bookmarks, .. } => {
+            assert_eq!(seq, 1);
+            // Found by the first word; the panel filters by every word.
+            assert_eq!(bookmarks.len(), 1);
+            assert_eq!(bookmarks[0].title, "Rust Book");
+        }
+        other => panic!("expected history, got {other:?}"),
+    }
+
+    // Empty text: every bookmark, and no web request at all.
+    worker.send(request(2, ""));
+    loop {
+        match next(&rx) {
+            Reply::History {
+                seq: 2,
+                bookmarks,
+                entries,
+                ..
+            } => {
+                assert_eq!(bookmarks.len(), 2);
+                assert!(entries.is_empty());
+                break;
+            }
+            Reply::Web { seq: 1, .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
+    handle.shutdown().await.unwrap();
+}

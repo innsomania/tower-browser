@@ -233,6 +233,43 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows.into_iter().flatten().collect())
     }
+
+    /// Every bookmark (folders are skipped, nesting is flattened), newest first.
+    pub fn all_bookmarks(&self) -> Result<Vec<Bookmark>, StorageError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLS} FROM bookmarks WHERE kind = 'bookmark'
+             ORDER BY created_at DESC, id DESC"
+        ))?;
+        let rows = stmt
+            .query_map([], map_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows.into_iter().flatten().collect())
+    }
+
+    /// Bookmarks whose title or address contains `query` (case-insensitive),
+    /// newest first, at most `limit`. Folders are never returned; an empty
+    /// (or blank) query matches nothing.
+    pub fn search_bookmarks(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Bookmark>, StorageError> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .all_bookmarks()?
+            .into_iter()
+            .filter(|b| {
+                b.title.to_lowercase().contains(&needle)
+                    || b.url
+                        .as_ref()
+                        .is_some_and(|u| u.as_str().to_lowercase().contains(&needle))
+            })
+            .take(limit)
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -386,5 +423,49 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn search_matches_title_and_url_case_insensitively() {
+        let mut s = Storage::open_in_memory().unwrap();
+        let f = s.add_folder(None, "Rust folder", 1).unwrap();
+        s.add_bookmark(Some(f), "Rust Book", &u("https://doc.example/book"), 10)
+            .unwrap();
+        s.add_bookmark(None, "Other", &u("https://RUSTlang.example/x"), 20)
+            .unwrap();
+        s.add_bookmark(None, "Unrelated", &u("https://c.example/"), 30)
+            .unwrap();
+        let hits = s.search_bookmarks("rUsT", 10).unwrap();
+        let titles: Vec<_> = hits.iter().map(|b| b.title.as_str()).collect();
+        // Folder title matches but folders are skipped; newest first.
+        assert_eq!(titles, ["Other", "Rust Book"]);
+        assert!(s.search_bookmarks("  ", 10).unwrap().is_empty());
+        assert!(s.search_bookmarks("zzz", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_respects_limit_and_all_is_newest_first() {
+        let mut s = Storage::open_in_memory().unwrap();
+        let f = s.add_folder(None, "f", 1).unwrap();
+        for (i, t) in ["a", "b", "c"].iter().enumerate() {
+            let parent = if i == 1 { Some(f) } else { None };
+            s.add_bookmark(
+                parent,
+                t,
+                &u(&format!("https://x.example/{t}")),
+                10 + i as i64,
+            )
+            .unwrap();
+        }
+        let all: Vec<_> = s
+            .all_bookmarks()
+            .unwrap()
+            .into_iter()
+            .map(|b| b.title)
+            .collect();
+        assert_eq!(all, ["c", "b", "a"]);
+        let hits = s.search_bookmarks("x.example", 2).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "c");
     }
 }

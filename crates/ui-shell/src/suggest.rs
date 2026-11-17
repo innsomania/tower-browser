@@ -5,9 +5,17 @@
 //!
 //! Rows, in this order, at most [`MAX_ROWS`]:
 //! 1. the "what Enter does" row: go to the address, or search for the text;
-//! 2. open tabs that match ("Switch to tab"), at most 3 unless room is left;
-//! 3. history matches, best first, never an address that a tab already shows;
-//! 4. the chosen search engine's suggestions (search rows).
+//! 2. open tabs that match ("Switch to tab"), at most 3 unless room is left,
+//!    never a page that a matching bookmark shows;
+//! 3. bookmarks that match, newest first, at most 3 unless room is left (a
+//!    bookmarked address shows once, as a bookmark row);
+//! 4. history matches, best first, never an address that a tab or a bookmark
+//!    already shows;
+//! 5. the chosen search engine's suggestions (search rows).
+//!
+//! With the address field empty (the text deleted, or Cmd+Option+B) there is
+//! no first row: the panel lists all bookmarks, newest first, up to
+//! [`MAX_ROWS`] ([`Panel::show_all`]); ↑/↓ and Enter work on those rows.
 //!
 //! Answers carry the sequence number of the text they were asked for; the
 //! panel drops an answer whose number is not the latest ([`Panel::on_history`],
@@ -17,7 +25,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use app_core::{BrowserHandle, HistoryEntry, input_is_address};
+use app_core::{Bookmark, BrowserHandle, HistoryEntry, input_is_address};
 use engine_api::Favicon;
 use tokio::sync::watch;
 
@@ -25,10 +33,12 @@ use crate::view_model::{TabId, TabView, short_domain};
 
 /// Most rows the panel shows.
 pub const MAX_ROWS: usize = 8;
-/// Open-tab and history rows are limited to this many each while others wait for room.
+/// Open-tab, bookmark and history rows are limited to this many each while others wait for room.
 const SOFT_CAP: usize = 3;
 /// How many history matches the worker asks for.
 pub const HISTORY_LIMIT: usize = 20;
+/// How many bookmark matches the worker asks for.
+pub const BOOKMARK_LIMIT: usize = 20;
 /// Quiet time after the last keystroke before a web request is sent.
 pub const DEBOUNCE: Duration = Duration::from_millis(150);
 
@@ -41,6 +51,8 @@ pub enum RowKind {
     Search,
     /// An open tab: Enter switches to it.
     Tab,
+    /// A bookmarked page: Enter opens it in the current tab.
+    Bookmark,
     /// A page from the history.
     History,
     /// A suggestion of the search engine.
@@ -89,13 +101,25 @@ pub struct Request {
     pub text: String,
 }
 
+/// The local part of an answer: what the history and the bookmarks hold for
+/// the text, and the chosen search engine's name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Local {
+    pub entries: Vec<HistoryEntry>,
+    pub bookmarks: Vec<Bookmark>,
+    pub engine: String,
+}
+
 /// An answer from the worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
-    /// History matches (local, fast) and the name of the chosen search engine.
+    /// History and bookmark matches (local, fast) and the name of the chosen
+    /// search engine. For empty text `bookmarks` holds every bookmark and
+    /// `entries` is empty.
     History {
         seq: u64,
         entries: Vec<HistoryEntry>,
+        bookmarks: Vec<Bookmark>,
         engine: String,
     },
     /// The search engine's suggestions (may be empty).
@@ -203,6 +227,7 @@ pub struct Sources<'a> {
     pub tabs: &'a [TabView],
     pub active: Option<TabId>,
     pub history: &'a [HistoryEntry],
+    pub bookmarks: &'a [Bookmark],
     pub web: &'a [String],
     /// Display name of the chosen search engine.
     pub engine: &'a str,
@@ -247,15 +272,72 @@ fn enter_row(text: &str, engine: &str) -> Row {
     }
 }
 
-/// The rows for the typed `text`; empty text gives none.
+/// One bookmark as a row.
+fn bookmark_row(b: &Bookmark, tabs: &[TabView]) -> Option<Row> {
+    let url = b.url.as_ref()?.as_str();
+    let title = b.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(Row {
+        kind: RowKind::Bookmark,
+        title: if title.is_empty() {
+            short_url(url)
+        } else {
+            title
+        },
+        subtitle: short_url(url),
+        hint: "Bookmark".to_owned(),
+        fill: url.to_owned(),
+        action: Action::Open(url.to_owned()),
+        favicon: favicon_for(url, tabs),
+    })
+}
+
+/// Bookmarks newest first (the order of the list and of the group).
+fn newest_first(bookmarks: &[Bookmark]) -> Vec<&Bookmark> {
+    let mut all: Vec<&Bookmark> = bookmarks.iter().collect();
+    all.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+    all
+}
+
+/// The rows for the typed `text`. Empty text lists all bookmarks, newest
+/// first, up to [`MAX_ROWS`], with no first row.
 #[must_use]
 pub fn build_rows(text: &str, src: &Sources) -> Vec<Row> {
     let text = text.trim();
     if text.is_empty() {
-        return Vec::new();
+        let mut seen = HashSet::new();
+        return newest_first(src.bookmarks)
+            .into_iter()
+            .filter(|b| {
+                b.url
+                    .as_ref()
+                    .is_some_and(|u| seen.insert(same_address_key(u.as_str())))
+            })
+            .filter_map(|b| bookmark_row(b, src.tabs))
+            .take(MAX_ROWS)
+            .collect();
     }
     let first = enter_row(text, src.engine);
     let typed_key = same_address_key(text);
+
+    // Bookmarks that match, newest first, one per address, nothing the first
+    // row opens.
+    let mut bm_seen: HashSet<String> = HashSet::new();
+    if matches!(first.kind, RowKind::Go) {
+        bm_seen.insert(typed_key.clone());
+    }
+    let bookmarks: Vec<&Bookmark> = newest_first(src.bookmarks)
+        .into_iter()
+        .filter(|b| {
+            b.url.as_ref().is_some_and(|u| {
+                matches_all(text, &[&b.title, u.as_str()])
+                    && bm_seen.insert(same_address_key(u.as_str()))
+            })
+        })
+        .collect();
+    let bookmarked: HashSet<String> = bookmarks
+        .iter()
+        .filter_map(|b| b.url.as_ref().map(|u| same_address_key(u.as_str())))
+        .collect();
 
     // Open tabs that match, the active one left out; a title or site that
     // starts with the first word comes first.
@@ -265,6 +347,7 @@ pub fn build_rows(text: &str, src: &Sources) -> Vec<Row> {
         .iter()
         .filter(|t| Some(t.id) != src.active && !t.url.is_empty())
         .filter(|t| matches_all(text, &[&t.display_title(), &t.url]))
+        .filter(|t| !bookmarked.contains(&same_address_key(&t.url)))
         .collect();
     tabs.sort_by_key(|t| {
         let starts = t.display_title().to_lowercase().starts_with(&first_word)
@@ -272,8 +355,10 @@ pub fn build_rows(text: &str, src: &Sources) -> Vec<Row> {
         !starts
     });
 
-    // History: best first, nothing a tab already shows, nothing the first row opens.
+    // History: best first, nothing a tab or a bookmark already shows, nothing
+    // the first row opens.
     let mut seen: HashSet<String> = src.tabs.iter().map(|t| same_address_key(&t.url)).collect();
+    seen.extend(bookmarked);
     if matches!(first.kind, RowKind::Go) {
         seen.insert(typed_key);
     }
@@ -296,13 +381,23 @@ pub fn build_rows(text: &str, src: &Sources) -> Vec<Row> {
         .filter(|w| said.insert(w.trim().to_lowercase()))
         .collect();
 
-    // Room: 7 rows after the first. Tabs and history up to 3 each, web gets the
-    // rest, then unused room goes back to history and tabs.
+    // Room: 7 rows after the first. Tabs, bookmarks and history up to 3 each
+    // (in that order, while room lasts), web gets the rest, then unused room
+    // goes back to bookmarks, history and tabs.
     let room = MAX_ROWS - 1;
-    let mut take_tabs = tabs.len().min(SOFT_CAP);
-    let mut take_history = history.len().min(SOFT_CAP);
-    let take_web = web.len().min(room - take_tabs - take_history);
-    let mut spare = room - take_tabs - take_history - take_web;
+    let mut take_tabs = tabs.len().min(SOFT_CAP).min(room);
+    let mut take_bookmarks = bookmarks.len().min(SOFT_CAP).min(room - take_tabs);
+    let mut take_history = history
+        .len()
+        .min(SOFT_CAP)
+        .min(room - take_tabs - take_bookmarks);
+    let take_web = web
+        .len()
+        .min(room - take_tabs - take_bookmarks - take_history);
+    let mut spare = room - take_tabs - take_bookmarks - take_history - take_web;
+    let more = spare.min(bookmarks.len() - take_bookmarks);
+    take_bookmarks += more;
+    spare -= more;
     let more = spare.min(history.len() - take_history);
     take_history += more;
     spare -= more;
@@ -319,6 +414,9 @@ pub fn build_rows(text: &str, src: &Sources) -> Vec<Row> {
             action: Action::Switch(t.id),
             favicon: t.favicon.clone(),
         });
+    }
+    for b in bookmarks.into_iter().take(take_bookmarks) {
+        rows.extend(bookmark_row(b, src.tabs));
     }
     for h in history.into_iter().take(take_history) {
         let url = h.url.as_str();
@@ -360,6 +458,7 @@ pub struct Panel {
     seq: u64,
     engine: String,
     history: Vec<HistoryEntry>,
+    bookmarks: Vec<Bookmark>,
     web: Vec<String>,
     rows: Vec<Row>,
     selected: usize,
@@ -430,6 +529,7 @@ impl Panel {
         self.seq += 1;
         self.typed = text.to_owned();
         self.history.clear();
+        self.bookmarks.clear();
         let prefix = text.to_lowercase();
         self.web.retain(|w| w.to_lowercase().starts_with(&prefix));
         self.selected = 0;
@@ -441,6 +541,32 @@ impl Panel {
         })
     }
 
+    /// The address field is empty (text deleted, or Cmd+Option+B): shows the
+    /// list of all bookmarks, newest first. Returns the query for the worker.
+    /// Rows appear when its answer arrives.
+    pub fn show_all(&mut self, tabs: &[TabView], active: Option<TabId>, now_ms: i64) -> Request {
+        self.open = true;
+        self.seq += 1;
+        self.typed.clear();
+        self.history.clear();
+        self.bookmarks.clear();
+        self.web.clear();
+        self.selected = 0;
+        self.hovered = None;
+        self.rebuild(tabs, active, now_ms);
+        Request {
+            seq: self.seq,
+            text: String::new(),
+        }
+    }
+
+    /// Whether the panel shows the bookmark list (open, nothing typed): there
+    /// is no first row, so the selection works on the rows themselves.
+    #[must_use]
+    pub fn is_list(&self) -> bool {
+        self.open && self.typed.is_empty()
+    }
+
     /// Hides the panel and forgets everything (Esc, Enter, focus loss, tab switch).
     /// Answers still on their way are dropped, because the sequence moves on.
     pub fn close(&mut self) {
@@ -450,6 +576,7 @@ impl Panel {
         self.open = false;
         self.typed.clear();
         self.history.clear();
+        self.bookmarks.clear();
         self.web.clear();
         self.rows.clear();
         self.selected = 0;
@@ -467,8 +594,7 @@ impl Panel {
     pub fn on_history(
         &mut self,
         seq: u64,
-        entries: Vec<HistoryEntry>,
-        engine: String,
+        local: Local,
         tabs: &[TabView],
         active: Option<TabId>,
         now_ms: i64,
@@ -476,8 +602,9 @@ impl Panel {
         if !self.open || seq != self.seq {
             return false;
         }
-        self.history = entries;
-        self.engine = engine;
+        self.history = local.entries;
+        self.bookmarks = local.bookmarks;
+        self.engine = local.engine;
         self.rebuild(tabs, active, now_ms);
         true
     }
@@ -507,6 +634,7 @@ impl Panel {
             tabs,
             active,
             history: &self.history,
+            bookmarks: &self.bookmarks,
             web: &self.web,
             engine: &self.engine,
             now_ms,
@@ -545,7 +673,7 @@ impl Panel {
     #[must_use]
     pub fn field_text(&self) -> String {
         match self.rows.get(self.selected) {
-            Some(row) if self.selected > 0 => row.fill.clone(),
+            Some(row) if self.selected > 0 || self.is_list() => row.fill.clone(),
             _ => self.typed.clone(),
         }
     }
@@ -559,7 +687,7 @@ impl Panel {
     /// submitted as typed (the normal Enter rules), on another row the row decides.
     #[must_use]
     pub fn choose(&self, field: &str) -> Choice {
-        if self.open && self.selected > 0 {
+        if self.open && (self.selected > 0 || self.is_list()) && !self.rows.is_empty() {
             return self.choose_row(self.selected, field);
         }
         Choice::Open(field.to_owned())
@@ -622,15 +750,35 @@ async fn answer(
     sink: &impl Fn(Reply),
 ) {
     let seq = request.seq;
+    // The empty text is the bookmark list: local and quick, no web request.
+    if request.text.trim().is_empty() {
+        if let Ok(bookmarks) = handle.bookmarks().await {
+            let engine = handle.search_engine().await.map(|c| c.name());
+            sink(Reply::History {
+                seq,
+                entries: Vec::new(),
+                bookmarks,
+                engine: engine.unwrap_or_default(),
+            });
+        }
+        return;
+    }
     // History is a quick local query, so it is not cancelled.
     if let Ok(entries) = handle.search_history(&request.text, HISTORY_LIMIT).await {
         let engine = match handle.search_engine().await {
             Ok(choice) => choice.name(),
             Err(_) => String::new(),
         };
+        // Matched by the first word; the panel filters by all of them.
+        let word = request.text.split_whitespace().next().unwrap_or_default();
+        let bookmarks = handle
+            .search_bookmarks(word, BOOKMARK_LIMIT)
+            .await
+            .unwrap_or_default();
         sink(Reply::History {
             seq,
             entries,
+            bookmarks,
             engine,
         });
     }
@@ -683,6 +831,29 @@ mod tests {
         history: &[HistoryEntry],
         web: &[&str],
     ) -> Vec<Row> {
+        rows_with(text, tabs, active, history, &[], web)
+    }
+
+    fn mark(id: i64, title: &str, url: &str, created_at: i64) -> Bookmark {
+        Bookmark {
+            id: app_core::BookmarkId(id),
+            parent: None,
+            kind: app_core::BookmarkKind::Bookmark,
+            title: title.into(),
+            url: Some(Url::parse(url).unwrap()),
+            position: 0,
+            created_at,
+        }
+    }
+
+    fn rows_with(
+        text: &str,
+        tabs: &[TabView],
+        active: Option<TabId>,
+        history: &[HistoryEntry],
+        bookmarks: &[Bookmark],
+        web: &[&str],
+    ) -> Vec<Row> {
         let web: Vec<String> = web.iter().map(|s| (*s).to_owned()).collect();
         build_rows(
             text,
@@ -690,6 +861,7 @@ mod tests {
                 tabs,
                 active,
                 history,
+                bookmarks,
                 web: &web,
                 engine: "DuckDuckGo",
                 now_ms: NOW,
@@ -743,9 +915,119 @@ mod tests {
     }
 
     #[test]
-    fn empty_text_has_no_rows() {
+    fn empty_text_has_no_rows_without_bookmarks() {
         assert!(rows("", &[], None, &[], &[]).is_empty());
         assert!(rows("   ", &[], None, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn empty_text_lists_all_bookmarks_newest_first() {
+        let marks = [
+            mark(1, "Old", "https://old.example/", 10),
+            mark(3, "New", "https://new.example/", 30),
+            mark(2, "Mid", "https://mid.example/", 20),
+        ];
+        let r = rows_with("", &[], None, &[], &marks, &["ignored"]);
+        let titles: Vec<_> = r.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["New", "Mid", "Old"]);
+        assert!(r.iter().all(|r| r.kind == RowKind::Bookmark));
+        assert_eq!(r[0].hint, "Bookmark");
+        assert_eq!(r[0].action, Action::Open("https://new.example/".into()));
+        // At most MAX_ROWS rows.
+        let many: Vec<Bookmark> = (0..20)
+            .map(|i| mark(i, "b", &format!("https://x{i}.example/"), i))
+            .collect();
+        assert_eq!(rows_with("", &[], None, &[], &many, &[]).len(), MAX_ROWS);
+    }
+
+    #[test]
+    fn bookmark_group_sits_between_tabs_and_history() {
+        let tabs = [
+            tab(1, "Home", "https://home.test/"),
+            tab(2, "Wiki tab", "https://wiki.test/tab"),
+        ];
+        let marks = [mark(1, "Wiki saved", "https://wiki.test/saved", 5)];
+        let h = [hist("https://wiki.test/history", "Wiki history", 2, NOW)];
+        let r = rows_with("wiki", &tabs, Some(1), &h, &marks, &["wiki web"]);
+        assert_eq!(
+            kinds(&r),
+            [
+                RowKind::Search,
+                RowKind::Tab,
+                RowKind::Bookmark,
+                RowKind::History,
+                RowKind::Web
+            ]
+        );
+        assert_eq!(r[2].hint, "Bookmark");
+        assert_eq!(r[2].fill, "https://wiki.test/saved");
+    }
+
+    #[test]
+    fn a_bookmarked_address_shows_once_as_a_bookmark() {
+        let tabs = [
+            tab(1, "Home", "https://home.test/"),
+            tab(2, "Wiki", "https://wiki.test/page"),
+        ];
+        let marks = [
+            mark(1, "Wiki", "https://wiki.test/page", 5),
+            mark(2, "Wiki again", "https://www.wiki.test/page/", 6),
+        ];
+        let h = [hist("https://wiki.test/page", "Wiki", 9, NOW)];
+        let r = rows_with("wiki", &tabs, Some(1), &h, &marks, &[]);
+        assert_eq!(kinds(&r), [RowKind::Search, RowKind::Bookmark]);
+        assert_eq!(r[1].title, "Wiki again");
+    }
+
+    #[test]
+    fn bookmarks_must_match_every_word_and_keep_the_room_limit() {
+        let marks: Vec<Bookmark> = (0..6)
+            .map(|i| mark(i, "rust page", &format!("https://r{i}.example/"), i))
+            .collect();
+        let r = rows_with("rust page", &[], None, &[], &marks, &[]);
+        // Soft cap 3, then spare room goes back to bookmarks.
+        assert_eq!(r.len(), 1 + 6);
+        assert!(rows_with("rust zzz", &[], None, &[], &marks, &[]).len() == 1);
+        // Tabs, bookmarks and history together never exceed MAX_ROWS.
+        let tabs: Vec<TabView> = (2..8)
+            .map(|i| tab(i, "rust t", &format!("https://t{i}.example/")))
+            .collect();
+        let h: Vec<HistoryEntry> = (0..6)
+            .map(|i| hist(&format!("https://h{i}.example/"), "rust h", 1, NOW))
+            .collect();
+        let r = rows_with("rust", &tabs, Some(1), &h, &marks, &["rust w"]);
+        assert_eq!(r.len(), MAX_ROWS);
+    }
+
+    #[test]
+    fn list_mode_selects_bookmark_rows_and_enter_opens_them() {
+        let tabs = [tab(1, "Home", "https://home.test/")];
+        let mut p = Panel::new();
+        let req = p.show_all(&tabs, Some(1), NOW);
+        assert!(req.text.is_empty() && p.is_list());
+        let marks = vec![
+            mark(1, "A", "https://a.example/", 1),
+            mark(2, "B", "https://b.example/", 2),
+        ];
+        assert!(p.on_history(
+            req.seq,
+            Local {
+                bookmarks: marks,
+                ..Local::default()
+            },
+            &tabs,
+            Some(1),
+            NOW
+        ));
+        assert_eq!(p.rows().len(), 2);
+        // Enter on the first row opens the newest bookmark.
+        assert_eq!(p.choose(""), Choice::Open("https://b.example/".into()));
+        assert_eq!(p.step(1).as_deref(), Some("https://a.example/"));
+        assert_eq!(p.choose(""), Choice::Open("https://a.example/".into()));
+        // A stale answer is dropped; typing leaves list mode.
+        assert!(!p.on_history(req.seq + 99, Local::default(), &tabs, Some(1), NOW));
+        p.type_text("a", &tabs, Some(1), NOW);
+        assert!(!p.is_list());
     }
 
     #[test]
@@ -928,8 +1210,11 @@ mod tests {
         let req = panel.type_text(text, &tabs, Some(1), NOW).unwrap();
         assert!(panel.on_history(
             req.seq,
-            vec![hist("https://wikimedia.org/", "Wikimedia", 3, NOW)],
-            "DuckDuckGo".into(),
+            Local {
+                entries: vec![hist("https://wikimedia.org/", "Wikimedia", 3, NOW)],
+                engine: "DuckDuckGo".into(),
+                ..Local::default()
+            },
             &tabs,
             Some(1),
             NOW,
@@ -960,7 +1245,7 @@ mod tests {
         let old = p.type_text("wi", &tabs, None, NOW).unwrap();
         let new = p.type_text("wik", &tabs, None, NOW).unwrap();
         assert!(!p.on_web(old.seq, vec!["wikipedia".into()], &tabs, None, NOW));
-        assert!(!p.on_history(old.seq, Vec::new(), "X".into(), &tabs, None, NOW));
+        assert!(!p.on_history(old.seq, Local::default(), &tabs, None, NOW));
         assert_eq!(p.rows().len(), 1);
         assert!(p.on_web(new.seq, vec!["wikipedia".into()], &tabs, None, NOW));
         assert_eq!(p.rows().len(), 2);
@@ -1062,8 +1347,11 @@ mod tests {
         // History arrives while the tab row is selected: it stays selected.
         p.on_history(
             req.seq,
-            vec![hist("https://wikimedia.org/", "Wikimedia", 1, NOW)],
-            "DuckDuckGo".into(),
+            Local {
+                entries: vec![hist("https://wikimedia.org/", "Wikimedia", 1, NOW)],
+                engine: "DuckDuckGo".into(),
+                ..Local::default()
+            },
             &tabs,
             Some(1),
             NOW,
@@ -1091,7 +1379,7 @@ mod tests {
         let mut p = Panel::new();
         let req = p.type_text("a", &tabs, None, NOW).unwrap();
         p.close();
-        assert!(!p.on_history(req.seq, Vec::new(), String::new(), &tabs, None, NOW));
+        assert!(!p.on_history(req.seq, Local::default(), &tabs, None, NOW));
         let again = p.type_text("a", &tabs, None, NOW).unwrap();
         assert!(again.seq > req.seq);
     }

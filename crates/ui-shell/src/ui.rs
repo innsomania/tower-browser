@@ -9,7 +9,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use app_core::ZoomAction;
 use engine_api::Favicon;
 
-use crate::suggest::{Choice, Panel, Reply, Request, Row, RowKind};
+use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind};
 use crate::theme::{Palette, Rgba};
 use crate::view_model::{Command, ViewModel};
 
@@ -123,6 +123,29 @@ impl Ctx {
         self.suggest.render();
     }
 
+    /// ⌘⌥B: opens the address field empty, with the list of all bookmarks.
+    fn show_bookmarks(&self) {
+        self.act(|m| {
+            m.begin_edit();
+            m.edit_address("");
+            Vec::new()
+        });
+        self.ask_list();
+    }
+
+    /// Shows the bookmark list in the panel and asks the worker for it.
+    fn ask_list(&self) {
+        let request = {
+            let vm = self.vm.borrow();
+            self.suggest
+                .panel
+                .borrow_mut()
+                .show_all(vm.tabs(), vm.active_id(), now_ms())
+        };
+        (self.suggest.ask)(request);
+        self.suggest.render();
+    }
+
     /// Opens the chosen suggestion (Enter or a click) and closes the panel.
     fn open_choice(&self, choice: Choice) {
         self.suggest.panel.borrow_mut().close();
@@ -183,6 +206,7 @@ fn suggest_row(row: &Row, cache: &mut IconCache, used: &mut Vec<usize>) -> Sugge
             RowKind::Tab => 2,
             RowKind::History => 3,
             RowKind::Web => 4,
+            RowKind::Bookmark => 5,
         },
         title: SharedString::from(row.title.as_str()),
         subtitle: SharedString::from(row.subtitle.as_str()),
@@ -336,6 +360,11 @@ impl Shell {
         let c = ctx.clone();
         window.on_address_edited(move |text| {
             c.vm.borrow_mut().edit_address(&text);
+            // The field emptied: the list of bookmarks, instead of nothing.
+            if text.trim().is_empty() {
+                c.ask_list();
+                return;
+            }
             let request = {
                 let vm = c.vm.borrow();
                 c.suggest
@@ -360,6 +389,10 @@ impl Shell {
         window.on_find_end(move || c.act(ViewModel::close_find));
         let c = ctx.clone();
         window.on_print(move || c.act(ViewModel::print));
+        let c = ctx.clone();
+        window.on_toggle_bookmark(move || c.act(ViewModel::toggle_bookmark));
+        let c = ctx.clone();
+        window.on_show_bookmarks(move || c.show_bookmarks());
         let c = ctx.clone();
         window.on_zoom_in(move || c.act(|m| m.zoom(ZoomAction::In)));
         let c = ctx.clone();
@@ -424,11 +457,19 @@ impl Shell {
             Reply::History {
                 seq,
                 entries,
+                bookmarks,
                 engine,
-            } => self
-                .panel
-                .borrow_mut()
-                .on_history(seq, entries, engine, tabs, active, now_ms()),
+            } => self.panel.borrow_mut().on_history(
+                seq,
+                Local {
+                    entries,
+                    bookmarks,
+                    engine,
+                },
+                tabs,
+                active,
+                now_ms(),
+            ),
             Reply::Web { seq, items } => {
                 self.panel
                     .borrow_mut()
@@ -704,6 +745,8 @@ fn render(
         ui.set_find_text(SharedString::from(vm.find_text()));
     }
     ui.set_zoom_percent(i32::from(vm.zoom_percent()));
+    ui.set_bookmarked(vm.is_bookmarked());
+    ui.set_can_bookmark(vm.can_bookmark());
     let menu = vm.menu();
     ui.set_menu_open(menu.is_some());
     ui.set_menu_pinned(menu.is_some_and(|m| m.pinned));
