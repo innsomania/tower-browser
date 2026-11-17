@@ -28,8 +28,35 @@ fn load_framework(cef_dir: &Path) -> Result<(), EngineStartError> {
     }
 }
 
-/// Entry point of a helper program (renderer, GPU, ...): loads the framework
-/// and runs the subprocess. Returns the process exit code.
+/// Where the macOS sandbox library lives, relative to the folder of the helper
+/// executable (`X.app/Contents/Frameworks/Helper.app/Contents/MacOS`). The same
+/// relative path the `cef` crate uses.
+#[cfg(any(target_os = "macos", test))]
+const SANDBOX_LIB_RELATIVE: &str =
+    "../../../Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib";
+
+/// The path of the sandbox library for a helper executable at `exe`.
+#[cfg(any(target_os = "macos", test))]
+fn sandbox_lib_path(exe: &Path) -> PathBuf {
+    exe.parent().unwrap_or(exe).join(SANDBOX_LIB_RELATIVE)
+}
+
+/// Starts the macOS sandbox of a helper process. Fails closed: when the sandbox
+/// library is missing the helper must not run a page without it.
+#[cfg(target_os = "macos")]
+fn start_sandbox(args: &Args) -> Result<cef::sandbox::Sandbox, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find own path: {e}"))?;
+    let lib = sandbox_lib_path(&exe);
+    if !lib.is_file() {
+        return Err(format!("sandbox library missing: {}", lib.display()));
+    }
+    let mut sandbox = cef::sandbox::Sandbox::new();
+    sandbox.initialize(args.as_main_args());
+    Ok(sandbox)
+}
+
+/// Entry point of a helper program (renderer, GPU, ...): starts the sandbox,
+/// loads the framework and runs the subprocess. Returns the process exit code.
 #[must_use]
 pub fn run_helper() -> i32 {
     let dir = match location::cef_dir(Role::Helper) {
@@ -39,11 +66,20 @@ pub fn run_helper() -> i32 {
             return 1;
         }
     };
+    let args = Args::new();
+    // Declared before the framework load so it is dropped last, as CEF requires.
+    #[cfg(target_os = "macos")]
+    let _sandbox = match start_sandbox(&args) {
+        Ok(sandbox) => sandbox,
+        Err(err) => {
+            eprintln!("oxira helper: {err}");
+            return 1;
+        }
+    };
     if let Err(err) = load_framework(&dir) {
         eprintln!("oxira helper: {err}");
         return 1;
     }
-    let args = Args::new();
     let code = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
     let _ = cef::unload_library();
     code
@@ -166,7 +202,9 @@ fn settings(cef_dir: &Path, cache_dir: &Path) -> Settings {
         .ok()
         .and_then(|exe| exe.ancestors().nth(3).map(Path::to_path_buf));
     let mut settings = Settings {
-        no_sandbox: 1,
+        // The Chromium sandbox is ON for every process: the helpers start it
+        // (see `run_helper`), so web content cannot reach the system.
+        no_sandbox: 0,
         external_message_pump: 1,
         multi_threaded_message_loop: 0,
         windowless_rendering_enabled: 0,
@@ -183,4 +221,20 @@ fn settings(cef_dir: &Path, cache_dir: &Path) -> Settings {
         settings.main_bundle_path = CefString::from(bundle.to_string_lossy().as_ref());
     }
     settings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sandbox_lib_is_in_the_framework_next_to_the_helper_bundle() {
+        let exe = Path::new("/A/Oxira.app/Contents/Frameworks/Oxira Helper.app/Contents/MacOS/h");
+        assert_eq!(
+            sandbox_lib_path(exe),
+            Path::new("/A/Oxira.app/Contents/Frameworks/Oxira Helper.app/Contents/MacOS").join(
+                "../../../Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
+            )
+        );
+    }
 }
