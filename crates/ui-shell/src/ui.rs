@@ -15,6 +15,12 @@ use crate::view_model::{Command, ViewModel};
 
 slint::include_modules!();
 
+/// Room the "Private" marker takes in the left area, in logical px: its width
+/// (70) plus the gap (6); mirrored by `marker-w` and `marker-gap` in
+/// `ui/shell.slint`. A private window's navigation pill starts this much
+/// further right.
+pub const PRIVATE_MARKER_SPACE: f64 = 76.0;
+
 /// Handle to the shell: owns the window, the suggestion panel's window and the view-model.
 pub struct Shell {
     pub window: ShellWindow,
@@ -186,13 +192,17 @@ fn suggest_row(row: &Row, cache: &mut IconCache, used: &mut Vec<usize>) -> Sugge
 impl Shell {
     /// Creates the window. `on_command` receives every command produced by
     /// user input (called on the UI thread).
+    ///
+    /// `seq_base` makes the panel's sequence numbers different from every other
+    /// window's (see [`Panel::with_seq_base`]).
     pub fn new(
+        seq_base: u64,
         on_command: impl Fn(Command) + 'static,
         on_suggest: impl Fn(Request) + 'static,
     ) -> Result<Self, slint::PlatformError> {
         let window = ShellWindow::new()?;
         let panel_window = SuggestWindow::new()?;
-        let panel = Rc::new(RefCell::new(Panel::new()));
+        let panel = Rc::new(RefCell::new(Panel::with_seq_base(seq_base)));
         let suggest_rows = Rc::new(VecModel::<SuggestRow>::default());
         panel_window.set_rows(ModelRc::from(suggest_rows.clone()));
         let suggest = Suggest {
@@ -250,6 +260,12 @@ impl Shell {
         });
         let c = ctx.clone();
         window.on_reopen_closed(move || c.act(ViewModel::reopen_closed));
+        let c = ctx.clone();
+        window.on_new_window(move || c.act(|m| m.new_window(false)));
+        let c = ctx.clone();
+        window.on_new_private_window(move || c.act(|m| m.new_window(true)));
+        let c = ctx.clone();
+        window.on_close_window(move || c.act(ViewModel::close_window));
         let c = ctx.clone();
         window.on_tile_menu(move |g| {
             let group = usize::try_from(g).unwrap_or(usize::MAX);
@@ -473,6 +489,13 @@ impl Shell {
     /// The tabs as the view-model currently shows them.
     pub fn tabs(&self) -> Vec<crate::view_model::TabView> {
         self.vm.borrow().tabs().to_vec()
+    }
+
+    /// Marks this window as private: the "Private" marker shows in the left
+    /// area. The caller moves the navigation pill right by
+    /// [`PRIVATE_MARKER_SPACE`] and gives the window the private palette.
+    pub fn set_private(&self, private: bool) {
+        self.window.set_private(private);
     }
 
     /// Colors for the top bar (see `theme`).

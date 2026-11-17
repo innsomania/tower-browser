@@ -10,11 +10,20 @@
 //! updates are the same whether a change came from a command or from an
 //! engine event, and repeating the reconcile is harmless.
 //!
+//! Windows: every app-core window has its own [`Mirror`]. The sink hears
+//! [`Event::WindowOpened`] when a window appears (also the windows that exist
+//! at start), [`Event::Updates`] for the view-model of one window, and
+//! [`Event::WindowClosed`] when app-core closed one. Commands name the window
+//! they come from ([`CommandSender::send_to`]); [`CommandSender::send`] leaves
+//! it to app-core (the first normal window).
+//!
 //! Ids: the view-model's [`TabId`] is the number inside app-core's
 //! [`CoreTabId`] ([`from_core`] / [`to_core`]). Ids are never reused within a
 //! run; after a restart the restored tabs get fresh ones.
 
-use app_core::{AppError, BrowserHandle, Lifecycle, TabId as CoreTabId, TabInfo};
+use std::collections::BTreeMap;
+
+use app_core::{AppError, BrowserHandle, Lifecycle, TabId as CoreTabId, TabInfo, WindowId};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -124,6 +133,28 @@ impl Mirror {
     }
 }
 
+/// What the bridge tells the UI.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// A window exists (restored, or opened by a command); the UI shows one.
+    /// Sent once per window, before its first updates.
+    WindowOpened {
+        /// The window.
+        window: WindowId,
+        /// Whether it is private.
+        private: bool,
+    },
+    /// Updates for the view-model of `window`.
+    Updates {
+        /// The window.
+        window: WindowId,
+        /// What changed, in order.
+        updates: Vec<Update>,
+    },
+    /// App-core closed the window.
+    WindowClosed(WindowId),
+}
+
 /// Sends commands to a running bridge; cheap to clone, usable from any thread.
 #[derive(Clone)]
 pub struct CommandSender {
@@ -131,14 +162,21 @@ pub struct CommandSender {
 }
 
 enum Input {
-    Command(Command),
+    Command(Option<WindowId>, Command),
     Quit,
 }
 
 impl CommandSender {
-    /// Queue a command. Ignored once the bridge has stopped.
+    /// Queue a command that is not tied to a window (app-core uses the first
+    /// normal window for commands that need one). Ignored once the bridge has
+    /// stopped.
     pub fn send(&self, command: Command) {
-        let _ = self.tx.send(Input::Command(command));
+        let _ = self.tx.send(Input::Command(None, command));
+    }
+
+    /// Queue a command from `window`: a new tab or a reopened tab goes there.
+    pub fn send_to(&self, window: WindowId, command: Command) {
+        let _ = self.tx.send(Input::Command(Some(window), command));
     }
 
     /// Ask the bridge to finish the queued commands, save the session and stop.
@@ -154,10 +192,10 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    /// Start the bridge on the current tokio runtime. `sink` gets every batch
-    /// of updates (called on the bridge task; hop to the UI thread inside it).
-    /// The current tab list is delivered first.
-    pub fn spawn(handle: BrowserHandle, sink: impl FnMut(Vec<Update>) + Send + 'static) -> Self {
+    /// Start the bridge on the current tokio runtime. `sink` gets every event
+    /// (called on the bridge task; hop to the UI thread inside it). The
+    /// current windows and their tabs are delivered first.
+    pub fn spawn(handle: BrowserHandle, sink: impl FnMut(Event) + Send + 'static) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(run(handle, rx, sink));
         Self {
@@ -191,31 +229,83 @@ impl Bridge {
     }
 }
 
+/// What the view-models were last told, window by window.
+#[derive(Default)]
+struct Mirrors {
+    windows: BTreeMap<WindowId, Mirror>,
+}
+
+impl Mirrors {
+    /// Events that bring the UI from the last state to the app-core state:
+    /// new windows, per-window updates, closed windows.
+    fn diff(&mut self, windows: &[app_core::WindowInfo], infos: &[TabInfo]) -> Vec<Event> {
+        let mut out = Vec::new();
+        for w in windows {
+            let fresh = !self.windows.contains_key(&w.id);
+            if fresh {
+                out.push(Event::WindowOpened {
+                    window: w.id,
+                    private: w.private,
+                });
+            }
+            let own: Vec<TabInfo> = infos.iter().filter(|t| t.window == w.id).cloned().collect();
+            let mirror = self.windows.entry(w.id).or_default();
+            let updates = mirror.diff(&own);
+            if !updates.is_empty() {
+                out.push(Event::Updates {
+                    window: w.id,
+                    updates,
+                });
+            }
+        }
+        let gone: Vec<WindowId> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|id| !windows.iter().any(|w| w.id == *id))
+            .collect();
+        for id in gone {
+            self.windows.remove(&id);
+            out.push(Event::WindowClosed(id));
+        }
+        out
+    }
+}
+
 async fn run(
     handle: BrowserHandle,
     mut input: mpsc::UnboundedReceiver<Input>,
-    mut sink: impl FnMut(Vec<Update>) + Send,
+    mut sink: impl FnMut(Event) + Send,
 ) -> Result<(), AppError> {
-    let mut mirror = Mirror::default();
+    let mut mirrors = Mirrors::default();
     let mut changes = handle.watch_tabs();
-    let mut push = |infos: &[TabInfo], mirror: &mut Mirror| {
-        let updates = mirror.diff(infos);
-        if !updates.is_empty() {
-            sink(updates);
+    // Reads the windows too: a window can be empty for a moment (its last tab
+    // closes before the blank one opens) and must not look closed.
+    async fn push(
+        handle: &BrowserHandle,
+        infos: &[TabInfo],
+        mirrors: &mut Mirrors,
+        sink: &mut (impl FnMut(Event) + Send),
+    ) {
+        let Ok(windows) = handle.windows().await else {
+            return;
+        };
+        for event in mirrors.diff(&windows, infos) {
+            sink(event);
         }
-    };
+    }
     let first = changes.borrow_and_update().clone();
-    push(&first, &mut mirror);
+    push(&handle, &first, &mut mirrors, &mut sink).await;
     loop {
         tokio::select! {
             item = input.recv() => match item {
-                Some(Input::Command(command)) => {
-                    if let Err(err) = execute(&handle, command).await {
+                Some(Input::Command(window, command)) => {
+                    if let Err(err) = execute(&handle, window, command).await {
                         eprintln!("oxira: {err}");
                     }
                     // Requests are answered in order, so this reflects the command.
                     if let Ok(tabs) = handle.tabs().await {
-                        push(&tabs, &mut mirror);
+                        push(&handle, &tabs, &mut mirrors, &mut sink).await;
                     }
                 }
                 Some(Input::Quit) | None => break,
@@ -225,17 +315,29 @@ async fn run(
                     break;
                 }
                 let tabs = changes.borrow_and_update().clone();
-                push(&tabs, &mut mirror);
+                push(&handle, &tabs, &mut mirrors, &mut sink).await;
             }
         }
     }
     handle.shutdown().await
 }
 
-/// Run one command against app-core.
-async fn execute(handle: &BrowserHandle, command: Command) -> Result<(), AppError> {
+/// Run one command against app-core. `window` is the window it came from.
+async fn execute(
+    handle: &BrowserHandle,
+    window: Option<WindowId>,
+    command: Command,
+) -> Result<(), AppError> {
     match command {
-        Command::NewTab => handle.open_tab("", true).await.map(|_| ()),
+        Command::NewTab => match window {
+            Some(window) => handle.open_tab_in(window, "", true).await.map(|_| ()),
+            None => handle.open_tab("", true).await.map(|_| ()),
+        },
+        Command::NewWindow { private } => handle.new_window(private).await.map(|_| ()),
+        Command::CloseWindow => match window {
+            Some(window) => handle.close_window(window).await,
+            None => Ok(()),
+        },
         Command::CloseTab(id) => handle.close_tab(to_core(id)).await,
         Command::ActivateTab(id) => handle.activate(to_core(id)).await,
         Command::Navigate { tab, input } => handle.navigate(to_core(tab), &input).await,
@@ -252,7 +354,10 @@ async fn execute(handle: &BrowserHandle, command: Command) -> Result<(), AppErro
         Command::StopFinding(id) => handle.stop_finding(to_core(id)).await,
         Command::Print(id) => handle.print(to_core(id)).await,
         Command::Zoom { tab, action } => handle.zoom(to_core(tab), action).await,
-        Command::ReopenClosed => handle.reopen_closed_tab().await.map(|_| ()),
+        Command::ReopenClosed => match window {
+            Some(window) => handle.reopen_closed_tab_in(window).await.map(|_| ()),
+            None => handle.reopen_closed_tab().await.map(|_| ()),
+        },
         Command::MoveTab { tab, index } => handle.move_tab(to_core(tab), index).await,
         Command::SetPinned { tab, pinned } => handle.set_pinned(to_core(tab), pinned).await,
         Command::SetMuted { tab, muted } => handle.set_muted(to_core(tab), muted).await,

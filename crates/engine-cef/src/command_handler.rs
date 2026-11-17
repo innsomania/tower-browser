@@ -7,7 +7,7 @@ use cef::{
     RuntimeStyle, TaskInfo, TaskManager, WindowInfo, browser_host_create_browser_sync,
     task_manager_get,
 };
-use engine_api::{EngineCommand, EngineEvent, Url, ViewId};
+use engine_api::{EngineCommand, EngineEvent, Url, ViewId, WindowId};
 
 use crate::resource::{self, TaskRow};
 use crate::{Inner, PageParent, client, lock};
@@ -36,13 +36,62 @@ fn task_manager() -> Option<TaskManager> {
 }
 
 impl Inner {
+    /// The window a queued command belongs to; `None` when it is not tied to
+    /// one (or its view is already gone).
+    pub(crate) fn window_of(&self, command: &EngineCommand) -> Option<WindowId> {
+        let view = match command {
+            EngineCommand::CreateView { window, .. } => return Some(*window),
+            EngineCommand::Navigate { view, .. }
+            | EngineCommand::Reload { view }
+            | EngineCommand::Stop { view }
+            | EngineCommand::GoBack { view }
+            | EngineCommand::GoForward { view }
+            | EngineCommand::Find { view, .. }
+            | EngineCommand::StopFinding { view }
+            | EngineCommand::SetZoom { view, .. }
+            | EngineCommand::Print { view }
+            | EngineCommand::SetMuted { view, .. }
+            | EngineCommand::SetVisible { view, .. }
+            | EngineCommand::Freeze { view }
+            | EngineCommand::Unfreeze { view }
+            | EngineCommand::Discard { view }
+            | EngineCommand::CloseView { view }
+            | EngineCommand::StartDownload {
+                view: Some(view), ..
+            } => *view,
+            _ => return None,
+        };
+        lock(&self.known).get(&view).copied()
+    }
+
+    /// `CloseWindow`: forgets the window (a private window's store goes with
+    /// it) and closes the browsers it still has. A view without a browser
+    /// is reported closed at once.
+    pub(crate) fn close_window(&self, window: WindowId) {
+        let views: Vec<ViewId> = lock(&self.known)
+            .iter()
+            .filter(|(_, w)| **w == window)
+            .map(|(v, _)| *v)
+            .collect();
+        lock(&self.windows).close(window);
+        for view in views {
+            match self.views.browser(view).and_then(|b| b.host()) {
+                Some(host) => host.close_browser(1),
+                None => self.emit(EngineEvent::ViewClosed { view }),
+            }
+        }
+    }
+
     /// Runs one command. Must be called on the UI thread with the page
     /// parent set. Failures are reported to the log and, for loads, as events.
     pub(crate) fn run(&self, command: EngineCommand, parent: PageParent) {
         // Starts the memory refresh early, so the first report has numbers.
         let _ = task_manager();
+        resource::diag(|| format!("run {command:?} window={:?}", self.window_of(&command)));
         match command {
-            EngineCommand::CreateView { view, url, visible } => {
+            EngineCommand::CreateView {
+                view, url, visible, ..
+            } => {
                 resource::diag(|| format!("create {view:?} {url} visible={visible}"));
                 lock(&self.slots).create(view, &url, visible);
                 self.create_view(view, &url, visible, parent);
@@ -241,6 +290,27 @@ impl Inner {
     }
 
     fn create_view(&self, view: ViewId, url: &Url, visible: bool, parent: PageParent) {
+        // A private window's pages use its own in-memory store. If that store
+        // does not exist, nothing is created: the shared one would keep the
+        // page's data in the profile.
+        let window = lock(&self.known).get(&view).copied();
+        let (private, mut context) = window
+            .and_then(|w| {
+                lock(&self.windows)
+                    .get(w)
+                    .map(|s| (s.private, s.context.clone()))
+            })
+            .unwrap_or((false, None));
+        if private && context.is_none() {
+            tracing::error!("no private data store for {view:?}; no browser created");
+            self.emit(EngineEvent::LoadFailed {
+                view,
+                url: url.clone(),
+                error: "the engine could not create a private data store".to_owned(),
+            });
+            self.emit(EngineEvent::ViewClosed { view });
+            return;
+        }
         // Size of the container now, not when the app started: the window may
         // have been resized since.
         // SAFETY: `parent.view` is the page container, alive for the process
@@ -268,7 +338,7 @@ impl Inner {
             Some(&CefString::from(url.as_str())),
             Some(&BrowserSettings::default()),
             None,
-            None,
+            context.as_mut(),
         );
         match created {
             // `on_after_created` normally stored it already; this makes it certain.

@@ -10,6 +10,11 @@ pub use url::Url;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ViewId(pub u64);
 
+/// Identifies one browser window; allocated by the caller. A window owns the
+/// views created for it and, when private, one in-memory data store.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WindowId(pub u64);
+
 /// Identifies one download; assigned by the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DownloadId(pub u64);
@@ -51,10 +56,29 @@ impl Favicon {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EngineCommand {
-    /// Create a view and start loading `url`.
+    /// Announce a window. Sent once, before the first `CreateView` for it.
+    /// A `private` window gets its own in-memory data store (cookies, cache,
+    /// storage): nothing of it is written to the profile, and everything is
+    /// dropped once the window closes. The engine ignores a window it already
+    /// knows.
+    OpenWindow {
+        /// The new window.
+        window: WindowId,
+        /// Whether the window is private.
+        private: bool,
+    },
+    /// The window is gone and all its views were closed: the engine drops
+    /// what it kept for it (a private window's data store).
+    CloseWindow {
+        /// The window.
+        window: WindowId,
+    },
+    /// Create a view in `window` and start loading `url`.
     CreateView {
         /// The new view.
         view: ViewId,
+        /// The window the view belongs to (announced with `OpenWindow`).
+        window: WindowId,
         /// Initial page.
         url: Url,
         /// Whether the view starts visible.
@@ -499,6 +523,9 @@ pub enum EngineError {
     /// The view does not exist or was closed.
     #[error("unknown view {0:?}")]
     UnknownView(ViewId),
+    /// The window was never announced with `OpenWindow`, or is closed.
+    #[error("unknown window {0:?}")]
+    UnknownWindow(WindowId),
     /// A view with this id already exists.
     #[error("view {0:?} already exists")]
     ViewExists(ViewId),
@@ -586,5 +613,6 @@ mod tests {
     #[test]
     fn view_id_orders() {
         assert!(ViewId(1) < ViewId(2));
+        assert!(WindowId(1) < WindowId(2));
     }
 }

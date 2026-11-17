@@ -5,7 +5,10 @@
 //! state is unchanged and no commands are produced.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+pub use engine_api::WindowId;
 use engine_api::{EngineCommand, EngineEvent, Favicon, ViewId};
 use thiserror::Error;
 use url::Url;
@@ -128,11 +131,17 @@ pub struct SessionSnapshot {
     pub active_index: Option<usize>,
 }
 
-/// The tab strip and its lifecycle rules.
+/// The tab strip of one window and its lifecycle rules.
+///
+/// An app with several windows has one manager per window; they share one id
+/// counter ([`TabManager::sibling`]), so a tab id (and its view id) is unique
+/// across all of them and is never reused.
 #[derive(Debug, Default)]
 pub struct TabManager {
+    /// The window this strip belongs to; its views are created in it.
+    window: WindowId,
     tabs: Vec<Tab>,
-    next_id: u64,
+    next_id: Arc<AtomicU64>,
     clock: u64,
     /// The latest page icon per tab as the engine reported it; memory only.
     /// Dropped when the tab navigates to another host (until the new page
@@ -152,10 +161,31 @@ impl TabManager {
         self.favicons.get(&id)
     }
 
-    /// Create an empty manager.
+    /// Create an empty manager for window 0.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Create an empty manager for `window` that allocates tab ids from the
+    /// same counter as `self`.
+    #[must_use]
+    pub fn sibling(&self, window: WindowId) -> Self {
+        Self {
+            window,
+            next_id: Arc::clone(&self.next_id),
+            ..Self::default()
+        }
+    }
+
+    /// The window this strip belongs to.
+    #[must_use]
+    pub fn window(&self) -> WindowId {
+        self.window
+    }
+
+    fn alloc_id(&self) -> TabId {
+        TabId(self.next_id.fetch_add(1, Ordering::Relaxed))
     }
 
     /// All tabs in strip order.
@@ -220,6 +250,7 @@ impl TabManager {
     /// Make tab `idx` active; there must be no other active tab.
     fn make_active(&mut self, idx: usize, cmds: &mut Vec<EngineCommand>) {
         let stamp = self.tick();
+        let window = self.window;
         let tab = &mut self.tabs[idx];
         let view = tab.id.view();
         match tab.lifecycle {
@@ -230,6 +261,7 @@ impl TabManager {
                 } else {
                     cmds.push(EngineCommand::CreateView {
                         view,
+                        window,
                         url: tab.url.clone(),
                         visible: true,
                     });
@@ -251,12 +283,12 @@ impl TabManager {
     ///
     /// The tab becomes active if `activate` is set or it is the first tab.
     pub fn open(&mut self, url: Url, activate: bool) -> (TabId, Vec<EngineCommand>) {
-        let id = TabId(self.next_id);
-        self.next_id += 1;
+        let id = self.alloc_id();
         let become_active = activate || self.tabs.is_empty();
         let pos = self.active_index().map_or(self.tabs.len(), |i| i + 1);
         let mut cmds = vec![EngineCommand::CreateView {
             view: id.view(),
+            window: self.window,
             url: url.clone(),
             visible: become_active,
         }];
@@ -326,6 +358,7 @@ impl TabManager {
     /// [`TabError::UnknownTab`] if the id does not exist.
     pub fn navigate(&mut self, id: TabId, url: Url) -> Result<Vec<EngineCommand>, TabError> {
         let idx = self.index_of(id)?;
+        let window = self.window;
         let tab = &mut self.tabs[idx];
         let view = id.view();
         // Another host: the old icon goes now, not when the engine reports the address.
@@ -342,6 +375,7 @@ impl TabManager {
                 tab.view_created = true;
                 EngineCommand::CreateView {
                     view,
+                    window,
                     url,
                     visible: false,
                 }
@@ -359,6 +393,7 @@ impl TabManager {
     /// [`TabError::UnknownTab`] if the id does not exist.
     pub fn reload(&mut self, id: TabId) -> Result<Vec<EngineCommand>, TabError> {
         let idx = self.index_of(id)?;
+        let window = self.window;
         let tab = &mut self.tabs[idx];
         let view = id.view();
         let mut cmds = thaw(tab);
@@ -370,6 +405,7 @@ impl TabManager {
                 tab.view_created = true;
                 EngineCommand::CreateView {
                     view,
+                    window,
                     url: tab.url.clone(),
                     visible: false,
                 }
@@ -662,8 +698,7 @@ impl TabManager {
             .filter(|&i| i < snapshot.tabs.len())
             .unwrap_or(0);
         for s in snapshot.tabs {
-            let id = TabId(self.next_id);
-            self.next_id += 1;
+            let id = self.alloc_id();
             self.tabs.push(Tab {
                 id,
                 url: s.url,

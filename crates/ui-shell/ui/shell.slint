@@ -546,6 +546,12 @@ export component ShellWindow inherits Window {
     in property <bool> can-back: false;
     in property <bool> can-forward: false;
     in property <bool> loading: false;
+    // A private window: a violet "Private" marker sits in the left area, between
+    // the window buttons and the navigation pill (the Rust side then moves
+    // `nav-x` right by `marker-w` + `marker-gap`, so everything after follows).
+    in property <bool> private: false;
+    property <length> marker-w: 70px;
+    property <length> marker-gap: 6px;
     // Width of the pill: 15 + 15 + 14 + 15 + 14 + 15 + 15 (mirrored in src/groups.rs).
     property <length> nav-w: 103px;
     property <length> nav-end: root.nav-x + root.nav-w;
@@ -584,6 +590,10 @@ export component ShellWindow inherits Window {
     callback activate-group(int);
     // ⌘⇧T reopens the last closed tab.
     callback reopen-closed();
+    // ⌘N opens a window, ⌘⇧N a private one, ⌘⇧W closes this one.
+    callback new-window();
+    callback new-private-window();
+    callback close-window();
     // Right-click on a group's tile, a drag of it by some px, a click on its
     // speaker-off badge, and the buttons of the tab menu.
     callback tile-menu(int);
@@ -684,6 +694,15 @@ export component ShellWindow inherits Window {
                 return accept;
             }
             if (event.modifiers.meta) {
+                if ((event.text == "n" || event.text == "N") && event.modifiers.shift) {
+                    root.new-private-window();
+                    return accept;
+                }
+                if (event.text == "n") { root.new-window(); return accept; }
+                if ((event.text == "w" || event.text == "W") && event.modifiers.shift) {
+                    root.close-window();
+                    return accept;
+                }
                 if ((event.text == "t" || event.text == "T") && event.modifiers.shift) {
                     root.reopen-closed();
                     return accept;
@@ -904,6 +923,27 @@ export component ShellWindow inherits Window {
                     glyph: @image-url("icons/close.svg");
                     clicked => { root.find-end(); fs.focus(); }
                 }
+            }
+        }
+
+        // Private marker: a solid violet pill with the word "Private" (drawn
+        // here, no native glass), left of the navigation pill.
+        if root.private : Rectangle {
+            x: root.nav-x - root.marker-gap - root.marker-w;
+            y: 10px;
+            width: root.marker-w;
+            height: 38px;
+            border-radius: 19px;
+            background: #7c4dff;
+            border-width: 1px;
+            border-color: #ffffff33;
+            Text {
+                text: "Private";
+                color: #ffffff;
+                font-size: 12px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
         }
 

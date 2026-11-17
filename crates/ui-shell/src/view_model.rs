@@ -236,8 +236,15 @@ pub enum Command {
     StopFinding(TabId),
     /// Print the tab's page (system print dialog).
     Print(TabId),
-    /// Reopen the most recently closed tab.
+    /// Reopen the most recently closed tab (in this window).
     ReopenClosed,
+    /// Open a new window (⌘N), or a private one (⌘⇧N).
+    NewWindow {
+        private: bool,
+    },
+    /// Close this window with all its tabs (⌘⇧W). The application decides
+    /// what that means for the last window (it quits).
+    CloseWindow,
     /// Move the tab to this place in the strip.
     MoveTab {
         tab: TabId,
@@ -546,6 +553,16 @@ impl ViewModel {
 
     pub fn new_tab(&mut self) -> Vec<Command> {
         vec![Command::NewTab]
+    }
+
+    /// ⌘N (`private` false) or ⌘⇧N: a new window.
+    pub fn new_window(&mut self, private: bool) -> Vec<Command> {
+        vec![Command::NewWindow { private }]
+    }
+
+    /// ⌘⇧W: close this window.
+    pub fn close_window(&mut self) -> Vec<Command> {
+        vec![Command::CloseWindow]
     }
 
     /// Closing the last tab also asks for a new blank one, so the window

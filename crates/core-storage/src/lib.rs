@@ -65,6 +65,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v1.sql"),
     include_str!("migrations/v2.sql"),
     include_str!("migrations/v3.sql"),
+    include_str!("migrations/v4.sql"),
 ];
 
 fn schema_version() -> i64 {
@@ -250,7 +251,7 @@ mod tests {
         }
         let (s, report) = Storage::open(&db).unwrap();
         assert!(report.recovered_from.is_none());
-        assert_eq!(version(&s), 3);
+        assert_eq!(version(&s), 4);
         let n: i64 = s
             .conn
             .query_row("SELECT count(*) FROM urls", [], |r| r.get(0))
@@ -261,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_database_upgrades_to_v3_keeping_history_and_settings() {
+    fn v2_database_upgrades_to_latest_keeping_history_and_settings() {
         let dir = TempDir::new();
         let db = dir.path().join("o.db");
         {
@@ -279,7 +280,7 @@ mod tests {
         }
         let (s, report) = Storage::open(&db).unwrap();
         assert!(report.recovered_from.is_none());
-        assert_eq!(version(&s), 3);
+        assert_eq!(version(&s), 4);
         let n: i64 = s
             .conn
             .query_row("SELECT count(*) FROM urls", [], |r| r.get(0))
@@ -290,15 +291,15 @@ mod tests {
     }
 
     #[test]
-    fn too_new_boundary_with_three_migrations() {
-        assert_eq!(schema_version(), 3);
+    fn too_new_boundary_with_four_migrations() {
+        assert_eq!(schema_version(), 4);
         let dir = TempDir::new();
         let db = dir.path().join("o.db");
         {
             let c = Connection::open(&db).unwrap();
-            c.pragma_update(None, "user_version", 4).unwrap();
+            c.pragma_update(None, "user_version", 5).unwrap();
         }
-        assert!(matches!(Storage::open(&db), Err(StorageError::TooNew(4))));
+        assert!(matches!(Storage::open(&db), Err(StorageError::TooNew(5))));
         let db2 = dir.path().join("p.db");
         drop(Storage::open(&db2).unwrap());
         assert!(Storage::open(&db2).is_ok());

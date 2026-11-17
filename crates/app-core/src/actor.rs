@@ -8,7 +8,7 @@ use core_filters::{FilterCache, UpdateReport};
 use core_privacy::{PrivacyEngine, PrivacyMode, clean_url};
 use core_resource::{Action, ResourceMode, Snapshot, SystemMemorySource, TabState, plan};
 use core_storage::{BookmarkId, HistoryEntry, Storage};
-use core_tabs::{Lifecycle, TabError, TabId, TabManager};
+use core_tabs::{Lifecycle, TabError, TabId, TabManager, WindowId};
 use engine_api::{
     BrowserEngine, EngineCommand, EngineError, EngineEvent, MemoryReport, Url, ViewId,
 };
@@ -20,9 +20,12 @@ use crate::privacy::{self, DEFAULT_KEY, SITES_KEY};
 use crate::search::{DEFAULT_TEMPLATE, SearchChoice, builtin_engines, search_url};
 use crate::settings::{self, SettingInfo};
 use crate::zoom::{self, SiteZoom, ZoomAction};
-use crate::{AppError, BrowserConfig, DownloadInfo, FindStatus, TabInfo};
+use crate::{AppError, BrowserConfig, DownloadInfo, FindStatus, TabInfo, WindowInfo};
 
 mod downloads;
+mod windows;
+
+use windows::Windows;
 
 /// Settings key holding the chosen search engine.
 pub(crate) const SEARCH_KEY: &str = "search.engine";
@@ -42,6 +45,9 @@ struct ClosedTab {
     url: Url,
     index: usize,
     pinned: bool,
+    /// Closed in a private window: only a private window reopens it (and it is
+    /// forgotten when the last private window closes).
+    private: bool,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, AppError>>;
@@ -51,7 +57,19 @@ pub(crate) enum Request {
     Open {
         input: String,
         activate: bool,
+        window: Option<WindowId>,
         reply: Reply<TabId>,
+    },
+    NewWindow {
+        private: bool,
+        reply: Reply<WindowId>,
+    },
+    CloseWindow {
+        window: WindowId,
+        reply: Reply<()>,
+    },
+    Windows {
+        reply: Reply<Vec<WindowInfo>>,
     },
     Close {
         id: TabId,
@@ -103,6 +121,7 @@ pub(crate) enum Request {
         reply: Reply<()>,
     },
     ReopenClosed {
+        window: Option<WindowId>,
         reply: Reply<Option<TabId>>,
     },
     MoveTab {
@@ -325,7 +344,7 @@ fn initial_search(config: &BrowserConfig, storage: &Storage) -> SearchChoice {
 pub(crate) struct Actor {
     config: BrowserConfig,
     search: SearchChoice,
-    tabs: TabManager,
+    windows: Windows,
     storage: Storage,
     engine: Arc<dyn BrowserEngine>,
     events: mpsc::UnboundedReceiver<EngineEvent>,
@@ -346,6 +365,9 @@ pub(crate) struct Actor {
     downloads: downloads::Downloads,
     /// Zoom level of each site (stored in `zoom.sites`).
     zoom: SiteZoom,
+    /// Zoom levels of the private windows: a copy of `zoom` made when the
+    /// first private window opened; never stored, dropped with the last one.
+    zoom_private: SiteZoom,
     /// The zoom each view was last told, so a view is told only what differs.
     zoom_sent: HashMap<ViewId, u16>,
     /// Latest find-in-page result of each view.
@@ -392,6 +414,7 @@ impl Actor {
             update_lock: Arc::default(),
             downloads: downloads::Downloads::default(),
             zoom: initial_zoom(&storage),
+            zoom_private: SiteZoom::default(),
             zoom_sent: HashMap::new(),
             find: HashMap::new(),
             closed: VecDeque::new(),
@@ -399,7 +422,7 @@ impl Actor {
             tabs_tx: watch::channel(Vec::new()).0,
             config,
             search,
-            tabs: TabManager::new(),
+            windows: Windows::default(),
             storage,
             engine,
             events,
@@ -407,26 +430,122 @@ impl Actor {
         }
     }
 
-    /// Restore the saved session lazily, or open the home tab. Returns the
-    /// number of restored tabs.
+    /// Restore the saved session lazily (every saved window gets its tabs
+    /// back), or open one window with the home tab. Returns the number of
+    /// restored tabs.
     pub(crate) fn init(&mut self) -> Result<usize, AppError> {
         // A quit or crash leaves in_progress and paused rows behind.
         self.storage.mark_unfinished_interrupted()?;
-        let restored = match self.storage.load_session()? {
-            Some(snapshot) if !snapshot.tabs.is_empty() => {
-                let count = snapshot.tabs.len();
-                let cmds = self.tabs.restore(snapshot);
-                self.exec(cmds)?;
-                count
+        let mut restored = 0;
+        for snapshot in self.storage.load_windows()?.unwrap_or_default() {
+            if snapshot.tabs.is_empty() {
+                continue;
             }
-            _ => {
-                let (_, cmds) = self.tabs.open(self.config.home_url.clone(), true);
-                self.exec(cmds)?;
-                0
-            }
-        };
+            restored += snapshot.tabs.len();
+            let window = self.add_window(false)?;
+            let cmds = self.strip(window)?.restore(snapshot);
+            self.exec(cmds)?;
+        }
+        if self.windows.all().is_empty() {
+            let window = self.add_window(false)?;
+            let home = self.config.home_url.clone();
+            let (_, cmds) = self.strip(window)?.open(home, true);
+            self.exec(cmds)?;
+        }
         self.save()?;
         Ok(restored)
+    }
+
+    /// The tab strip of `window`.
+    fn strip(&mut self, window: WindowId) -> Result<&mut TabManager, AppError> {
+        self.windows
+            .get_mut(window)
+            .map(|w| &mut w.tabs)
+            .ok_or(AppError::UnknownWindow(window))
+    }
+
+    /// The window a request goes to: the named one, else the default one.
+    fn window_or_default(&self, window: Option<WindowId>) -> Result<WindowId, AppError> {
+        match window {
+            Some(id) if self.windows.get(id).is_some() => Ok(id),
+            Some(id) => Err(AppError::UnknownWindow(id)),
+            None => self
+                .windows
+                .default_window()
+                .ok_or(AppError::Tab(TabError::IndexOutOfRange(0))),
+        }
+    }
+
+    /// Opens a window and tells the engine. On an engine error the window is
+    /// removed again.
+    fn add_window(&mut self, private: bool) -> Result<WindowId, AppError> {
+        let had_private = self.windows.has_private();
+        let id = self.windows.add(private);
+        if let Err(err) = self.exec(vec![EngineCommand::OpenWindow {
+            window: id,
+            private,
+        }]) {
+            self.windows.remove(id);
+            return Err(err);
+        }
+        if private && !had_private {
+            self.zoom_private = self.zoom.clone();
+        }
+        Ok(id)
+    }
+
+    /// Opens a window with one blank (home) tab, active.
+    fn new_window(&mut self, private: bool) -> Result<WindowId, AppError> {
+        let id = self.add_window(private)?;
+        let home = self.config.home_url.clone();
+        let (tab, cmds) = self.strip(id)?.open(home, true);
+        self.touch(tab);
+        let executed = self.exec(cmds);
+        let saved = self.save();
+        executed.and(saved).map(|()| id)
+    }
+
+    /// Closes a window and all its tabs. The strip of the last normal window
+    /// stays in the stored session (see [`Actor::save`]), so quitting after it
+    /// restores it; closing another normal window drops it from the session.
+    /// A private window's data goes with it.
+    fn close_window(&mut self, window: WindowId) -> Result<(), AppError> {
+        let Some(mut gone) = self.windows.remove(window) else {
+            return Err(AppError::UnknownWindow(window));
+        };
+        let mut cmds = Vec::new();
+        let ids: Vec<TabId> = gone.tabs.tabs().iter().map(|t| t.id).collect();
+        for id in ids {
+            if let Ok(more) = gone.tabs.close(id) {
+                cmds.extend(more);
+            }
+            self.last_use.remove(&id);
+            self.privacy.reset_view(id.view());
+            let view = id.view();
+            self.zoom_sent.remove(&view);
+            self.find.remove(&view);
+            self.muted.remove(&view);
+        }
+        cmds.push(EngineCommand::CloseWindow { window });
+        if gone.private && !self.windows.has_private() {
+            self.closed.retain(|c| !c.private);
+            self.zoom_private = SiteZoom::default();
+        }
+        let executed = self.exec(cmds);
+        let saved = self.save();
+        executed.and(saved)
+    }
+
+    fn window_infos(&self) -> Vec<WindowInfo> {
+        self.windows
+            .all()
+            .iter()
+            .map(|w| WindowInfo {
+                id: w.id,
+                private: w.private,
+                tabs: w.tabs.len(),
+            })
+            .collect()
     }
 
     /// Publish the current tabs and return a receiver for later changes.
@@ -535,10 +654,8 @@ impl Actor {
 
     /// The view and address of tab `id`.
     fn tab_page(&self, id: TabId) -> Result<(ViewId, Url), AppError> {
-        self.tabs
-            .tabs()
-            .iter()
-            .find(|t| t.id == id)
+        self.windows
+            .tab(id)
             .map(|t| (id.view(), t.url.clone()))
             .ok_or(AppError::Tab(TabError::UnknownTab(id)))
     }
@@ -568,9 +685,12 @@ impl Actor {
         self.exec(vec![EngineCommand::StopFinding { view }])
     }
 
-    /// The tab strip keeps pinned tabs first; this is how many there are.
-    fn pinned_count(&self) -> usize {
-        self.tabs.tabs().iter().filter(|t| t.pinned).count()
+    /// The strips keep pinned tabs first; this is how many the strip of
+    /// `window` has.
+    fn pinned_count(&self, window: WindowId) -> usize {
+        self.windows
+            .get(window)
+            .map_or(0, |w| w.tabs.tabs().iter().filter(|t| t.pinned).count())
     }
 
     /// Where `index` may be for a tab: pinned tabs stay in the pinned block at
@@ -585,32 +705,42 @@ impl Actor {
 
     /// Move tab `id` to `index` (kept inside its block) and save the order.
     fn move_tab(&mut self, id: TabId, index: usize) -> Result<(), AppError> {
-        let tab = self
-            .tabs
-            .get(id)
-            .ok_or(AppError::Tab(TabError::UnknownTab(id)))?;
-        let pinned = tab.pinned;
-        let len = self.tabs.len();
-        let pinned_others = self.pinned_count() - usize::from(pinned);
+        let window = self.window_of(id)?;
+        let pinned = self
+            .windows
+            .tab(id)
+            .ok_or(AppError::Tab(TabError::UnknownTab(id)))?
+            .pinned;
+        let len = self.strip(window)?.len();
+        let pinned_others = self.pinned_count(window) - usize::from(pinned);
         let target = Self::clamp_index(pinned, index, len, pinned_others);
-        self.tabs.move_tab(id, target)?;
+        self.strip(window)?.move_tab(id, target)?;
         self.save()
+    }
+
+    /// The window that holds tab `id`.
+    fn window_of(&self, id: TabId) -> Result<WindowId, AppError> {
+        self.windows
+            .window_of(id)
+            .map(|w| w.id)
+            .ok_or(AppError::Tab(TabError::UnknownTab(id)))
     }
 
     /// Pin or unpin tab `id`. A pinned tab goes to the end of the pinned
     /// block, an unpinned one to the start of the others.
     fn set_pinned(&mut self, id: TabId, pinned: bool) -> Result<(), AppError> {
+        let window = self.window_of(id)?;
         let tab = self
-            .tabs
-            .get(id)
+            .windows
+            .tab(id)
             .ok_or(AppError::Tab(TabError::UnknownTab(id)))?;
         if tab.pinned == pinned {
             return Ok(());
         }
-        self.tabs.set_pinned(id, pinned)?;
-        let pinned_others = self.pinned_count() - usize::from(pinned);
+        self.strip(window)?.set_pinned(id, pinned)?;
+        let pinned_others = self.pinned_count(window) - usize::from(pinned);
         // Pinned: after the other pinned tabs. Unpinned: first of the rest.
-        self.tabs.move_tab(id, pinned_others)?;
+        self.strip(window)?.move_tab(id, pinned_others)?;
         self.save()
     }
 
@@ -625,25 +755,31 @@ impl Actor {
         self.exec(vec![EngineCommand::SetMuted { view, muted }])
     }
 
-    /// Reopen the most recently closed tab at its old place and activate it.
-    fn reopen_closed(&mut self) -> Result<Option<TabId>, AppError> {
-        let Some(closed) = self.closed.pop_back() else {
+    /// Reopen the most recently closed tab of the same kind (normal or
+    /// private) as `window`, at its old place in that window, and activate it.
+    fn reopen_closed(&mut self, window: Option<WindowId>) -> Result<Option<TabId>, AppError> {
+        let window = self.window_or_default(window)?;
+        let private = self.windows.get(window).is_some_and(|w| w.private);
+        let Some(at) = self.closed.iter().rposition(|c| c.private == private) else {
             return Ok(None);
         };
-        let previous = self.active_id();
-        let (id, cmds) = self.tabs.open(closed.url, true);
+        let Some(closed) = self.closed.remove(at) else {
+            return Ok(None);
+        };
+        let previous = self.active_id(window);
+        let (id, cmds) = self.strip(window)?.open(closed.url, true);
         self.touch(id);
         if let Some(previous) = previous {
             self.touch(previous);
         }
         let executed = self.exec(cmds);
         if closed.pinned {
-            self.tabs.set_pinned(id, true)?;
+            self.strip(window)?.set_pinned(id, true)?;
         }
-        let len = self.tabs.len();
-        let pinned_others = self.pinned_count() - usize::from(closed.pinned);
+        let len = self.strip(window)?.len();
+        let pinned_others = self.pinned_count(window) - usize::from(closed.pinned);
         let target = Self::clamp_index(closed.pinned, closed.index, len, pinned_others);
-        self.tabs.move_tab(id, target)?;
+        self.strip(window)?.move_tab(id, target)?;
         let saved = self.save();
         executed.and(saved).map(|()| Some(id))
     }
@@ -659,22 +795,31 @@ impl Actor {
         let Some(host) = zoom::host_of(&url) else {
             return Ok(());
         };
-        let old = self.zoom.level(&host);
+        let private = self.windows.is_private_view(id.view());
+        let old = self.zoom_level(private, &host);
         let new = action.apply(old);
         if new == old {
             return Ok(());
         }
-        self.zoom.set(&host, new);
-        let stored = self.zoom.format();
-        let saved = if stored.is_empty() {
-            self.storage.delete_setting(zoom::SITES_KEY)
+        // A private window's levels stay in memory; only normal ones are stored.
+        let saved = if private {
+            self.zoom_private.set(&host, new);
+            Ok(())
         } else {
-            self.storage.set_setting(zoom::SITES_KEY, &stored)
+            self.zoom.set(&host, new);
+            let stored = self.zoom.format();
+            if stored.is_empty() {
+                self.storage.delete_setting(zoom::SITES_KEY)
+            } else {
+                self.storage.set_setting(zoom::SITES_KEY, &stored)
+            }
         };
         let views: Vec<ViewId> = self
-            .tabs
-            .tabs()
+            .windows
+            .all()
             .iter()
+            .filter(|w| w.private == private)
+            .flat_map(|w| w.tabs.tabs())
             .filter(|t| zoom::host_of(&t.url).as_deref() == Some(host.as_str()))
             .map(|t| t.id.view())
             .collect();
@@ -687,14 +832,25 @@ impl Actor {
         executed.and(saved.map_err(AppError::from))
     }
 
+    /// The zoom of `host` for a private or a normal window.
+    fn zoom_level(&self, private: bool, host: &str) -> u16 {
+        if private {
+            self.zoom_private.level(host)
+        } else {
+            self.zoom.level(host)
+        }
+    }
+
     /// Gives `view` the zoom of its site when it differs from what the view
     /// was last told. After a finished load the level is sent again when it is
     /// not 100 %, because a revived view starts at 100 %.
     fn sync_zoom(&mut self, view: ViewId, loaded: bool) {
-        let Some(tab) = self.tabs.tabs().iter().find(|t| t.id.view() == view) else {
+        let Some(tab) = self.windows.tab_of_view(view) else {
             return;
         };
-        let wanted = zoom::host_of(&tab.url).map_or(zoom::DEFAULT_PERCENT, |h| self.zoom.level(&h));
+        let private = self.windows.is_private_view(view);
+        let wanted =
+            zoom::host_of(&tab.url).map_or(zoom::DEFAULT_PERCENT, |h| self.zoom_level(private, &h));
         let sent = self
             .zoom_sent
             .get(&view)
@@ -726,8 +882,11 @@ impl Actor {
         self.last_use.insert(id, now);
     }
 
-    fn active_id(&self) -> Option<TabId> {
-        self.tabs
+    /// The active tab of `window`.
+    fn active_id(&self, window: WindowId) -> Option<TabId> {
+        self.windows
+            .get(window)?
+            .tabs
             .tabs()
             .iter()
             .find(|t| t.lifecycle == Lifecycle::Active)
@@ -745,9 +904,9 @@ impl Actor {
         self.applied.clear();
         let now_ms = to_ms((self.config.clock)());
         let tabs = self
-            .tabs
+            .windows
             .tabs()
-            .iter()
+            .into_iter()
             .map(|t| {
                 let last = self.last_use.get(&t.id).copied().unwrap_or(self.started_ms);
                 TabState::from_tab(t, last)
@@ -762,8 +921,8 @@ impl Actor {
         };
         for action in plan(&snapshot) {
             let result = match action {
-                Action::Freeze(id) => self.tabs.freeze(id),
-                Action::Discard(id) => self.tabs.discard(id),
+                Action::Freeze(id) => self.windows.strip_of(id).and_then(|t| t.freeze(id)),
+                Action::Discard(id) => self.windows.strip_of(id).and_then(|t| t.discard(id)),
             };
             match result {
                 Ok(cmds) => {
@@ -796,9 +955,14 @@ impl Actor {
         first.map_or(Ok(()), |err| Err(AppError::Engine(err)))
     }
 
+    /// Stores the strips of the normal windows. Private windows are never
+    /// stored. With no normal window left (its last one was closed) the stored
+    /// session stays as it is, so the next start restores it.
     fn save(&mut self) -> Result<(), AppError> {
-        let snapshot = self.tabs.snapshot();
-        self.storage.save_session(&snapshot)?;
+        if self.windows.normal_count() == 0 {
+            return Ok(());
+        }
+        self.storage.save_windows(&self.windows.snapshots())?;
         Ok(())
     }
 
@@ -809,14 +973,15 @@ impl Actor {
         }
     }
 
-    /// Run a tab operation, execute its commands, and persist if `persist`.
+    /// Run an operation on the strip of tab `id`, execute its commands, and persist if `persist`.
     /// The save happens even when the engine failed, since tab state changed.
     fn tab_op(
         &mut self,
         persist: bool,
+        id: TabId,
         op: impl FnOnce(&mut TabManager) -> Result<Vec<EngineCommand>, TabError>,
     ) -> Result<(), AppError> {
-        let cmds = op(&mut self.tabs)?;
+        let cmds = op(self.windows.strip_of(id)?)?;
         let executed = self.exec(cmds);
         let saved = if persist { self.save() } else { Ok(()) };
         executed.and(saved)
@@ -828,40 +993,47 @@ impl Actor {
             Request::Open {
                 input,
                 activate,
+                window,
                 reply,
             } => {
-                let url = self.clean(resolve_input_for(&input, &self.search));
-                let previous = if activate { self.active_id() } else { None };
-                let (id, cmds) = self.tabs.open(url, activate);
-                self.touch(id);
-                if let Some(previous) = previous {
-                    self.touch(previous);
-                }
-                let executed = self.exec(cmds);
-                let saved = self.save();
-                let _ = reply.send(executed.and(saved).map(|()| id));
+                let _ = reply.send(self.open_tab(&input, activate, window));
+            }
+            Request::NewWindow { private, reply } => {
+                let _ = reply.send(self.new_window(private));
+            }
+            Request::CloseWindow { window, reply } => {
+                let _ = reply.send(self.close_window(window));
+            }
+            Request::Windows { reply } => {
+                let _ = reply.send(Ok(self.window_infos()));
             }
             Request::Close { id, reply } => {
-                if let Some(index) = self.tabs.tabs().iter().position(|t| t.id == id) {
-                    let tab = &self.tabs.tabs()[index];
+                if let Some(window) = self.windows.window_of(id)
+                    && let Some(index) = window.tabs.tabs().iter().position(|t| t.id == id)
+                {
+                    let tab = &window.tabs.tabs()[index];
                     self.closed.push_back(ClosedTab {
                         url: tab.url.clone(),
                         index,
                         pinned: tab.pinned,
+                        private: window.private,
                     });
                     while self.closed.len() > CLOSED_LIMIT {
                         self.closed.pop_front();
                     }
                 }
-                let result = self.tab_op(true, |t| t.close(id));
+                let result = self.tab_op(true, id, |t| t.close(id));
                 self.last_use.remove(&id);
                 self.privacy.reset_view(id.view());
                 let _ = reply.send(result);
             }
             Request::Activate { id, reply } => {
-                let previous = self.active_id();
-                let result = self.tab_op(true, |t| t.activate(id));
-                if self.tabs.tabs().iter().any(|t| t.id == id) {
+                let previous = self
+                    .windows
+                    .window_of(id)
+                    .and_then(|w| self.active_id(w.id));
+                let result = self.tab_op(true, id, |t| t.activate(id));
+                if self.windows.tab(id).is_some() {
                     self.touch(id);
                     if let Some(previous) = previous {
                         self.touch(previous);
@@ -873,26 +1045,26 @@ impl Actor {
                 let url = self.clean(resolve_input_for(&input, &self.search));
                 // Reset first: the engine may decide on subresources inside `execute`.
                 self.privacy.reset_view(id.view());
-                let result = self.tab_op(true, |t| t.navigate(id, url));
-                if self.tabs.tabs().iter().any(|t| t.id == id) {
+                let result = self.tab_op(true, id, |t| t.navigate(id, url));
+                if self.windows.tab(id).is_some() {
                     self.touch(id);
                 }
                 let _ = reply.send(result);
             }
             Request::GoBack { id, reply } => {
                 self.privacy.reset_view(id.view());
-                let _ = reply.send(self.tab_op(false, |t| t.go_back(id)));
+                let _ = reply.send(self.tab_op(false, id, |t| t.go_back(id)));
             }
             Request::GoForward { id, reply } => {
                 self.privacy.reset_view(id.view());
-                let _ = reply.send(self.tab_op(false, |t| t.go_forward(id)));
+                let _ = reply.send(self.tab_op(false, id, |t| t.go_forward(id)));
             }
             Request::Reload { id, reply } => {
                 self.privacy.reset_view(id.view());
-                let _ = reply.send(self.tab_op(false, |t| t.reload(id)));
+                let _ = reply.send(self.tab_op(false, id, |t| t.reload(id)));
             }
             Request::Stop { id, reply } => {
-                let _ = reply.send(self.tab_op(false, |t| t.stop(id)));
+                let _ = reply.send(self.tab_op(false, id, |t| t.stop(id)));
             }
             Request::Find {
                 id,
@@ -912,8 +1084,8 @@ impl Actor {
             Request::Zoom { id, action, reply } => {
                 let _ = reply.send(self.zoom_tab(id, action));
             }
-            Request::ReopenClosed { reply } => {
-                let _ = reply.send(self.reopen_closed());
+            Request::ReopenClosed { window, reply } => {
+                let _ = reply.send(self.reopen_closed(window));
             }
             Request::MoveTab { id, index, reply } => {
                 let _ = reply.send(self.move_tab(id, index));
@@ -925,10 +1097,10 @@ impl Actor {
                 let _ = reply.send(self.mute_tab(id, muted));
             }
             Request::Freeze { id, reply } => {
-                let _ = reply.send(self.tab_op(false, |t| t.freeze(id)));
+                let _ = reply.send(self.tab_op(false, id, |t| t.freeze(id)));
             }
             Request::Discard { id, reply } => {
-                let _ = reply.send(self.tab_op(false, |t| t.discard(id)));
+                let _ = reply.send(self.tab_op(false, id, |t| t.discard(id)));
             }
             Request::Tabs { reply } => {
                 let _ = reply.send(Ok(self.tab_infos()));
@@ -1026,9 +1198,9 @@ impl Actor {
             }
             Request::BlockedCounts { reply } => {
                 let per_tab = self
-                    .tabs
+                    .windows
                     .tabs()
-                    .iter()
+                    .into_iter()
                     .map(|t| (t.id, self.privacy.blocked_for(t.id.view())))
                     .collect();
                 let _ = reply.send(Ok((self.privacy.blocked_total(), per_tab)));
@@ -1133,11 +1305,38 @@ impl Actor {
         Ok(())
     }
 
+    /// Opens a tab for `input` in `window` (the default window when `None`).
+    fn open_tab(
+        &mut self,
+        input: &str,
+        activate: bool,
+        window: Option<WindowId>,
+    ) -> Result<TabId, AppError> {
+        let window = self.window_or_default(window)?;
+        let url = self.clean(resolve_input_for(input, &self.search));
+        let previous = if activate {
+            self.active_id(window)
+        } else {
+            None
+        };
+        let (id, cmds) = self.strip(window)?.open(url, activate);
+        self.touch(id);
+        if let Some(previous) = previous {
+            self.touch(previous);
+        }
+        let executed = self.exec(cmds);
+        let saved = self.save();
+        executed.and(saved).map(|()| id)
+    }
+
     fn tab_infos(&self) -> Vec<TabInfo> {
-        self.tabs
-            .tabs()
+        self.windows
+            .all()
             .iter()
-            .map(|t| TabInfo {
+            .flat_map(|w| w.tabs.tabs().iter().map(move |t| (w, t)))
+            .map(|(w, t)| TabInfo {
+                window: w.id,
+                private: w.private,
                 id: t.id,
                 url: t.url.clone(),
                 title: t.title.clone(),
@@ -1147,8 +1346,9 @@ impl Actor {
                 can_go_back: t.can_go_back,
                 can_go_forward: t.can_go_forward,
                 blocked: self.privacy.blocked_for(t.id.view()),
-                favicon: self.tabs.favicon(t.id).cloned(),
-                zoom: zoom::host_of(&t.url).map_or(zoom::DEFAULT_PERCENT, |h| self.zoom.level(&h)),
+                favicon: w.tabs.favicon(t.id).cloned(),
+                zoom: zoom::host_of(&t.url)
+                    .map_or(zoom::DEFAULT_PERCENT, |h| self.zoom_level(w.private, &h)),
                 find: self.find.get(&t.id.view()).copied(),
                 muted: self.muted.contains(&t.id.view()),
             })
@@ -1163,8 +1363,8 @@ impl Actor {
     /// `about:` URLs are never recorded.
     fn on_event(&mut self, event: EngineEvent) {
         // The engine's error page of a failed load is not a visit.
-        let error_page = self.tabs.is_error_page_event(&event);
-        self.tabs.apply_event(&event);
+        let error_page = self.windows.is_error_page_event(&event);
+        self.windows.apply_event(&event);
         self.on_download_event(&event);
         if error_page {
             return;
@@ -1183,16 +1383,16 @@ impl Actor {
             _ => {}
         }
         match &event {
-            EngineEvent::LoadFinished { view, url } => {
+            // A private window leaves no history.
+            EngineEvent::LoadFinished { view, url } if !self.windows.is_private_view(*view) => {
                 let title = self.title_of(*view);
                 self.record(url, &title);
             }
             EngineEvent::TitleChanged { view, title } => {
                 let settled = self
-                    .tabs
-                    .tabs()
-                    .iter()
-                    .find(|t| t.id.view() == *view)
+                    .windows
+                    .tab_of_view(*view)
+                    .filter(|_| !self.windows.is_private_view(*view))
                     .and_then(|t| (!t.loading).then(|| t.url.clone()));
                 if let Some(url) = settled
                     && let Err(err) = self.storage.update_title(&url, title)
@@ -1216,32 +1416,41 @@ impl Actor {
                     },
                 );
             }
-            EngineEvent::NewViewRequested { url, .. } => {
-                let (id, cmds) = self.tabs.open(url.clone(), false);
-                self.touch(id);
-                if let Err(err) = self.exec(cmds) {
-                    eprintln!("oxira: opening requested view failed: {err}");
-                }
-                self.log_save();
+            EngineEvent::NewViewRequested { opener, url } => {
+                self.open_background(*opener, url.clone(), "requested view");
             }
-            EngineEvent::SearchRequested { text, .. } => {
+            EngineEvent::SearchRequested { opener, text } => {
                 let url = self.clean(search_url(&self.search, text));
-                let (id, cmds) = self.tabs.open(url, false);
-                self.touch(id);
-                if let Err(err) = self.exec(cmds) {
-                    eprintln!("oxira: opening search tab failed: {err}");
-                }
-                self.log_save();
+                self.open_background(*opener, url, "search tab");
             }
             _ => {}
         }
     }
 
+    /// Opens `url` as a background tab in the window of the view `opener`
+    /// (a private window stays private). A closed opener falls back to the
+    /// default window. Errors go to stderr: nobody is waiting for the answer.
+    fn open_background(&mut self, opener: ViewId, url: Url, what: &str) {
+        let window = self
+            .windows
+            .window_of(TabId(opener.0))
+            .map(|w| w.id)
+            .or_else(|| self.windows.default_window());
+        let Some(window) = window else { return };
+        let Ok(strip) = self.strip(window) else {
+            return;
+        };
+        let (id, cmds) = strip.open(url, false);
+        self.touch(id);
+        if let Err(err) = self.exec(cmds) {
+            eprintln!("oxira: opening {what} failed: {err}");
+        }
+        self.log_save();
+    }
+
     fn title_of(&self, view: ViewId) -> String {
-        self.tabs
-            .tabs()
-            .iter()
-            .find(|t| t.id.view() == view)
+        self.windows
+            .tab_of_view(view)
             .map(|t| t.title.clone())
             .unwrap_or_default()
     }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use core_profiles::{PrivateProfile, ProfileId, ProfileRegistry};
 
-pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--show-close-button] [--suggest-text <text>] [--find-text <text>] [--zoom-percent <n>] [--pin-tab <n>] [--profile-name <name> | --private] [--profiles-root <dir>]";
+pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--show-close-button] [--suggest-text <text>] [--find-text <text>] [--zoom-percent <n>] [--pin-tab <n>] [--second-window <url>] [--private-window <url>] [--profile-name <name> | --private] [--profiles-root <dir>]";
 
 /// Which profile to open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -45,6 +45,12 @@ pub struct Options {
     /// (1 is the first) is pinned, so a screenshot shows the pinned pill without a mouse. Never
     /// on by default.
     pub pin_tabs: Vec<usize>,
+    /// TEST option: about 3 s after start a second (normal) window opens and shows this address,
+    /// so a screenshot shows two windows without a keyboard. Never on by default.
+    pub second_window: Option<String>,
+    /// TEST option: about 3 s after start a private window opens and shows this address. Never on
+    /// by default.
+    pub private_window: Option<String>,
     pub selection: Selection,
     /// Registry folder; default is the platform folder.
     pub root: Option<PathBuf>,
@@ -113,6 +119,21 @@ impl Options {
                         return Err(format!("--pin-tab {n} given twice"));
                     }
                     options.pin_tabs.push(n);
+                }
+                "--second-window" | "--private-window" => {
+                    let slot = if arg == "--second-window" {
+                        &mut options.second_window
+                    } else {
+                        &mut options.private_window
+                    };
+                    if slot.is_some() {
+                        return Err(format!("{arg} given twice"));
+                    }
+                    let url = rest.next().ok_or(format!("{arg} needs an address"))?;
+                    if url.trim().is_empty() {
+                        return Err(format!("{arg} needs an address"));
+                    }
+                    *slot = Some(url.clone());
                 }
                 "--private" | "--profile-name" => {
                     if chosen {
@@ -282,6 +303,30 @@ mod tests {
         assert!(parse(&["--pin-tab", "0"]).is_err());
         assert!(parse(&["--pin-tab", "x"]).is_err());
         assert!(parse(&["--pin-tab", "2", "--pin-tab", "2"]).is_err());
+    }
+
+    #[test]
+    fn second_and_private_window_are_test_options_off_by_default() {
+        let o = parse(&[]).unwrap();
+        assert!(o.second_window.is_none() && o.private_window.is_none());
+        let o = parse(&[
+            "--second-window",
+            "https://a.example/",
+            "--private-window",
+            "https://b.example/",
+        ])
+        .unwrap();
+        assert_eq!(o.second_window.as_deref(), Some("https://a.example/"));
+        assert_eq!(o.private_window.as_deref(), Some("https://b.example/"));
+        assert!(USAGE.contains("--second-window") && USAGE.contains("--private-window"));
+        assert!(parse(&["--second-window"]).is_err());
+        assert!(parse(&["--private-window", " "]).is_err());
+        assert!(parse(&["--second-window", "a", "--second-window", "b"]).is_err());
+        // `--private` (a profile choice) and `--private-window` are different options.
+        assert_eq!(
+            parse(&["--private-window", "x"]).unwrap().selection,
+            Selection::Default
+        );
     }
 
     #[test]

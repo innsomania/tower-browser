@@ -10,7 +10,9 @@
 //! suggestion panel shows without keyboard input. `--find-text <text>` (test option) opens the find
 //! bar on the active tab with that text once its page has loaded, and `--zoom-percent <n>` (test
 //! option) zooms the active tab's site to n percent then, so screenshots show both without input.
-//! `--pin-tab <n>` (test option, may be repeated) pins the n-th tab 2 s after start. `--smoke` runs for 3 s, prints what
+//! `--pin-tab <n>` (test option, may be repeated) pins the n-th tab 2 s after start. `--second-window <url>` and
+//! `--private-window <url>` (test options) open a second and a private window about 3 s after start and show that
+//! address in them, so screenshots show several windows without input. `--smoke` runs for 3 s, prints what
 //! happened, then exits; on a profile with no saved tabs it first opens two.
 //!
 //! The window is the top bar of `design/tokens.md`: a band above the page with
@@ -20,7 +22,8 @@
 //! colors come from the `appearance.*` settings (`theme.rs`), read at start,
 //! and follow the system light/dark setting and "Reduce Transparency" /
 //! "Reduce Motion" while running. Shortcuts: Cmd+T new tab, Cmd+W close,
-//! Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
+//! Cmd+N new window, Cmd+Shift+N private window, Cmd+Shift+W close the window (the last one quits; the
+//! window you press it in is the one that acts), Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
 //! find bar replaces the island; Enter / Cmd+G next, Shift+Enter / Shift+Cmd+G previous, Esc or ✕
 //! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset, Cmd+P print (system print dialog), Cmd+Shift+T reopen the last closed tab (zoom is per site; a badge in the
 //! right pill shows a level other than 100 % and a click on it resets).
@@ -31,12 +34,19 @@
 //! right-click opens the same menu; at most five, more stay in the island). A muted tab shows a
 //! speaker-off badge on its tile or pill icon; a click unmutes.
 //!
+//! Windows: every window is its own `Shell` (top bar, tab list, suggestion panel) with its own native views
+//! (`chrome_native`, keyed by the window) and its own page area for the engine. A private window shows a violet
+//! band and a "Private" marker left of the navigation pill; its pages use the engine's in-memory data store, and
+//! nothing of it is saved or restored (see `app_core`). The red close button closes only that window, except the
+//! last one, which ends the app as before.
+//!
 //! While the address field is open and has text, a panel with suggestions (open tabs, history, the search
 //! engine's suggestions) shows above the page, in its own transparent window
 //! (`chrome_native::panel_install`; the window is hidden and detached, and attached to the main window only while rows show); ↑/↓ select, Enter or a click opens, Esc closes. The searches run on
 //! the core thread (`suggest::spawn_worker`), never on the UI thread.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -44,7 +54,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use app_core::{Browser, BrowserConfig, BrowserHandle, Lifecycle};
+use app_core::{Browser, BrowserConfig, BrowserHandle, Lifecycle, WindowId};
 use engine_api::{BrowserEngine, EventSink};
 #[cfg(not(feature = "cef"))]
 use engine_mock::MockEngine;
@@ -54,11 +64,12 @@ use objc2::rc::Retained;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, Timer, TimerMode};
 use ui_shell::CHROME_HEIGHT;
-use ui_shell::bridge::{Bridge, CommandSender};
+use ui_shell::bridge::{Bridge, CommandSender, Event};
 use ui_shell::launch::{Options, USAGE};
 use ui_shell::suggest::{self, RequestSender};
 use ui_shell::theme::{self, Appearance};
 use ui_shell::ui::Shell;
+use ui_shell::view_model::Command;
 
 mod chrome_native;
 
@@ -87,18 +98,50 @@ mod native_timer {
     }
 }
 
-thread_local! {
-    /// The shell, reachable from callbacks queued on the UI thread.
-    static SHELL: RefCell<Option<Rc<Shell>>> = const { RefCell::new(None) };
+/// One open window on the UI thread: its shell and its state.
+struct WindowUi {
+    shell: Rc<Shell>,
+    private: bool,
+    /// Set once the user asked to close it; it no longer counts as open.
+    closing: Cell<bool>,
+    /// The key of its native views, once they are installed.
+    #[cfg(target_os = "macos")]
+    native: Cell<Option<chrome_native::WindowKey>>,
 }
 
-/// Runs `f` on the shell, if it exists (UI thread only).
-fn with_shell(f: impl FnOnce(&Shell)) {
-    SHELL.with(|cell| {
-        if let Some(shell) = cell.borrow().as_ref() {
-            f(shell);
-        }
-    });
+/// What every window shares (UI thread only).
+struct Env {
+    sender: CommandSender,
+    /// Asks the suggestion worker (one for the app) for answers.
+    suggest: RequestSender,
+    appearance: Appearance,
+    system: Cell<SystemLook>,
+    /// How many windows were opened so far (cascade offset, panel sequence base).
+    opened: Cell<u64>,
+    #[cfg(feature = "cef")]
+    cef: engine_cef::CefShared,
+}
+
+thread_local! {
+    /// The open windows, reachable from callbacks queued on the UI thread.
+    static WINDOWS: RefCell<BTreeMap<WindowId, Rc<WindowUi>>> = const { RefCell::new(BTreeMap::new()) };
+    static ENV: RefCell<Option<Rc<Env>>> = const { RefCell::new(None) };
+    /// The window that asked the suggestion worker last: its answers go there.
+    static SUGGEST_TARGET: Cell<Option<WindowId>> = const { Cell::new(None) };
+}
+
+/// The window `id`, if it is open.
+fn window_ui(id: WindowId) -> Option<Rc<WindowUi>> {
+    WINDOWS.with(|w| w.borrow().get(&id).cloned())
+}
+
+/// The first window (the one the single-window test options act on).
+fn primary() -> Option<Rc<WindowUi>> {
+    WINDOWS.with(|w| w.borrow().values().next().cloned())
+}
+
+fn env() -> Option<Rc<Env>> {
+    ENV.with(|e| e.borrow().clone())
 }
 
 /// Opens app-core with the mock engine on its own thread (a small
@@ -108,6 +151,8 @@ struct Core {
     /// Asks the suggestion worker (same runtime) for answers.
     suggest: RequestSender,
     restored: usize,
+    /// The windows that exist at start, with their private flag.
+    windows: Vec<(WindowId, bool)>,
     /// The `appearance.*` settings as stored when the core started.
     appearance: Appearance,
     thread: std::thread::JoinHandle<()>,
@@ -161,10 +206,41 @@ async fn wake_tabs(handle: BrowserHandle) {
     println!("wake-tabs: done, {} tabs", tabs.len());
 }
 
+/// Test options `--second-window` and `--private-window`: a few seconds after
+/// start a new window opens (through the same call ⌘N and ⌘⇧N use) and its
+/// blank tab goes to `url`. Runs as a task on the core runtime.
+async fn open_test_window(handle: BrowserHandle, private: bool, url: String) {
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let window = match handle.new_window(private).await {
+        Ok(window) => window,
+        Err(err) => {
+            eprintln!("test window: {err}");
+            return;
+        }
+    };
+    let tab = match handle.tabs().await {
+        Ok(tabs) => tabs.into_iter().find(|t| t.window == window),
+        Err(_) => None,
+    };
+    if let Some(tab) = tab
+        && let Err(err) = handle.navigate(tab.id, &url).await
+    {
+        eprintln!("test window: {err}");
+    }
+}
+
+/// The test windows to open (`--second-window`, `--private-window`).
+#[derive(Clone, Default)]
+struct TestWindows {
+    second: Option<String>,
+    private: Option<String>,
+}
+
 fn start_core(
     data_dir: PathBuf,
     smoke: bool,
     wake: bool,
+    test_windows: TestWindows,
     make_engine: EngineFactory,
 ) -> Result<Core, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -205,32 +281,44 @@ fn start_core(
                 if wake {
                     tokio::spawn(wake_tabs(handle.clone()));
                 }
+                if let Some(url) = test_windows.second {
+                    tokio::spawn(open_test_window(handle.clone(), false, url));
+                }
+                if let Some(url) = test_windows.private {
+                    tokio::spawn(open_test_window(handle.clone(), true, url));
+                }
                 let appearance = read_appearance(&handle).await;
-                // Answers go back to the UI thread; nothing is polled.
+                let windows: Vec<(WindowId, bool)> = handle
+                    .windows()
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|w| (w.id, w.private))
+                    .collect();
+                // Answers go back to the UI thread; nothing is polled. They go to the
+                // window that asked last (answers are matched by sequence number, and
+                // every window's sequence numbers are its own).
                 let suggest = suggest::spawn_worker(handle.clone(), |reply| {
                     let _ = slint::invoke_from_event_loop(move || {
-                        with_shell(|shell| shell.suggest_reply(reply));
+                        if let Some(window) = SUGGEST_TARGET.with(Cell::get)
+                            && let Some(win) = window_ui(window)
+                        {
+                            win.shell.suggest_reply(reply);
+                        }
                     });
                 });
-                let bridge = Bridge::spawn(handle, |updates| {
-                    // Hand the batch to the UI thread; no polling.
-                    let _ = slint::invoke_from_event_loop(move || {
-                        SHELL.with(|cell| {
-                            if let Some(shell) = cell.borrow().as_ref() {
-                                for update in updates {
-                                    shell.apply(update);
-                                }
-                            }
-                        });
-                    });
+                let bridge = Bridge::spawn(handle, |event| {
+                    // Hand the event to the UI thread; no polling.
+                    let _ = slint::invoke_from_event_loop(move || on_event(event));
                 });
                 let _ = ready_tx.send(Ok((
                     bridge.sender(),
                     suggest,
                     report.restored_tabs,
+                    windows,
                     appearance,
                 )));
-                // Serve the window's commands until it sends quit on close.
+                // Serve the windows' commands until the UI sends quit on close.
                 if let Err(err) = bridge.wait().await {
                     eprintln!("oxira: saving session failed: {err}");
                 }
@@ -238,10 +326,11 @@ fn start_core(
         })
         .map_err(|e| e.to_string())?;
     match ready_rx.recv() {
-        Ok(Ok((sender, suggest, restored, appearance))) => Ok(Core {
+        Ok(Ok((sender, suggest, restored, windows, appearance))) => Ok(Core {
             sender,
             suggest,
             restored,
+            windows,
             appearance,
             thread,
         }),
@@ -279,10 +368,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// Test option `--show-close-button`, read once when the window is shown.
+/// Test option `--show-close-button`, read once when a window is shown.
 static SHOW_CLOSE_BUTTON: AtomicBool = AtomicBool::new(false);
 
-/// Test option `--suggest-text`, read once when the suggestion panel is ready.
+/// Test option `--suggest-text`, read once when the first window's suggestion panel is ready.
 static SUGGEST_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Test options `--find-text` and `--zoom-percent`, read once the active page has loaded.
@@ -295,6 +384,10 @@ static PIN_TABS: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
 fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let smoke = options.smoke;
     let wake = options.wake_tabs;
+    let test_windows = TestWindows {
+        second: options.second_window.clone(),
+        private: options.private_window.clone(),
+    };
     SHOW_CLOSE_BUTTON.store(options.show_close_button, Ordering::Relaxed);
     if let Some(text) = &options.suggest_text {
         let _ = SUGGEST_TEXT.set(text.clone());
@@ -330,6 +423,7 @@ fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::E
     let result = run_with_core(
         smoke,
         wake,
+        test_windows,
         data_dir,
         make_engine,
         #[cfg(feature = "cef")]
@@ -340,19 +434,20 @@ fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::E
     result
 }
 
-/// Starts the core, runs the window, and always quits and joins the core
-/// before returning, whether the window ran or failed early.
+/// Starts the core, runs the windows, and always quits and joins the core
+/// before returning, whether the windows ran or failed early.
 fn run_with_core(
     smoke: bool,
     wake: bool,
+    test_windows: TestWindows,
     data_dir: PathBuf,
     make_engine: EngineFactory,
     #[cfg(feature = "cef")] cef_shared: &engine_cef::CefShared,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let core = start_core(data_dir, smoke, wake, make_engine)?;
+    let core = start_core(data_dir, smoke, wake, test_windows, make_engine)?;
     #[cfg(feature = "cef")]
     let mut pump = None;
-    let result = run_window(
+    let result = run_windows(
         &core,
         smoke,
         #[cfg(feature = "cef")]
@@ -370,31 +465,42 @@ fn run_with_core(
     result
 }
 
-fn run_window(
+fn run_windows(
     core: &Core,
     smoke: bool,
     #[cfg(feature = "cef")] cef_shared: &engine_cef::CefShared,
     #[cfg(feature = "cef")] pump_out: &mut Option<Retained<objc2_foundation::NSTimer>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let sender = core.sender.clone();
-    let suggest = core.suggest.clone();
-    let shell = Rc::new(Shell::new(
-        move |cmd| sender.send(cmd),
-        move |request| suggest.send(request),
-    )?);
-    SHELL.with(|cell| *cell.borrow_mut() = Some(shell.clone()));
-    let result = show_and_run(
-        core,
-        smoke,
-        &shell,
+    let env = Rc::new(Env {
+        sender: core.sender.clone(),
+        suggest: core.suggest.clone(),
+        appearance: core.appearance,
+        system: Cell::new(SystemLook::read()),
+        opened: Cell::new(0),
         #[cfg(feature = "cef")]
-        cef_shared,
-        #[cfg(feature = "cef")]
-        pump_out,
-    );
+        cef: cef_shared.clone(),
+    });
+    ENV.with(|e| *e.borrow_mut() = Some(env));
+    let mut first_error = None;
+    for (window, private) in &core.windows {
+        if let Err(err) = open_window(*window, *private)
+            && first_error.is_none()
+        {
+            first_error = Some(err);
+        }
+    }
+    let result = match first_error {
+        Some(err) => Err(err),
+        None => run_loop(
+            core,
+            smoke,
+            #[cfg(feature = "cef")]
+            pump_out,
+        ),
+    };
     // Drop the UI first so no callback can send after the quit, then save.
-    SHELL.with(|cell| cell.borrow_mut().take());
-    drop(shell);
+    WINDOWS.with(|w| w.borrow_mut().clear());
+    ENV.with(|e| e.borrow_mut().take());
     result
 }
 
@@ -419,11 +525,22 @@ impl SystemLook {
     }
 }
 
+/// The palette of a window: the theme's, in violet for a private window.
+fn palette_of(appearance: &Appearance, system: SystemLook, private: bool) -> theme::Palette {
+    let dark = appearance.mode.is_dark(system.dark);
+    let base = theme::palette(appearance.theme, dark, appearance.accent);
+    if private {
+        theme::private_palette(&base, dark)
+    } else {
+        base
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn look_of(appearance: &Appearance, system: SystemLook) -> chrome_native::Look {
+fn look_of(appearance: &Appearance, system: SystemLook, private: bool) -> chrome_native::Look {
     let dark = appearance.mode.is_dark(system.dark);
     chrome_native::Look {
-        palette: theme::palette(appearance.theme, dark, appearance.accent),
+        palette: palette_of(appearance, system, private),
         dark,
         mode: appearance.mode,
         reduce_transparency: system.reduce_transparency,
@@ -431,28 +548,36 @@ fn look_of(appearance: &Appearance, system: SystemLook) -> chrome_native::Look {
 }
 
 /// Applies the theme, the system's current settings and the motion choice to
-/// the Slint surface and, on macOS, to the native views.
-fn apply_look(shell: &Shell, appearance: &Appearance, system: SystemLook) {
-    let dark = appearance.mode.is_dark(system.dark);
-    shell.set_palette(&theme::palette(appearance.theme, dark, appearance.accent));
+/// the Slint surface and, on macOS, to the native views of one window.
+fn apply_look(win: &WindowUi, appearance: &Appearance, system: SystemLook) {
+    let shell = &win.shell;
+    shell.set_palette(&palette_of(appearance, system, win.private));
     shell.set_reduce_motion(system.reduce_motion);
     shell.set_reduce_transparency(system.reduce_transparency);
     #[cfg(target_os = "macos")]
-    chrome_native::apply(&look_of(appearance, system));
+    if let Some(key) = win.native.get() {
+        chrome_native::apply(key, &look_of(appearance, system, win.private));
+    }
 }
 
 /// Shows the suggestion panel's window and, once it has a native handle, makes
 /// it the overlay host (see `chrome_native::panel_install`). Nothing is visible
 /// until the panel has rows.
 #[cfg(target_os = "macos")]
-fn start_panel_host(shell: &Rc<Shell>, look: chrome_native::Look) {
+fn start_panel_host(
+    window: WindowId,
+    shell: &Rc<Shell>,
+    key: chrome_native::WindowKey,
+    look: chrome_native::Look,
+    demo: bool,
+) {
     if let Err(err) = shell.panel_window.show() {
         println!("panel: cannot show window: {err}");
         return;
     }
     let timer = Rc::new(Timer::default());
     let timer_in = timer.clone();
-    let tries = std::cell::Cell::new(0u32);
+    let tries = Cell::new(0u32);
     let shell = shell.clone();
     let look = RefCell::new(Some(look));
     timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
@@ -474,16 +599,28 @@ fn start_panel_host(shell: &Rc<Shell>, look: chrome_native::Look) {
         // this timer runs on the main thread.
         let content = unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
         let events = chrome_native::PanelEvents {
-            click: Box::new(|row| with_shell(|s| s.panel_click(row))),
-            hover: Box::new(|row| with_shell(|s| s.panel_hover(row))),
-            outside: Box::new(|| with_shell(Shell::panel_dismiss)),
+            click: Box::new(move |row| {
+                if let Some(win) = window_ui(window) {
+                    win.shell.panel_click(row);
+                }
+            }),
+            hover: Box::new(move |row| {
+                if let Some(win) = window_ui(window) {
+                    win.shell.panel_hover(row);
+                }
+            }),
+            outside: Box::new(move || {
+                if let Some(win) = window_ui(window) {
+                    win.shell.panel_dismiss();
+                }
+            }),
         };
-        if !chrome_native::panel_install(content, &look, events) {
+        if !chrome_native::panel_install(key, content, &look, events) {
             println!("panel: not installed");
             return;
         }
-        shell.set_panel_host(chrome_native::panel_set);
-        if let Some(text) = SUGGEST_TEXT.get() {
+        shell.set_panel_host(move |rows| chrome_native::panel_set(key, rows));
+        if demo && let Some(text) = SUGGEST_TEXT.get() {
             // TEST option: open the field with this text a while later, when
             // the page and the tabs have loaded.
             let demo = Timer::default();
@@ -497,70 +634,157 @@ fn start_panel_host(shell: &Rc<Shell>, look: chrome_native::Look) {
     // The timer's closure keeps itself alive until it stops.
 }
 
-fn show_and_run(
-    core: &Core,
-    smoke: bool,
-    shell: &Rc<Shell>,
-    #[cfg(feature = "cef")] cef_shared: &engine_cef::CefShared,
-    #[cfg(feature = "cef")] pump_out: &mut Option<Retained<objc2_foundation::NSTimer>>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    // Closing the window ends the event loop; the session is saved below.
-    // (Every tab change is also saved as it happens, so Cmd+Q is safe too.)
+/// The number of windows the user has not asked to close.
+fn open_count() -> usize {
+    WINDOWS.with(|w| w.borrow().values().filter(|u| !u.closing.get()).count())
+}
+
+/// The user closes `window` (⌘⇧W, or the red button with `hide` false because
+/// the window is already going). The last open window ends the app like
+/// before: the event loop stops and the session stays as it was saved. Any
+/// other window is closed in the core, which drops its tabs, and its UI goes.
+fn close_window_ui(window: WindowId, hide: bool) {
+    let Some(win) = window_ui(window) else {
+        return;
+    };
+    if win.closing.replace(true) {
+        return;
+    }
+    // The suggestion panel's window must go too, or the loop would not end.
+    let _ = win.shell.panel_window.hide();
+    if open_count() == 0 {
+        if hide {
+            let _ = win.shell.window.hide();
+        }
+        let _ = slint::quit_event_loop();
+        return;
+    }
+    if let Some(env) = env() {
+        env.sender.send_to(window, Command::CloseWindow);
+    }
+    if hide {
+        let _ = win.shell.window.hide();
+    }
+    drop(win);
+    // The component is dropped later, never inside one of its own callbacks.
+    let _ = slint::invoke_from_event_loop(move || remove_window(window));
+}
+
+/// Forgets a window's UI (after it was hidden).
+fn remove_window(window: WindowId) {
+    let gone = WINDOWS.with(|w| w.borrow_mut().remove(&window));
+    if let Some(win) = gone {
+        let _ = win.shell.panel_window.hide();
+        let _ = win.shell.window.hide();
+        #[cfg(target_os = "macos")]
+        win.native.set(None);
+    }
+}
+
+/// An event from the bridge (UI thread).
+fn on_event(event: Event) {
+    match event {
+        Event::WindowOpened { window, private } => {
+            if let Err(err) = open_window(window, private) {
+                eprintln!("oxira: opening a window failed: {err}");
+            }
+        }
+        Event::Updates { window, updates } => {
+            if let Some(win) = window_ui(window) {
+                for update in updates {
+                    win.shell.apply(update);
+                }
+            }
+        }
+        Event::WindowClosed(window) => remove_window(window),
+    }
+}
+
+/// Creates and shows the window `window` (does nothing when it is open
+/// already). The native views and the engine's page area follow once the
+/// window has a native handle (a short timer).
+fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if window_ui(window).is_some() {
+        return Ok(());
+    }
+    // Every window stands alone: no merging into one native tabbed window.
+    chrome_native::disable_window_tabbing();
+    let Some(env) = env() else {
+        return Ok(());
+    };
+    let index = env.opened.get();
+    env.opened.set(index + 1);
+    let (sender, suggest) = (env.sender.clone(), env.suggest.clone());
+    let shell = Rc::new(Shell::new(
+        (index + 1) << 32,
+        move |cmd| match cmd {
+            Command::CloseWindow => close_window_ui(window, true),
+            other => sender.send_to(window, other),
+        },
+        move |request| {
+            SUGGEST_TARGET.with(|t| t.set(Some(window)));
+            suggest.send(request);
+        },
+    )?);
+    let win = Rc::new(WindowUi {
+        shell: shell.clone(),
+        private,
+        closing: Cell::new(false),
+        #[cfg(target_os = "macos")]
+        native: Cell::new(None),
+    });
+    WINDOWS.with(|w| w.borrow_mut().insert(window, win.clone()));
 
     // Colors first, so the first frame already has the chosen theme. On macOS
     // the window is transparent and native views draw the band and the glass.
-    let appearance = core.appearance;
     shell.set_native_chrome(cfg!(target_os = "macos"));
     shell.set_close_always_visible(SHOW_CLOSE_BUTTON.load(Ordering::Relaxed));
-    apply_look(shell, &appearance, SystemLook::read());
+    shell.set_private(private);
+    apply_look(&win, &env.appearance, env.system.get());
     shell.window.show()?;
-    {
-        // The panel window is a second window: it must go with the main one, or
-        // the event loop would keep running.
-        let panel = shell.panel_window.as_weak();
-        shell.window.window().on_close_requested(move || {
-            if let Some(panel) = panel.upgrade() {
-                let _ = panel.hide();
-            }
-            slint::CloseRequestResponse::HideWindow
-        });
+    if index > 0 {
+        cascade(&shell, index);
     }
+    // The red button closes this window; the last one ends the event loop.
+    shell.window.window().on_close_requested(move || {
+        close_window_ui(window, false);
+        slint::CloseRequestResponse::HideWindow
+    });
+    attach_native(&env, &win, window, index == 0);
+    Ok(())
+}
 
-    // The system's light/dark, Reduce Transparency and Reduce Motion are checked
-    // once a second (cheap getters), so a change while running is followed.
-    let system = Rc::new(std::cell::Cell::new(SystemLook::read()));
-    let watch = Timer::default();
-    {
-        let (shell, system) = (shell.clone(), system.clone());
-        watch.start(TimerMode::Repeated, Duration::from_secs(1), move || {
-            let now = SystemLook::read();
-            if now != system.get() {
-                system.set(now);
-                apply_look(&shell, &appearance, now);
-            }
-        });
-    }
+/// Moves a later window a little down and right of the first one, so it does
+/// not cover it exactly.
+fn cascade(shell: &Shell, index: u64) {
+    let Some(first) = primary() else { return };
+    let from = first.shell.window.window().position();
+    let scale = shell.window.window().scale_factor();
+    #[allow(clippy::cast_possible_truncation)]
+    let step = (28.0 * f64::from(scale)) as i32;
+    let n = i32::try_from(index.min(8)).unwrap_or(1);
+    shell
+        .window
+        .window()
+        .set_position(slint::PhysicalPosition::new(
+            from.x + step * n,
+            from.y + step * n,
+        ));
+}
 
-    // CEF does its work on this thread: CEF schedules its own work; this timer is the
-    // fallback (CEF's maximum delay, 1/30 s) and runs queued engine commands.
-    #[cfg(feature = "cef")]
-    {
-        let shared = cef_shared.clone();
-        *pump_out = Some(native_timer::start(0.033, move || shared.pump()));
-    }
-    #[cfg(feature = "cef")]
-    let page_shared = cef_shared.clone();
-
-    // The native handle exists only after the event loop has run once, so
-    // attach the page view from a short timer; it stops itself.
+/// The native handle exists only after the event loop has run once, so attach
+/// the page view from a short timer; it stops itself.
+fn attach_native(env: &Rc<Env>, win: &Rc<WindowUi>, window: WindowId, first: bool) {
     let attach = Rc::new(Timer::default());
     let attach_in = attach.clone();
-    let tries = std::cell::Cell::new(0u32);
-    let ui_weak = shell.window.as_weak();
-    #[cfg(target_os = "macos")]
-    let panel_shell = shell.clone();
+    let tries = Cell::new(0u32);
+    let ui_weak = win.shell.window.as_weak();
+    let (env, win) = (env.clone(), win.clone());
     attach.start(TimerMode::Repeated, Duration::from_millis(250), move || {
-        let Some(ui) = ui_weak.upgrade() else { return };
+        let Some(ui) = ui_weak.upgrade() else {
+            attach_in.stop();
+            return;
+        };
         let handle = ui.window().window_handle();
         let Ok(wh) = handle.window_handle() else {
             tries.set(tries.get() + 1);
@@ -573,80 +797,138 @@ fn show_and_run(
         attach_in.stop();
         #[cfg(target_os = "macos")]
         if let RawWindowHandle::AppKit(h) = wh.as_raw() {
-            // SAFETY: handle came from the live Slint window; timer runs on the main thread.
-            match unsafe { chrome_native::add_page_view(h.ns_view, CHROME_HEIGHT) } {
-                Some((c, width, height)) => {
-                    println!("page view: added");
-                    // SAFETY: `h.ns_view` is the live content view of the Slint
-                    // window; this timer runs on the main thread.
-                    let content = unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
-                    let look = look_of(&appearance, system.get());
-                    let installed = chrome_native::install(
-                        content,
-                        &look,
-                        f64::from(ui.get_island_x()),
-                        f64::from(ui.get_island_w()),
-                    );
-                    if installed {
-                        start_panel_host(&panel_shell, look_of(&appearance, system.get()));
-                        // The navigation pill sits right of the real window buttons.
-                        #[allow(clippy::cast_possible_truncation)]
-                        if let Some(x) = chrome_native::nav_pill_x() {
-                            ui.set_nav_x(x as f32);
-                        }
-                        // The glass follows the island while it grows and moves.
-                        let weak = ui.as_weak();
-                        ui.on_layout_changed(move || {
-                            if let Some(ui) = weak.upgrade() {
-                                chrome_native::set_island(
-                                    f64::from(ui.get_island_x()),
-                                    f64::from(ui.get_island_w()),
-                                    f64::from(ui.get_pinned_x()),
-                                    f64::from(ui.get_pinned_w()),
-                                );
-                            }
-                        });
-                        ui.on_drag_window(chrome_native::begin_window_drag);
-                    } else {
-                        // No native band: Slint paints solid pills itself.
-                        ui.global::<ui_shell::ui::Theme>().set_native(false);
-                    }
-                    #[cfg(feature = "cef")]
-                    // SAFETY: the view is retained by its parent (the window's
-                    // content view) and `c` is forgotten below, so it lives for
-                    // the process lifetime, beyond CEF shutdown; this timer runs
-                    // on the main thread.
-                    unsafe {
-                        page_shared.set_page_parent(engine_cef::PageParent {
-                            view: Retained::as_ptr(&c) as usize,
-                            width,
-                            height,
-                        });
-                    }
-                    #[cfg(not(feature = "cef"))]
-                    let _ = (width, height);
-                    // The parent view retains it; keep our reference for the process lifetime.
-                    std::mem::forget(c);
-                }
-                None => println!("page view: not on main thread"),
-            }
+            attach_macos(&env, &win, window, first, &ui, h.ns_view);
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = wh;
+        let _ = (&env, &win, window, first, wh);
+    });
+}
+
+/// The macOS part of [`attach_native`]: the page view, the native chrome and
+/// the engine's page area of one window.
+#[cfg(target_os = "macos")]
+fn attach_macos(
+    env: &Rc<Env>,
+    win: &Rc<WindowUi>,
+    window: WindowId,
+    first: bool,
+    ui: &ui_shell::ui::ShellWindow,
+    ns_view: std::ptr::NonNull<std::ffi::c_void>,
+) {
+    // SAFETY: handle came from the live Slint window; timer runs on the main thread.
+    match unsafe { chrome_native::add_page_view(ns_view, CHROME_HEIGHT) } {
+        Some((c, width, height)) => {
+            println!("page view: added");
+            // SAFETY: `ns_view` is the live content view of the Slint
+            // window; this timer runs on the main thread.
+            let content = unsafe { ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+            let look = look_of(&env.appearance, env.system.get(), win.private);
+            let installed = chrome_native::install(
+                content,
+                &look,
+                f64::from(ui.get_island_x()),
+                f64::from(ui.get_island_w()),
+                win.private,
+            );
+            if let Some(key) = installed {
+                win.native.set(Some(key));
+                start_panel_host(
+                    window,
+                    &win.shell,
+                    key,
+                    look_of(&env.appearance, env.system.get(), win.private),
+                    first,
+                );
+                // The navigation pill sits right of the real window buttons
+                // (and of the "Private" marker in a private window).
+                #[allow(clippy::cast_possible_truncation)]
+                if let Some(x) = chrome_native::nav_pill_x(key) {
+                    ui.set_nav_x(x as f32);
+                }
+                // The glass follows the island while it grows and moves.
+                let weak = ui.as_weak();
+                ui.on_layout_changed(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        chrome_native::set_island(
+                            key,
+                            f64::from(ui.get_island_x()),
+                            f64::from(ui.get_island_w()),
+                            f64::from(ui.get_pinned_x()),
+                            f64::from(ui.get_pinned_w()),
+                        );
+                    }
+                });
+                ui.on_drag_window(chrome_native::begin_window_drag);
+            } else {
+                // No native band: Slint paints solid pills itself.
+                ui.global::<ui_shell::ui::Theme>().set_native(false);
+            }
+            #[cfg(feature = "cef")]
+            // SAFETY: the view is retained by its parent (the window's
+            // content view) and `c` is forgotten below, so it lives for
+            // the process lifetime, beyond CEF shutdown; this timer runs
+            // on the main thread.
+            unsafe {
+                env.cef.set_page_parent(
+                    window,
+                    engine_cef::PageParent {
+                        view: Retained::as_ptr(&c) as usize,
+                        width,
+                        height,
+                    },
+                );
+            }
+            #[cfg(not(feature = "cef"))]
+            let _ = (width, height, window);
+            // The parent view retains it; keep our reference for the process lifetime.
+            std::mem::forget(c);
+        }
+        None => println!("page view: not on main thread"),
+    }
+}
+
+/// Runs the event loop, with the timers that belong to the app and not to one
+/// window: the look watcher, CEF's pump, the test options and `--smoke`.
+fn run_loop(
+    core: &Core,
+    smoke: bool,
+    #[cfg(feature = "cef")] pump_out: &mut Option<Retained<objc2_foundation::NSTimer>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Closing the last window ends the event loop; the session is saved below.
+    // (Every tab change is also saved as it happens, so Cmd+Q is safe too.)
+
+    // The system's light/dark, Reduce Transparency and Reduce Motion are checked
+    // once a second (cheap getters), so a change while running is followed.
+    let watch = Timer::default();
+    watch.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+        let Some(env) = env() else { return };
+        let now = SystemLook::read();
+        if now != env.system.get() {
+            env.system.set(now);
+            let all: Vec<Rc<WindowUi>> = WINDOWS.with(|w| w.borrow().values().cloned().collect());
+            for win in all {
+                apply_look(&win, &env.appearance, now);
+            }
+        }
     });
 
-    // TEST options `--zoom-percent` and `--find-text`: when the active page has finished
-    // loading (it must have been seen loading first; after 15 s anyway), zoom it, then open the
-    // find bar on it, one second later so the page has settled.
+    // CEF does its work on this thread: CEF schedules its own work; this timer is the
+    // fallback (CEF's maximum delay, 1/30 s) and runs queued engine commands.
+    #[cfg(feature = "cef")]
+    if let Some(env) = env() {
+        let shared = env.cef.clone();
+        *pump_out = Some(native_timer::start(0.033, move || shared.pump()));
+    }
+
+    // TEST options `--zoom-percent` and `--find-text`: when the active page of the first window has
+    // finished loading (it must have been seen loading first; after 15 s anyway), zoom it, then open
+    // the find bar on it, one second later so the page has settled.
     let page_options = Timer::default();
     if FIND_TEXT.get().is_some() || ZOOM_PERCENT.get().is_some() {
-        let shell = shell.clone();
-        let (seen_loading, ticks, settled) = (
-            std::cell::Cell::new(false),
-            std::cell::Cell::new(0u32),
-            std::cell::Cell::new(0u32),
-        );
+        let shell = primary().map(|w| w.shell.clone());
+        let (seen_loading, ticks, settled) = (Cell::new(false), Cell::new(0u32), Cell::new(0u32));
         page_options.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+            let Some(shell) = &shell else { return };
             ticks.set(ticks.get() + 1);
             if !shell.active_page_loaded() {
                 seen_loading.set(true);
@@ -674,24 +956,26 @@ fn show_and_run(
         });
     }
 
-    // TEST option `--pin-tab`: pins those tabs once the tabs are in the window.
+    // TEST option `--pin-tab`: pins those tabs (of the first window) once the tabs are in the window.
     let pin_timer = Timer::default();
     if let Some(numbers) = PIN_TABS.get() {
-        let shell = shell.clone();
+        let shell = primary().map(|w| w.shell.clone());
         let numbers = numbers.clone();
         pin_timer.start(TimerMode::SingleShot, Duration::from_secs(2), move || {
-            for n in &numbers {
-                shell.pin_tab_number(*n);
+            if let Some(shell) = &shell {
+                for n in &numbers {
+                    shell.pin_tab_number(*n);
+                }
             }
         });
     }
 
     let quit = Timer::default();
     if smoke {
-        let shell = shell.clone();
+        let shell = primary().map(|w| w.shell.clone());
         let restored = core.restored;
         quit.start(TimerMode::SingleShot, Duration::from_secs(3), move || {
-            let tabs = shell.tabs();
+            let tabs = shell.as_ref().map(|s| s.tabs()).unwrap_or_default();
             println!(
                 "smoke: window up, {} tabs (restored from saved session: {restored})",
                 tabs.len()

@@ -36,3 +36,10 @@ then `ViewClosed`. **Downloads:** page downloads and `StartDownload` (CEF `start
 capture", `cef_audio_handler.h`), and nothing in the CEF headers says capture leaves normal
 playback untouched, so the app does not register one and does not know which tab plays sound.
 A discarded and revived view is unmuted (the core mutes it again after the load).
+
+## Windows and private windows (B10)
+
+- **Windows:** `OpenWindow { window, private }` announces a window before its first `CreateView { view, window, .. }`; `CloseWindow` ends it (the app sends `CloseView` for its views first; any browser still open is closed, a view without one is reported `ViewClosed`). `CefShared::set_page_parent(window, parent)` gives each window its own native page view; a command for a window without a parent stays queued, in order, until it has one, and a command for a closed window is dropped. `execute` rejects a view for an unannounced or closed window with `EngineError::UnknownWindow`.
+- **Private window:** its browsers are created with a `RequestContext` made by `request_context_create_context` from `RequestContextSettings` with an EMPTY `cache_path` (per `cef_types.h`: "incognito mode", in-memory caches, nothing profile-specific persisted). One context per private window, kept in the window's state, used for every browser of that window (also a revived one after `Discard`), dropped at `CloseWindow` and at shutdown (`close_all`). If the context cannot be created, no browser is created (`LoadFailed` + `ViewClosed`): the shared context would put the page's data in the profile. Installation-wide data CEF keeps in `root_cache_path` (not profile data) is not covered by this.
+- **Popups:** unchanged: cancelled in CEF and reported as `NewViewRequested`; the app opens the tab in the opener's window, so a popup of a private page stays in the private window.
+- Favicons are fetched with `download_image` on the page's own browser, so a private page's icon uses its in-memory context; the app keeps icons in memory only.

@@ -113,7 +113,9 @@ async fn restored_active_tab_gets_a_visible_view_at_start() {
     let creates: Vec<_> = log
         .iter()
         .filter_map(|c| match c {
-            EngineCommand::CreateView { view, url, visible } => Some((*view, url, *visible)),
+            EngineCommand::CreateView {
+                view, url, visible, ..
+            } => Some((*view, url, *visible)),
             _ => None,
         })
         .collect();

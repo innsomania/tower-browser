@@ -17,6 +17,15 @@
 //! A tab whose state changed in the meantime is skipped (noted on stderr). Lifecycle is
 //! not persisted, so the session is not saved after a tick.
 //!
+//! # Windows
+//!
+//! The app has one tab strip per window ([`BrowserHandle::new_window`],
+//! [`BrowserHandle::close_window`]); tab ids are unique across all of them.
+//! The session stores every normal window with its tabs, active tab and pinned
+//! flags and restores them all at start (a session saved before there were
+//! windows is one window). A private window is never stored and leaves no
+//! history; its engine views use an in-memory data store.
+//!
 //! The actor is a single task owning one SQLite connection and calls storage
 //! synchronously; that is fine for M1 and keeps all state single-owner.
 
@@ -41,7 +50,7 @@ pub use core_resource::{
     SystemMemorySource,
 };
 pub use core_storage::{BookmarkId, DownloadState, HistoryEntry, StorageError};
-pub use core_tabs::{Lifecycle, TabError, TabId};
+pub use core_tabs::{Lifecycle, TabError, TabId, WindowId};
 pub use engine_api::{
     BrowserEngine, DownloadId, EngineError, EventSink, MemoryReport, ProcessKind, ProcessMemory,
     Url, ViewId,
@@ -66,6 +75,9 @@ pub enum AppError {
     /// A tab operation failed.
     #[error("tab: {0}")]
     Tab(#[from] TabError),
+    /// No window with this id is open.
+    #[error("unknown window {0:?}")]
+    UnknownWindow(WindowId),
     /// The engine rejected a command.
     #[error("engine: {0}")]
     Engine(#[from] EngineError),
@@ -182,6 +194,10 @@ pub struct StartReport {
 /// Public view of one tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabInfo {
+    /// The window the tab is in.
+    pub window: WindowId,
+    /// Whether that window is private (its tabs are never saved).
+    pub private: bool,
     /// Tab id.
     pub id: TabId,
     /// Current URL.
@@ -208,6 +224,17 @@ pub struct TabInfo {
     pub find: Option<FindStatus>,
     /// Whether the user muted the tab (memory only).
     pub muted: bool,
+}
+
+/// Public view of one window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowInfo {
+    /// Window id.
+    pub id: WindowId,
+    /// Whether the window is private.
+    pub private: bool,
+    /// Number of tabs in it.
+    pub tabs: usize,
 }
 
 /// Result of a find-in-page search.
@@ -326,18 +353,76 @@ impl BrowserHandle {
         self.tabs_rx.clone()
     }
 
-    /// Open a tab for `input` (URL, domain or search words).
+    /// Open a tab for `input` (URL, domain or search words) in the first
+    /// normal window (the first window when only private ones are open).
     ///
     /// # Errors
     /// [`AppError`] on engine or storage failure, or [`AppError::Closed`].
     pub async fn open_tab(&self, input: &str, activate: bool) -> Result<TabId, AppError> {
+        self.open(input, activate, None).await
+    }
+
+    /// Open a tab for `input` in `window` (a private window stays private).
+    ///
+    /// # Errors
+    /// [`AppError::UnknownWindow`], or [`AppError`] on engine or storage
+    /// failure, or [`AppError::Closed`].
+    pub async fn open_tab_in(
+        &self,
+        window: WindowId,
+        input: &str,
+        activate: bool,
+    ) -> Result<TabId, AppError> {
+        self.open(input, activate, Some(window)).await
+    }
+
+    async fn open(
+        &self,
+        input: &str,
+        activate: bool,
+        window: Option<WindowId>,
+    ) -> Result<TabId, AppError> {
         let input = input.to_owned();
         self.call(|reply| Request::Open {
             input,
             activate,
+            window,
             reply,
         })
         .await
+    }
+
+    /// Open a new window with one blank tab. A `private` window keeps its
+    /// cookies and cache in memory only and leaves no history, session entry
+    /// or downloads-list entry; closing it drops all its data. Downloads from
+    /// a private window are refused.
+    ///
+    /// # Errors
+    /// [`AppError`] on engine or storage failure, or [`AppError::Closed`].
+    pub async fn new_window(&self, private: bool) -> Result<WindowId, AppError> {
+        self.call(|reply| Request::NewWindow { private, reply })
+            .await
+    }
+
+    /// Close a window and all its tabs; other windows are untouched. Closing
+    /// the last normal window keeps its tabs in the stored session (the next
+    /// start restores them); closing any other normal window removes it from
+    /// the session.
+    ///
+    /// # Errors
+    /// [`AppError::UnknownWindow`], or [`AppError`] on engine or storage
+    /// failure, or [`AppError::Closed`].
+    pub async fn close_window(&self, window: WindowId) -> Result<(), AppError> {
+        self.call(|reply| Request::CloseWindow { window, reply })
+            .await
+    }
+
+    /// The open windows in the order they were opened.
+    ///
+    /// # Errors
+    /// [`AppError::Closed`] after shutdown.
+    pub async fn windows(&self) -> Result<Vec<WindowInfo>, AppError> {
+        self.call(|reply| Request::Windows { reply }).await
     }
 
     /// Close a tab.
@@ -451,14 +536,33 @@ impl BrowserHandle {
         self.call(|reply| Request::Zoom { id, action, reply }).await
     }
 
-    /// Reopen the most recently closed tab (the last 25 are kept): same
-    /// address, at its old place when possible, pinned as it was, and active.
-    /// Every call goes one tab further back. `None` when nothing was closed.
+    /// Reopen the most recently closed tab (the last 25 are kept) in the
+    /// first normal window: same address, at its old place when possible,
+    /// pinned as it was, and active. Every call goes one tab further back.
+    /// `None` when nothing was closed.
     ///
     /// # Errors
     /// [`AppError`] on engine or storage failure, or closed core.
     pub async fn reopen_closed_tab(&self) -> Result<Option<TabId>, AppError> {
-        self.call(|reply| Request::ReopenClosed { reply }).await
+        self.call(|reply| Request::ReopenClosed {
+            window: None,
+            reply,
+        })
+        .await
+    }
+
+    /// Like [`Self::reopen_closed_tab`], into `window`. A private window only
+    /// reopens tabs closed in private windows, a normal one only the others.
+    ///
+    /// # Errors
+    /// [`AppError::UnknownWindow`], or [`AppError`] on engine or storage
+    /// failure, or closed core.
+    pub async fn reopen_closed_tab_in(&self, window: WindowId) -> Result<Option<TabId>, AppError> {
+        self.call(|reply| Request::ReopenClosed {
+            window: Some(window),
+            reply,
+        })
+        .await
     }
 
     /// Move a tab to `index` in the strip and save the order. Pinned tabs stay

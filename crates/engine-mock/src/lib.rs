@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use engine_api::{
     BrowserEngine, DownloadId, EngineCapabilities, EngineCommand, EngineError, EngineEvent,
     EventSink, MemoryReport, ProcessKind, ProcessMemory, RequestDecision, RequestPolicy,
-    ResourceRequest, ResourceType, ViewId,
+    ResourceRequest, ResourceType, ViewId, WindowId,
 };
 use url::Url;
 
@@ -188,6 +188,10 @@ pub struct MockEngine {
     page_commands: Mutex<Vec<EngineCommand>>,
     /// Last name given to `set_search_engine_name`.
     search_name: Mutex<Option<String>>,
+    /// Open windows and whether each is private.
+    windows: Mutex<BTreeMap<WindowId, bool>>,
+    /// The window each view was created in.
+    view_windows: Mutex<BTreeMap<ViewId, WindowId>>,
 }
 
 impl MockEngine {
@@ -208,7 +212,19 @@ impl MockEngine {
             downloads: Mutex::new(DownloadTable::default()),
             page_commands: Mutex::new(Vec::new()),
             search_name: Mutex::new(None),
+            windows: Mutex::new(BTreeMap::new()),
+            view_windows: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Test control: the open windows with their private flag.
+    pub fn windows(&self) -> Vec<(WindowId, bool)> {
+        lock(&self.windows).iter().map(|(w, p)| (*w, *p)).collect()
+    }
+
+    /// Test control: the window `view` was created in.
+    pub fn window_of(&self, view: ViewId) -> Option<WindowId> {
+        lock(&self.view_windows).get(&view).copied()
     }
 
     /// Test control: the search engine name the app last announced.
@@ -500,10 +516,23 @@ impl BrowserEngine for MockEngine {
         {
             let mut views = lock(&self.views);
             match command {
-                EngineCommand::CreateView { view, url, visible } => {
+                EngineCommand::OpenWindow { window, private } => {
+                    lock(&self.windows).entry(window).or_insert(private);
+                }
+                EngineCommand::CloseWindow { window } => {
+                    lock(&self.windows).remove(&window);
+                    lock(&self.view_windows).retain(|_, w| *w != window);
+                }
+                EngineCommand::CreateView {
+                    view,
+                    window,
+                    url,
+                    visible,
+                } => {
                     if views.contains_key(&view) {
                         return Err(EngineError::ViewExists(view));
                     }
+                    lock(&self.view_windows).insert(view, window);
                     if let Some(spec) = self.config.downloads.get(&url) {
                         // A download opens no page: the view stays on about:blank.
                         let blank = Url::parse("about:blank").expect("valid url");
@@ -737,6 +766,7 @@ mod tests {
     fn create(e: &MockEngine, id: u64, url: &str) {
         e.execute(EngineCommand::CreateView {
             view: ViewId(id),
+            window: WindowId(0),
             url: u(url),
             visible: true,
         })
@@ -928,6 +958,7 @@ mod tests {
         assert_eq!(
             e.execute(EngineCommand::CreateView {
                 view: v,
+                window: WindowId(0),
                 url: u("https://a.test/"),
                 visible: false
             }),
@@ -1322,6 +1353,7 @@ mod tests {
         let v = ViewId(1);
         e.execute(EngineCommand::CreateView {
             view: v,
+            window: WindowId(0),
             url: u("https://wiki.example.com/wiki/Wiki"),
             visible: true,
         })

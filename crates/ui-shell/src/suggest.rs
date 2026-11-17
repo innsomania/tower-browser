@@ -372,6 +372,17 @@ impl Panel {
         Self::default()
     }
 
+    /// A panel whose sequence numbers start at `base`. Windows get different
+    /// bases, so an answer meant for one window's panel is never accepted by
+    /// another's (answers are matched by exact sequence number).
+    #[must_use]
+    pub fn with_seq_base(base: u64) -> Self {
+        Self {
+            seq: base,
+            ..Self::default()
+        }
+    }
+
     /// Whether the panel is showing.
     #[must_use]
     pub fn is_open(&self) -> bool {
@@ -1083,5 +1094,17 @@ mod tests {
         assert!(!p.on_history(req.seq, Vec::new(), String::new(), &tabs, None, NOW));
         let again = p.type_text("a", &tabs, None, NOW).unwrap();
         assert!(again.seq > req.seq);
+    }
+
+    #[test]
+    fn panels_with_different_bases_never_accept_each_others_answers() {
+        let tabs: Vec<TabView> = Vec::new();
+        let mut a = Panel::with_seq_base(1 << 32);
+        let mut b = Panel::with_seq_base(2 << 32);
+        let ra = a.type_text("wiki", &tabs, None, NOW).expect("a asks");
+        let rb = b.type_text("wiki", &tabs, None, NOW).expect("b asks");
+        assert_ne!(ra.seq, rb.seq);
+        assert!(!b.on_web(ra.seq, vec!["wikipedia".into()], &tabs, None, NOW));
+        assert!(a.on_web(ra.seq, vec!["wikipedia".into()], &tabs, None, NOW));
     }
 }

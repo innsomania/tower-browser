@@ -7,73 +7,99 @@ use url::Url;
 use crate::{Storage, StorageError};
 
 impl Storage {
-    /// Atomically replaces the stored session with `snapshot`.
-    pub fn save_session(&mut self, snapshot: &SessionSnapshot) -> Result<(), StorageError> {
+    /// Atomically replaces the stored session with the strips of all normal
+    /// windows, in window order (private windows are never passed here).
+    pub fn save_windows(&mut self, windows: &[SessionSnapshot]) -> Result<(), StorageError> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM session_tabs", [])?;
-        tx.execute("DELETE FROM session_meta", [])?;
-        for (pos, tab) in snapshot.tabs.iter().enumerate() {
+        tx.execute("DELETE FROM session_windows", [])?;
+        for (window, snapshot) in windows.iter().enumerate() {
+            let window = i64::try_from(window).unwrap_or(i64::MAX);
+            for (pos, tab) in snapshot.tabs.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO session_tabs(window, position, url, title, pinned) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        window,
+                        i64::try_from(pos).unwrap_or(i64::MAX),
+                        tab.url.as_str(),
+                        tab.title,
+                        tab.pinned
+                    ],
+                )?;
+            }
             tx.execute(
-                "INSERT INTO session_tabs(position, url, title, pinned) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO session_windows(window, active_index) VALUES (?1, ?2)",
                 params![
-                    i64::try_from(pos).unwrap_or(i64::MAX),
-                    tab.url.as_str(),
-                    tab.title,
-                    tab.pinned
+                    window,
+                    snapshot
+                        .active_index
+                        .map(|i| i64::try_from(i).unwrap_or(i64::MAX))
                 ],
             )?;
         }
-        tx.execute(
-            "INSERT INTO session_meta(id, active_index) VALUES (1, ?1)",
-            [snapshot
-                .active_index
-                .map(|i| i64::try_from(i).unwrap_or(i64::MAX))],
-        )?;
         tx.commit()?;
         Ok(())
     }
 
-    /// Loads the stored session, or `None` if none was ever saved.
+    /// Loads the stored windows in order, or `None` if no session was ever
+    /// saved. A session saved before there were windows is one window.
     ///
-    /// Tabs with unparsable urls are dropped and `active_index` is adjusted
-    /// (`None` if it pointed at a dropped or missing tab).
-    pub fn load_session(&self) -> Result<Option<SessionSnapshot>, StorageError> {
-        let active: Option<Option<i64>> = {
+    /// Tabs with unparsable urls are dropped and each `active_index` is
+    /// adjusted (`None` if it pointed at a dropped or missing tab).
+    pub fn load_windows(&self) -> Result<Option<Vec<SessionSnapshot>>, StorageError> {
+        let windows: Vec<(i64, Option<i64>)> = {
             let mut stmt = self
                 .conn
-                .prepare("SELECT active_index FROM session_meta WHERE id = 1")?;
-            let mut rows = stmt.query_map([], |r| r.get::<_, Option<i64>>(0))?;
-            rows.next().transpose()?
+                .prepare("SELECT window, active_index FROM session_windows ORDER BY window")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
         };
-        let Some(active) = active else {
+        if windows.is_empty() {
             return Ok(None);
-        };
-        let mut stmt = self
-            .conn
-            .prepare("SELECT url, title, pinned FROM session_tabs ORDER BY position")?;
-        let raw = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, bool>(2)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let active = active.and_then(|a| usize::try_from(a).ok());
-        let mut tabs = Vec::new();
-        let mut new_active = None;
-        for (i, (url, title, pinned)) in raw.into_iter().enumerate() {
-            let Ok(url) = Url::parse(&url) else { continue };
-            if active == Some(i) {
-                new_active = Some(tabs.len());
-            }
-            tabs.push(TabSnapshot { url, title, pinned });
         }
-        Ok(Some(SessionSnapshot {
-            tabs,
-            active_index: new_active,
-        }))
+        let mut stmt = self.conn.prepare(
+            "SELECT url, title, pinned FROM session_tabs WHERE window = ?1 ORDER BY position",
+        )?;
+        let mut out = Vec::new();
+        for (window, active) in windows {
+            let raw = stmt
+                .query_map([window], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let active = active.and_then(|a| usize::try_from(a).ok());
+            let mut tabs = Vec::new();
+            let mut new_active = None;
+            for (i, (url, title, pinned)) in raw.into_iter().enumerate() {
+                let Ok(url) = Url::parse(&url) else { continue };
+                if active == Some(i) {
+                    new_active = Some(tabs.len());
+                }
+                tabs.push(TabSnapshot { url, title, pinned });
+            }
+            out.push(SessionSnapshot {
+                tabs,
+                active_index: new_active,
+            });
+        }
+        Ok(Some(out))
+    }
+
+    /// Atomically replaces the stored session with one window.
+    pub fn save_session(&mut self, snapshot: &SessionSnapshot) -> Result<(), StorageError> {
+        self.save_windows(std::slice::from_ref(snapshot))
+    }
+
+    /// Loads the first stored window, or `None` if none was ever saved.
+    pub fn load_session(&self) -> Result<Option<SessionSnapshot>, StorageError> {
+        Ok(self
+            .load_windows()?
+            .and_then(|windows| windows.into_iter().next()))
     }
 }
 
@@ -163,5 +189,65 @@ mod tests {
         })
         .unwrap();
         assert_eq!(s.load_session().unwrap().unwrap().active_index, None);
+    }
+
+    fn snap(tabs: &[&str], active: Option<usize>) -> SessionSnapshot {
+        SessionSnapshot {
+            tabs: tabs.iter().map(|u| tab(u, "t", false)).collect(),
+            active_index: active,
+        }
+    }
+
+    #[test]
+    fn two_windows_round_trip_in_order_and_overwrite() {
+        let mut s = Storage::open_in_memory().unwrap();
+        assert_eq!(s.load_windows().unwrap(), None);
+        let a = snap(&["https://a.example/", "https://b.example/"], Some(1));
+        let b = snap(&["https://c.example/"], Some(0));
+        s.save_windows(&[a.clone(), b.clone()]).unwrap();
+        assert_eq!(s.load_windows().unwrap(), Some(vec![a, b.clone()]));
+        // Saving one window replaces both.
+        s.save_windows(std::slice::from_ref(&b)).unwrap();
+        assert_eq!(s.load_windows().unwrap(), Some(vec![b]));
+        // No windows at all means "nothing saved".
+        s.save_windows(&[]).unwrap();
+        assert_eq!(s.load_windows().unwrap(), None);
+    }
+
+    #[test]
+    fn a_session_saved_before_windows_loads_as_one_window() {
+        let dir = std::env::temp_dir().join(format!("oxira-v3-session-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("o.db");
+        let _ = std::fs::remove_file(&db);
+        {
+            // A version 3 file: the single-strip tables.
+            let c = rusqlite::Connection::open(&db).unwrap();
+            for sql in crate::MIGRATIONS.iter().take(3) {
+                c.execute_batch(sql).unwrap();
+            }
+            c.pragma_update(None, "user_version", 3).unwrap();
+            c.execute(
+                "INSERT INTO session_tabs(position, url, title, pinned) VALUES \
+                 (0, 'https://old-a.example/', 'A', 1), (1, 'https://old-b.example/', 'B', 0)",
+                [],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO session_meta(id, active_index) VALUES (1, 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let (s, report) = Storage::open(&db).unwrap();
+        assert!(report.recovered_from.is_none());
+        let windows = s.load_windows().unwrap().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].active_index, Some(1));
+        assert_eq!(windows[0].tabs[0].url.as_str(), "https://old-a.example/");
+        assert!(windows[0].tabs[0].pinned);
+        assert_eq!(windows[0].tabs[1].title, "B");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use app_core::{Browser, BrowserConfig, EventSink};
 use engine_api::EngineEvent;
 use engine_mock::MockEngine;
-use ui_shell::bridge::{Bridge, CommandSender};
+use ui_shell::bridge::{Bridge, CommandSender, Event};
 use ui_shell::view_model::{Command, TabView, ViewModel};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -60,10 +60,13 @@ async fn open(dir: &Path) -> Session {
     .unwrap();
     let vm = Arc::new(Mutex::new(ViewModel::new()));
     let vm_in = vm.clone();
-    let bridge = Bridge::spawn(handle, move |updates| {
-        let mut vm = vm_in.lock().unwrap();
-        for u in updates {
-            vm.apply(u);
+    // One window: the first one's updates feed the view-model.
+    let bridge = Bridge::spawn(handle, move |event| {
+        if let Event::Updates { updates, .. } = event {
+            let mut vm = vm_in.lock().unwrap();
+            for u in updates {
+                vm.apply(u);
+            }
         }
     });
     Session {
@@ -384,4 +387,113 @@ async fn drag_pin_and_reopen_reach_the_core_and_survive_a_restart() {
         [true, false, false]
     );
     s2.bridge.shutdown().await.unwrap();
+}
+
+type Cond = Box<dyn Fn(&[Event]) -> bool>;
+
+/// Two windows through the bridge: each gets its own `WindowOpened` and its
+/// own updates, a command carries its window, and a closed window is reported.
+#[tokio::test]
+async fn windows_get_their_own_events_and_closing_one_is_reported() {
+    let dir = TempDir::new();
+    let mut config = BrowserConfig::new(dir.path().to_path_buf());
+    config.filter_auto_update = false;
+    config.resource_tick = None;
+    let (handle, _) = Browser::start(config, |s| Arc::new(MockEngine::new(s)))
+        .await
+        .unwrap();
+    let events: Arc<Mutex<Vec<Event>>> = Arc::default();
+    let sink = events.clone();
+    let bridge = Bridge::spawn(handle, move |event| sink.lock().unwrap().push(event));
+    let send = bridge.sender();
+    let wait = |what: &'static str, cond: Cond| {
+        let events = events.clone();
+        async move {
+            for _ in 0..400 {
+                if cond(&events.lock().unwrap()) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("timed out waiting for: {what}");
+        }
+    };
+
+    wait(
+        "first window",
+        Box::new(|e| {
+            e.iter()
+                .any(|x| matches!(x, Event::WindowOpened { private: false, .. }))
+        }),
+    )
+    .await;
+    send.send(Command::NewWindow { private: true });
+    wait(
+        "private window",
+        Box::new(|e| {
+            e.iter()
+                .any(|x| matches!(x, Event::WindowOpened { private: true, .. }))
+        }),
+    )
+    .await;
+    let (normal, private) = {
+        let e = events.lock().unwrap();
+        let id = |want: bool| {
+            e.iter()
+                .find_map(|x| match x {
+                    Event::WindowOpened { window, private } if *private == want => Some(*window),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        (id(false), id(true))
+    };
+    // Every window hears about its own tab only.
+    wait(
+        "a tab in each window",
+        Box::new(move |e| {
+            let has = |w| {
+                e.iter().any(|x| {
+                    matches!(x, Event::Updates { window, updates }
+                        if *window == w && updates.iter().any(|u| matches!(u, ui_shell::view_model::Update::TabOpened { .. })))
+                })
+            };
+            has(normal) && has(private)
+        }),
+    )
+    .await;
+    // A new tab from the private window opens in it.
+    send.send_to(private, Command::NewTab);
+    wait(
+        "second private tab",
+        Box::new(move |e| {
+            e.iter()
+                .filter(|x| {
+                    matches!(x, Event::Updates { window, updates }
+                        if *window == private && updates.iter().any(|u| matches!(u, ui_shell::view_model::Update::TabOpened { .. })))
+                })
+                .count()
+                >= 2
+        }),
+    )
+    .await;
+    assert_eq!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| matches!(x, Event::Updates { window, updates }
+                if *window == normal && updates.iter().any(|u| matches!(u, ui_shell::view_model::Update::TabOpened { .. }))))
+            .count(),
+        1,
+        "the first window did not get the private window's tab"
+    );
+    // Closing the window through its command is reported.
+    send.send_to(private, Command::CloseWindow);
+    wait(
+        "window closed",
+        Box::new(move |e| e.contains(&Event::WindowClosed(private))),
+    )
+    .await;
+    bridge.shutdown().await.unwrap();
 }

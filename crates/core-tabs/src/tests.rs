@@ -57,6 +57,7 @@ fn open_first_tab_is_active() {
         cmds,
         vec![EngineCommand::CreateView {
             view: a.view(),
+            window: WindowId(0),
             url: u("a"),
             visible: true
         }]
@@ -76,6 +77,7 @@ fn open_background_inserts_after_active() {
         cmds,
         vec![EngineCommand::CreateView {
             view: c.view(),
+            window: WindowId(0),
             url: u("c"),
             visible: false
         }]
@@ -96,6 +98,7 @@ fn open_activate_demotes_old() {
         vec![
             EngineCommand::CreateView {
                 view: b.view(),
+                window: WindowId(0),
                 url: u("b"),
                 visible: true
             },
@@ -201,6 +204,7 @@ fn activate_discarded_without_view_creates() {
             vis(a, false),
             EngineCommand::CreateView {
                 view: b.view(),
+                window: WindowId(0),
                 url: u("b"),
                 visible: true
             },
@@ -403,6 +407,7 @@ fn navigate_reload_revive_never_created() {
         m.navigate(b, u("z")).unwrap(),
         vec![EngineCommand::CreateView {
             view: b.view(),
+            window: WindowId(0),
             url: u("z"),
             visible: false
         }]
@@ -412,6 +417,7 @@ fn navigate_reload_revive_never_created() {
         m.reload(c).unwrap(),
         vec![EngineCommand::CreateView {
             view: c.view(),
+            window: WindowId(0),
             url: u("c"),
             visible: false
         }]
@@ -763,6 +769,7 @@ fn snapshot_round_trip_and_lazy_restore() {
         cmds,
         vec![EngineCommand::CreateView {
             view: ids[1].view(),
+            window: WindowId(0),
             url: u("b"),
             visible: true
         }]
@@ -1136,4 +1143,45 @@ fn stop_ends_loading_and_asks_the_engine() {
     r.restore(snap);
     let second = r.tabs()[1].id;
     assert!(r.stop(second).unwrap().is_empty());
+}
+
+#[test]
+fn sibling_managers_share_ids_and_create_views_in_their_own_window() {
+    let mut a = TabManager::new();
+    let mut b = a.sibling(WindowId(7));
+    assert_eq!((a.window(), b.window()), (WindowId(0), WindowId(7)));
+    let (first, _) = a.open(u("a"), true);
+    let (second, cmds) = b.open(u("b"), true);
+    let (third, _) = a.open(u("c"), true);
+    assert_eq!((first, second, third), (TabId(0), TabId(1), TabId(2)));
+    assert_eq!(
+        cmds,
+        vec![EngineCommand::CreateView {
+            view: second.view(),
+            window: WindowId(7),
+            url: u("b"),
+            visible: true,
+        }]
+    );
+    // Closing a tab in one window leaves the other window's tabs alone.
+    b.close(second).unwrap();
+    assert!(b.is_empty());
+    assert_eq!(a.len(), 2);
+    // A restored lazy tab creates its view in the manager's own window.
+    let mut c = a.sibling(WindowId(9));
+    let cmds = c.restore(SessionSnapshot {
+        tabs: vec![TabSnapshot {
+            url: u("d"),
+            title: String::new(),
+            pinned: false,
+        }],
+        active_index: Some(0),
+    });
+    assert!(matches!(
+        cmds.as_slice(),
+        [EngineCommand::CreateView {
+            window: WindowId(9),
+            ..
+        }]
+    ));
 }

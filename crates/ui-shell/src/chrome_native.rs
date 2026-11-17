@@ -21,6 +21,11 @@
 //!   the main window and reported by row; the address field keeps typing.
 //!   Later panels can use the same host.
 //!
+//! Every window has its own set of views (and its own suggestion panel): the
+//! calls that act on one window take the [`WindowKey`] [`install`] returned
+//! for it. A private window's navigation pill starts further right, making
+//! room for the "Private" marker the Slint surface draws.
+//!
 //! Sizes come from `design/tokens.md`. Every call must run on the main
 //! thread; the functions say so and do nothing otherwise.
 
@@ -31,15 +36,19 @@ const BAND_HEIGHT: f64 = 58.0;
 
 #[cfg(target_os = "macos")]
 pub use imp::{
-    Look, PanelEvents, add_page_view, apply, begin_window_drag, install, nav_pill_x, panel_install,
-    panel_set, reduce_motion, reduce_transparency, set_island, system_is_dark,
+    Look, PanelEvents, WindowKey, add_page_view, apply, begin_window_drag, disable_window_tabbing,
+    install, nav_pill_x, panel_install, panel_set, reduce_motion, reduce_transparency, set_island,
+    system_is_dark,
 };
 
 #[cfg(not(target_os = "macos"))]
-pub use fallback::{reduce_motion, system_is_dark};
+pub use fallback::{disable_window_tabbing, reduce_motion, system_is_dark};
 
 #[cfg(not(target_os = "macos"))]
 mod fallback {
+    /// Nothing to do off macOS.
+    pub fn disable_window_tabbing() {}
+
     /// No system setting is read here: dark.
     pub fn system_is_dark() -> bool {
         true
@@ -53,6 +62,7 @@ mod fallback {
 #[cfg(target_os = "macos")]
 mod imp {
     use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
     use std::ptr::NonNull;
     use std::rc::Rc;
 
@@ -112,7 +122,16 @@ mod imp {
         tint: Retained<NSBox>,
     }
 
+    /// Names one window's native views (the address of its `NSWindow`).
+    pub type WindowKey = usize;
+
+    fn window_key(window: &NSWindow) -> WindowKey {
+        std::ptr::from_ref(window) as usize
+    }
+
     struct Chrome {
+        /// A private window leaves room for the "Private" marker left of the navigation pill.
+        private: bool,
         window: Retained<NSWindow>,
         frame_view: Retained<NSView>,
         backdrop: Retained<NSBox>,
@@ -129,7 +148,7 @@ mod imp {
     }
 
     thread_local! {
-        static CHROME: RefCell<Option<Chrome>> = const { RefCell::new(None) };
+        static CHROME: RefCell<HashMap<WindowKey, Chrome>> = RefCell::new(HashMap::new());
     }
 
     fn ns_color(c: Rgba) -> Retained<NSColor> {
@@ -273,17 +292,27 @@ mod imp {
         (WINDOW_EDGE, LEFT_PAD * 2.0 + inner)
     }
 
-    /// Left edge of the navigation pill: right of the left pill.
-    fn nav_x_of(window: &NSWindow) -> f64 {
+    /// Left edge of the navigation pill: right of the left pill (and of the
+    /// "Private" marker in a private window).
+    fn nav_x_of(window: &NSWindow, private: bool) -> f64 {
         let (x, w) = left_pill_extent(window);
-        x + w + NAV_GAP
+        let marker = if private {
+            ui_shell::ui::PRIVATE_MARKER_SPACE
+        } else {
+            0.0
+        };
+        x + w + NAV_GAP + marker
     }
 
     /// Left edge of the navigation pill in points; the Slint surface places
-    /// its buttons there. `None` before [`install`] or off the main thread.
-    pub fn nav_pill_x() -> Option<f64> {
+    /// its buttons there. `None` for an unknown window or off the main thread.
+    pub fn nav_pill_x(key: WindowKey) -> Option<f64> {
         MainThreadMarker::new()?;
-        CHROME.with(|c| c.borrow().as_ref().map(|chrome| nav_x_of(&chrome.window)))
+        CHROME.with(|c| {
+            c.borrow()
+                .get(&key)
+                .map(|chrome| nav_x_of(&chrome.window, chrome.private))
+        })
     }
 
     /// Moves the three window buttons into the left pill, vertically centred
@@ -318,21 +347,28 @@ mod imp {
     }
 
     /// Installs the band, the glass views and the left pill. `content` is the
-    /// window's content view (winit's view). Returns false (and changes
-    /// nothing) when not called on the main thread or the view has no window.
-    pub fn install(content: &NSView, look: &Look, island_x: f64, island_w: f64) -> bool {
+    /// window's content view (winit's view). Returns the key of the window's
+    /// views, or `None` (and changes nothing) when not called on the main
+    /// thread or the view has no window.
+    pub fn install(
+        content: &NSView,
+        look: &Look,
+        island_x: f64,
+        island_w: f64,
+        private: bool,
+    ) -> Option<WindowKey> {
         let Some(mtm) = MainThreadMarker::new() else {
             println!("chrome: not on main thread");
-            return false;
+            return None;
         };
         let Some(window) = content.window() else {
             println!("chrome: view has no window");
-            return false;
+            return None;
         };
         // SAFETY: plain getter on a live view; main thread.
         let Some(frame_view) = (unsafe { content.superview() }) else {
             println!("chrome: content view has no superview");
-            return false;
+            return None;
         };
 
         // No visible title bar; the content runs under it.
@@ -418,10 +454,14 @@ mod imp {
             );
             g
         };
-        let nav = make_below(nav_x_of(&window), NAV_WIDTH, false);
+        let nav = make_below(nav_x_of(&window, private), NAV_WIDTH, false);
         // The pinned-tabs pill (right of the navigation pill) starts hidden;
         // `set_island` places and shows it while a tab is pinned.
-        let pinned = make_below(nav_x_of(&window) + NAV_WIDTH + NAV_GAP, PILL_HEIGHT, false);
+        let pinned = make_below(
+            nav_x_of(&window, private) + NAV_WIDTH + NAV_GAP,
+            PILL_HEIGHT,
+            false,
+        );
         pinned.view.setHidden(true);
         let island = make_below(island_x, island_w, false);
         let search = make_below(island_x - ROUND_OFFSET, PILL_HEIGHT, false);
@@ -496,7 +536,9 @@ mod imp {
             }
         }
 
+        let key = window_key(&window);
         let chrome = Chrome {
+            private,
             window,
             frame_view,
             backdrop,
@@ -512,8 +554,8 @@ mod imp {
             left,
         };
         paint(&chrome, look);
-        CHROME.with(|c| *c.borrow_mut() = Some(chrome));
-        true
+        CHROME.with(|c| c.borrow_mut().insert(key, chrome));
+        Some(key)
     }
 
     fn paint(c: &Chrome, look: &Look) {
@@ -549,18 +591,19 @@ mod imp {
     }
 
     /// Applies colors, glass material and the window's light/dark look to the
-    /// installed views. Does nothing before [`install`] or off the main thread.
-    pub fn apply(look: &Look) {
+    /// views (and the suggestion panel) of one window. Does nothing for an
+    /// unknown window or off the main thread.
+    pub fn apply(key: WindowKey, look: &Look) {
         if MainThreadMarker::new().is_none() {
             return;
         }
         CHROME.with(|c| {
-            if let Some(chrome) = c.borrow().as_ref() {
+            if let Some(chrome) = c.borrow().get(&key) {
                 paint(chrome, look);
             }
         });
         PANEL.with(|p| {
-            if let Some(host) = p.borrow().as_ref() {
+            if let Some(host) = p.borrow().get(&key) {
                 paint_panel(&host.glass, look);
             }
         });
@@ -569,12 +612,12 @@ mod imp {
     /// The island is at `x` (left edge) with width `w`, in points: the island
     /// glass and the two round pills follow. The pinned-tabs pill is at
     /// `pinned_x` with width `pinned_w`; a width of 0 hides it.
-    pub fn set_island(x: f64, w: f64, pinned_x: f64, pinned_w: f64) {
+    pub fn set_island(key: WindowKey, x: f64, w: f64, pinned_x: f64, pinned_w: f64) {
         if MainThreadMarker::new().is_none() {
             return;
         }
         CHROME.with(|c| {
-            if let Some(chrome) = c.borrow().as_ref() {
+            if let Some(chrome) = c.borrow().get(&key) {
                 let fv = &chrome.frame_view;
                 let set = |g: &Glass, x: f64, w: f64| {
                     g.view
@@ -592,18 +635,18 @@ mod imp {
     }
 
     /// Starts moving the window with the mouse, for the mouse-down that is
-    /// being handled right now (the empty band acts as a title bar).
+    /// being handled right now (the empty band acts as a title bar). The
+    /// window is the one the event belongs to.
     pub fn begin_window_drag() {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let window = CHROME.with(|c| c.borrow().as_ref().map(|chrome| chrome.window.clone()));
-        let (Some(window), Some(event)) =
-            (window, NSApplication::sharedApplication(mtm).currentEvent())
-        else {
+        let Some(event) = NSApplication::sharedApplication(mtm).currentEvent() else {
             return;
         };
-        window.performWindowDragWithEvent(&event);
+        if let Some(window) = event.window(mtm) {
+            window.performWindowDragWithEvent(&event);
+        }
     }
 
     /// Whether macOS currently shows the dark appearance (false when unknown).
@@ -624,6 +667,15 @@ mod imp {
     pub fn reduce_transparency() -> bool {
         MainThreadMarker::new().is_some()
             && NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
+    }
+
+    /// Stops macOS from merging our windows into one native tabbed window (a second
+    /// window would otherwise show a system tab bar titled with the window title).
+    /// Call before the first window is created; main thread only.
+    pub fn disable_window_tabbing() {
+        if let Some(mtm) = MainThreadMarker::new() {
+            NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
+        }
     }
 
     /// macOS "Reduce Motion".
@@ -667,7 +719,7 @@ mod imp {
     }
 
     thread_local! {
-        static PANEL: RefCell<Option<PanelHost>> = const { RefCell::new(None) };
+        static PANEL: RefCell<HashMap<WindowKey, PanelHost>> = RefCell::new(HashMap::new());
     }
 
     fn paint_panel(g: &Glass, look: &Look) {
@@ -712,12 +764,12 @@ mod imp {
     /// panel window as a child above the main window and order it in (never
     /// key; if it still became key while the app is active, the main window
     /// gets the keyboard back); hiding detaches it and orders it out.
-    pub fn panel_set(rows: usize) {
+    pub fn panel_set(key: WindowKey, rows: usize) {
         if MainThreadMarker::new().is_none() {
             return;
         }
         PANEL.with(|p| {
-            let Some(host) = p.borrow().as_ref().map(|h| h.shared.clone()) else {
+            let Some(host) = p.borrow().get(&key).map(|h| h.shared.clone()) else {
                 return;
             };
             let before = host.rows.get();
@@ -832,7 +884,12 @@ mod imp {
     /// hidden (`orderOut`) and NOT attached to the main window until
     /// [`panel_set`] shows rows; nothing is ordered on the main window. Returns false (and changes
     /// nothing) off the main thread, before [`install`], or without a window.
-    pub fn panel_install(panel_view: &NSView, look: &Look, events: PanelEvents) -> bool {
+    pub fn panel_install(
+        key: WindowKey,
+        panel_view: &NSView,
+        look: &Look,
+        events: PanelEvents,
+    ) -> bool {
         let Some(mtm) = MainThreadMarker::new() else {
             return false;
         };
@@ -845,7 +902,7 @@ mod imp {
             println!("panel: content view has no superview");
             return false;
         };
-        let Some(parent) = CHROME.with(|c| c.borrow().as_ref().map(|c| c.window.clone())) else {
+        let Some(parent) = CHROME.with(|c| c.borrow().get(&key).map(|c| c.window.clone())) else {
             return false;
         };
         let Some(content) = parent.contentView() else {
@@ -947,7 +1004,7 @@ mod imp {
             std::mem::forget(token);
         }
 
-        PANEL.with(|p| *p.borrow_mut() = Some(PanelHost { shared, glass: g }));
+        PANEL.with(|p| p.borrow_mut().insert(key, PanelHost { shared, glass: g }));
         true
     }
 

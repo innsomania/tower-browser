@@ -407,6 +407,37 @@ pub fn palette(theme: ThemeId, dark: bool, accent: Option<Rgba>) -> Palette {
     p
 }
 
+/// The palette of a private window: the normal one with a violet band, violet
+/// glass and a violet accent, so the window is told apart at a glance. Text,
+/// page and popup tokens stay from `base`; the colors are the app's own
+/// (a dark and a light variant), not part of a theme.
+#[must_use]
+pub fn private_palette(base: &Palette, dark: bool) -> Palette {
+    let mut p = *base;
+    if dark {
+        p.band = c("#160d2b");
+        p.band_blob_1 = c("rgba(124,77,255,0.30)");
+        p.band_blob_2 = c("rgba(168,85,247,0.22)");
+        p.glass = c("rgba(139,92,246,0.20)");
+        p.glass_border = c("rgba(196,181,253,0.30)");
+        p.glass_solid = c("#2a1a4d");
+        p.accent = c("#a78bfa");
+    } else {
+        p.band = c("#e8dffb");
+        p.band_blob_1 = c("rgba(124,77,255,0.28)");
+        p.band_blob_2 = c("rgba(168,85,247,0.20)");
+        p.glass = c("rgba(255,255,255,0.55)");
+        p.glass_border = c("rgba(109,63,214,0.30)");
+        p.glass_solid = c("#f3edff");
+        p.accent = c("#6d3fd6");
+    }
+    p.accent_text = p.accent;
+    p.accent_on = accent_on(p.accent);
+    p.accent_soft = p.accent.with_alpha(0.18);
+    p.accent_ring = p.accent.with_alpha(0.55);
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,5 +592,37 @@ mod tests {
         assert!(!ModeChoice::Auto.is_dark(false));
         assert!(ModeChoice::Dark.is_dark(false));
         assert!(!ModeChoice::Light.is_dark(true));
+    }
+
+    #[test]
+    fn a_private_window_is_violet_and_keeps_text_and_page_colors() {
+        for dark in [false, true] {
+            let base = palette(ThemeId::Obsidian, dark, None);
+            let p = private_palette(&base, dark);
+            assert_ne!(p.band, base.band);
+            assert_ne!(p.accent, base.accent);
+            assert!(p.band.b > p.band.g, "the band leans violet");
+            assert_eq!(
+                (p.text, p.page_bg, p.pop, p.divider),
+                (base.text, base.page_bg, base.pop, base.divider)
+            );
+            let bad = Rgba {
+                r: 255,
+                g: 0,
+                b: 255,
+                a: 1.0,
+            };
+            for t in [
+                p.band,
+                p.band_blob_1,
+                p.band_blob_2,
+                p.glass,
+                p.glass_border,
+                p.glass_solid,
+                p.accent,
+            ] {
+                assert_ne!(t, bad, "every private token parsed");
+            }
+        }
     }
 }

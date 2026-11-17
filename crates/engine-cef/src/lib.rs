@@ -34,16 +34,22 @@
 //! blocked requests are cancelled and reported as `ResourceBlocked`.
 //!
 //! The app (UI thread) owns the pump: it creates a [`CefRuntime`], hands the
-//! parent view to [`CefShared::set_page_parent`] and calls [`CefShared::pump`]
-//! about 60 times a second. Commands from the core thread are queued and run
-//! on the UI thread by `pump`.
+//! parent view of each window to [`CefShared::set_page_parent`] and calls
+//! [`CefShared::pump`] about 30 times a second. Commands from the core thread
+//! are queued and run on the UI thread by `pump`; a command for a window whose
+//! parent is not set yet stays queued (in order) until it is.
+//!
+//! Windows: `OpenWindow` announces a window before its first `CreateView`. The
+//! pages of a private window are created with their own in-memory
+//! `RequestContext` (empty cache path, see `windows`): no cookies, cache or
+//! storage reach the profile, and `CloseWindow` drops it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use engine_api::{
     BrowserEngine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, EventSink,
-    RequestPolicy, ViewId,
+    RequestPolicy, ViewId, WindowId,
 };
 
 mod cef_init;
@@ -65,6 +71,7 @@ mod native_mac;
 mod request_handler;
 mod resource;
 mod view_map;
+mod windows;
 
 #[cfg(target_os = "macos")]
 pub mod bundle;
@@ -106,11 +113,14 @@ pub(crate) struct Inner {
     pub(crate) views: ViewMap,
     sink: OnceLock<Arc<dyn EventSink>>,
     queue: Mutex<VecDeque<EngineCommand>>,
-    known: Mutex<HashSet<ViewId>>,
+    /// Views the engine accepted, with the window each belongs to.
+    known: Mutex<HashMap<ViewId, WindowId>>,
+    /// Windows announced with `OpenWindow` and not closed yet.
+    open_windows: Mutex<HashSet<WindowId>>,
     /// Views that show the error page, with the URL that failed (retried by
     /// "Try again" and by a reload). Left at the next real navigation.
     pub(crate) error_pages: Mutex<HashMap<ViewId, engine_api::Url>>,
-    parent: Mutex<Option<PageParent>>,
+    pub(crate) windows: Mutex<windows::Registry>,
     downloads: Mutex<download_handler::Downloads>,
     pub(crate) slots: Mutex<resource::Slots>,
     pub(crate) policy: Mutex<Option<Arc<dyn RequestPolicy>>>,
@@ -163,9 +173,10 @@ impl CefShared {
             views: ViewMap::new(),
             sink: OnceLock::new(),
             queue: Mutex::new(VecDeque::new()),
-            known: Mutex::new(HashSet::new()),
+            known: Mutex::new(HashMap::new()),
+            open_windows: Mutex::new(HashSet::new()),
             error_pages: Mutex::new(HashMap::new()),
-            parent: Mutex::new(None),
+            windows: Mutex::new(windows::Registry::default()),
             downloads: Mutex::new(download_handler::Downloads::default()),
             slots: Mutex::new(resource::Slots::default()),
             policy: Mutex::new(None),
@@ -176,34 +187,55 @@ impl CefShared {
         Self(inner)
     }
 
-    /// Tells the engine where pages go. Views requested earlier are created
-    /// on the next [`CefShared::pump`].
+    /// Tells the engine where the pages of `window` go. Views requested
+    /// earlier for that window are created on the next [`CefShared::pump`].
+    /// Ignored for a window that was closed.
     ///
     /// # Safety
     /// `parent.view` must be a valid `NSView*` that stays alive while any
-    /// browser exists (until [`CefRuntime::shutdown`]), because CEF later uses
-    /// it as the native parent of every browser. Must be called on the main
-    /// (UI) thread.
-    pub unsafe fn set_page_parent(&self, parent: PageParent) {
-        *lock(&self.0.parent) = Some(parent);
+    /// browser of the window exists (until [`CefRuntime::shutdown`]), because
+    /// CEF later uses it as the native parent of every browser of the window.
+    /// Must be called on the main (UI) thread.
+    pub unsafe fn set_page_parent(&self, window: WindowId, parent: PageParent) {
+        lock(&self.0.windows).set_parent(window, parent);
     }
 
     /// Runs queued commands and one round of CEF work. UI thread only; call
     /// it about every 33 ms (CEF's own scheduled pumps run in between).
     pub fn pump(&self) {
-        let parent = *lock(&self.0.parent);
-        if let Some(parent) = parent {
-            loop {
-                let Some(command) = lock(&self.0.queue).pop_front() else {
-                    break;
-                };
-                self.0.run(command, parent);
+        let batch = std::mem::take(&mut *lock(&self.0.queue));
+        let mut waiting = VecDeque::new();
+        for command in batch {
+            match command {
+                EngineCommand::OpenWindow { window, private } => {
+                    lock(&self.0.windows).open(window, private);
+                }
+                EngineCommand::CloseWindow { window } => self.0.close_window(window),
+                command => {
+                    let window = self.0.window_of(&command);
+                    let route = lock(&self.0.windows).route(window);
+                    match route {
+                        windows::Route::Run(parent) => self.0.run(command, parent),
+                        windows::Route::Wait => waiting.push_back(command),
+                        windows::Route::Drop => {}
+                    }
+                }
+            }
+        }
+        if !waiting.is_empty() {
+            // Back to the front, in order, ahead of what was queued meanwhile.
+            let mut queue = lock(&self.0.queue);
+            for command in waiting.into_iter().rev() {
+                queue.push_front(command);
             }
         }
         message_pump::do_work();
     }
 
     pub(crate) fn close_all(&self) {
+        // The private stores go before CEF shuts down; the browsers closing
+        // below keep their own references until they are gone.
+        lock(&self.0.windows).drop_contexts();
         for (_, browser) in self.0.views.all() {
             use cef::{ImplBrowser, ImplBrowserHost};
             if let Some(host) = browser.host() {
@@ -255,11 +287,24 @@ impl BrowserEngine for CefEngine {
         let inner = &self.shared.0;
         {
             let mut known = lock(&inner.known);
+            let mut windows = lock(&inner.open_windows);
             match &command {
-                EngineCommand::CreateView { view, .. } => {
-                    if !known.insert(*view) {
+                EngineCommand::OpenWindow { window, .. } => {
+                    windows.insert(*window);
+                }
+                EngineCommand::CloseWindow { window } => {
+                    if !windows.remove(window) {
+                        return Err(EngineError::UnknownWindow(*window));
+                    }
+                }
+                EngineCommand::CreateView { view, window, .. } => {
+                    if !windows.contains(window) {
+                        return Err(EngineError::UnknownWindow(*window));
+                    }
+                    if known.contains_key(view) {
                         return Err(EngineError::ViewExists(*view));
                     }
+                    known.insert(*view, *window);
                 }
                 EngineCommand::Navigate { view, .. }
                 | EngineCommand::Reload { view }
@@ -276,7 +321,7 @@ impl BrowserEngine for CefEngine {
                 | EngineCommand::Unfreeze { view }
                 | EngineCommand::Discard { view }
                 | EngineCommand::CloseView { view } => {
-                    if !known.contains(view) {
+                    if !known.contains_key(view) {
                         return Err(EngineError::UnknownView(*view));
                     }
                 }
@@ -284,7 +329,7 @@ impl BrowserEngine for CefEngine {
                 EngineCommand::StartDownload {
                     view: Some(view), ..
                 } => {
-                    if !known.contains(view) {
+                    if !known.contains_key(view) {
                         return Err(EngineError::UnknownView(*view));
                     }
                 }
@@ -320,8 +365,15 @@ mod tests {
         fn emit(&self, _event: EngineEvent) {}
     }
 
+    /// An engine with window 0 announced (views need a window).
     fn engine() -> CefEngine {
-        CefEngine::new(CefShared::new(), Arc::new(Null))
+        let e = CefEngine::new(CefShared::new(), Arc::new(Null));
+        e.execute(EngineCommand::OpenWindow {
+            window: WindowId(0),
+            private: false,
+        })
+        .unwrap();
+        e
     }
 
     fn url() -> Url {
@@ -353,6 +405,7 @@ mod tests {
         );
         let create = EngineCommand::CreateView {
             view: v,
+            window: WindowId(0),
             url: url(),
             visible: true,
         };
@@ -365,7 +418,7 @@ mod tests {
             })
             .is_ok()
         );
-        assert_eq!(lock(&e.shared.0.queue).len(), 2);
+        assert_eq!(lock(&e.shared.0.queue).len(), 3);
     }
 
     #[test]
@@ -386,6 +439,7 @@ mod tests {
         assert!(
             e.execute(EngineCommand::CreateView {
                 view: v,
+                window: WindowId(0),
                 url: url(),
                 visible: true
             })
@@ -394,7 +448,7 @@ mod tests {
         for c in all(v) {
             assert!(e.execute(c).is_ok());
         }
-        assert_eq!(lock(&e.shared.0.queue).len(), 5);
+        assert_eq!(lock(&e.shared.0.queue).len(), 6);
     }
 
     #[test]
@@ -412,6 +466,7 @@ mod tests {
         assert!(
             e.execute(EngineCommand::CreateView {
                 view: v,
+                window: WindowId(0),
                 url: url(),
                 visible: true
             })
@@ -426,7 +481,7 @@ mod tests {
         ] {
             assert!(e.execute(c).is_ok());
         }
-        assert_eq!(lock(&e.shared.0.queue).len(), 7);
+        assert_eq!(lock(&e.shared.0.queue).len(), 8);
     }
 
     #[test]
@@ -457,6 +512,45 @@ mod tests {
             })
             .is_ok()
         );
-        assert_eq!(lock(&e.shared.0.queue).len(), 5);
+        assert_eq!(lock(&e.shared.0.queue).len(), 6);
+    }
+
+    #[test]
+    fn views_need_an_open_window_and_a_closed_window_is_unknown() {
+        let e = engine();
+        let (w0, w1) = (WindowId(0), WindowId(1));
+        let create = |view, window| EngineCommand::CreateView {
+            view,
+            window,
+            url: url(),
+            visible: true,
+        };
+        assert_eq!(
+            e.execute(create(ViewId(1), w1)),
+            Err(EngineError::UnknownWindow(w1))
+        );
+        assert!(
+            e.execute(EngineCommand::OpenWindow {
+                window: w1,
+                private: true
+            })
+            .is_ok()
+        );
+        assert!(e.execute(create(ViewId(1), w1)).is_ok());
+        assert!(e.execute(create(ViewId(2), w0)).is_ok());
+        assert_eq!(
+            lock(&e.shared.0.known).get(&ViewId(1)),
+            Some(&w1),
+            "the engine remembers the window of each view"
+        );
+        assert!(e.execute(EngineCommand::CloseWindow { window: w1 }).is_ok());
+        assert_eq!(
+            e.execute(EngineCommand::CloseWindow { window: w1 }),
+            Err(EngineError::UnknownWindow(w1))
+        );
+        assert_eq!(
+            e.execute(create(ViewId(3), w1)),
+            Err(EngineError::UnknownWindow(w1))
+        );
     }
 }
