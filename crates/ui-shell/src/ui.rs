@@ -12,7 +12,9 @@ use engine_api::Favicon;
 use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
 use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind};
 use crate::theme::{Palette, Rgba};
-use crate::view_model::{Command, LoginOfferView, TabId, TabView, ViewModel, short_domain};
+use crate::view_model::{
+    Command, LoginOfferView, PermissionPromptView, TabId, TabView, ViewModel, short_domain,
+};
 
 slint::include_modules!();
 
@@ -79,6 +81,11 @@ struct PopState {
     suppressed: Option<TabId>,
     /// The dots menu: the browsers found and the import status.
     menu: panels::ImportMenu,
+    /// The permission prompt shown, and the tab it belongs to.
+    permission: Option<(TabId, PermissionPromptView)>,
+    /// The request the user just answered (by its engine id): its prompt does
+    /// not open again while the core still lists it.
+    answered_request: Option<u64>,
 }
 
 /// Opens a native file chooser for a password CSV file; `None` when the user
@@ -195,6 +202,61 @@ impl Pop {
             st.login_tab = Some(tab);
         }
         self.open(PopMode::SaveLogin, tabs);
+    }
+
+    /// Opens the permission prompt for `tab`; "remember" starts as the window
+    /// kind says ([`panels::remember_default`]).
+    fn open_permission_prompt(&self, tab: TabId, prompt: PermissionPromptView, tabs: &[TabView]) {
+        let private = {
+            let mut st = self.state.borrow_mut();
+            st.permission = Some((tab, prompt));
+            st.private
+        };
+        if let Some(window) = self.window.upgrade() {
+            window.set_perm_remember(panels::remember_default(private));
+        }
+        self.open(PopMode::Permission, tabs);
+    }
+
+    /// Opens, refreshes or closes the permission prompt to match the active
+    /// tab's. Like the save prompt it never interrupts another panel, and
+    /// never opens while the address field is open or in full screen. A
+    /// prompt that was answered does not open again until the core drops it.
+    fn sync_permission_prompt(&self, vm: &ViewModel) {
+        let prompt = vm.permission_prompt().map(|(tab, p)| (tab, p.clone()));
+        let mode = self.state.borrow().mode;
+        let Some((tab, prompt)) = prompt else {
+            {
+                let mut st = self.state.borrow_mut();
+                st.answered_request = None;
+                st.permission = None;
+            }
+            if mode == Some(PopMode::Permission) {
+                self.close();
+            }
+            return;
+        };
+        if self.state.borrow().answered_request == Some(prompt.request_id) {
+            return;
+        }
+        match mode {
+            None if !vm.is_editing() && vm.fullscreen_tab().is_none() => {
+                self.open_permission_prompt(tab, prompt, vm.tabs());
+            }
+            Some(PopMode::Permission) => {
+                let changed = {
+                    let mut st = self.state.borrow_mut();
+                    let new = Some((tab, prompt));
+                    let changed = st.permission != new;
+                    st.permission = new;
+                    changed
+                };
+                if changed {
+                    self.render(vm.tabs());
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Opens the key button's list for `tab`; the rows come with
@@ -374,6 +436,21 @@ impl Pop {
                     window.set_save_username(SharedString::from(offer.username.as_str()));
                 }
                 window.set_save_dots(SharedString::from(panels::PASSWORD_DOTS));
+            }
+            PopMode::Permission => {
+                window.set_mode(5);
+                window.set_note(SharedString::default());
+                if let Some((_, prompt)) = &st.permission {
+                    let lines = panels::permission_lines(&prompt.kinds);
+                    window.set_perm_title(SharedString::from(panels::permission_title(
+                        &prompt.origin,
+                    )));
+                    window.set_perm_lines(SharedString::from(lines.join("\n")));
+                    rows_for_host = lines.len();
+                }
+                window.set_perm_remember_label(SharedString::from(panels::remember_label(
+                    st.private,
+                )));
             }
             PopMode::Logins => {
                 window.set_mode(3);
@@ -623,6 +700,7 @@ impl Ctx {
             render(&ui, &self.vm.borrow(), &self.tiles, &self.icons);
         }
         self.suggest.render();
+        self.pop.sync_permission_prompt(&self.vm.borrow());
         self.pop.sync_login_prompt(&self.vm.borrow());
     }
 
@@ -640,6 +718,35 @@ impl Ctx {
         if let Some(tab) = tab {
             (self.sink)(Command::DismissLoginOffer(tab));
         }
+        // Esc or a click outside on the permission prompt: block this time only.
+        self.answer_permission(false, false);
+        self.pop.close();
+    }
+
+    /// "Allow" or "Block" in the permission prompt (also Esc: block, no
+    /// remember). Does nothing when that prompt is not open.
+    fn answer_permission(&self, allow: bool, remember: bool) {
+        let answered = {
+            let mut st = self.pop.state.borrow_mut();
+            if st.mode != Some(PopMode::Permission) {
+                return;
+            }
+            let answered = st.permission.take();
+            st.answered_request = answered.as_ref().map(|(_, p)| p.request_id);
+            answered
+        };
+        if let Some((tab, _)) = answered {
+            (self.sink)(Command::AnswerPermission {
+                tab,
+                allow,
+                remember,
+            });
+        }
+    }
+
+    /// The prompt's buttons: answers, then closes the panel.
+    fn answer_permission_and_close(&self, allow: bool, remember: bool) {
+        self.answer_permission(allow, remember);
         self.pop.close();
     }
 
@@ -883,6 +990,10 @@ fn wire_pop(window: &PopWindow, ctx: &Ctx) {
     let c = ctx.clone();
     window.on_save_login(move || c.save_offered_login());
     let c = ctx.clone();
+    window.on_answer_permission(move |allow, remember| {
+        c.answer_permission_and_close(allow, remember);
+    });
+    let c = ctx.clone();
     window.on_pick_login(move |id| c.fill_login(id));
     let c = ctx.clone();
     window.on_menu_pick(move |index| c.menu_pick(index));
@@ -986,6 +1097,8 @@ impl Shell {
                 login_rows: Vec::new(),
                 logins_loaded: false,
                 suppressed: None,
+                permission: None,
+                answered_request: None,
                 menu: panels::ImportMenu::default(),
             })),
             history_rows,
@@ -1501,7 +1614,9 @@ impl Shell {
         }
         self.sync_fullscreen();
         // A tab with a submitted login shows the save prompt (not while the
-        // address field is open, in full screen or over another panel).
+        // address field is open, in full screen or over another panel). A
+        // page waiting for a permission shows its prompt the same way.
+        self.pop.sync_permission_prompt(&self.vm.borrow());
         self.pop.sync_login_prompt(&self.vm.borrow());
     }
 

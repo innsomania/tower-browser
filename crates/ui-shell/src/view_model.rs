@@ -48,6 +48,20 @@ pub struct TabView {
     /// A login the user just submitted, waiting for "Save" or "Not now".
     /// It never holds the password.
     pub login_offer: Option<LoginOfferView>,
+    /// A page of the tab asks for camera, microphone, location or
+    /// notifications and waits for the user (never in a protected window).
+    pub permission_prompt: Option<PermissionPromptView>,
+}
+
+/// What the permission prompt shows: who asks and for what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionPromptView {
+    /// The engine's id of the request; a new id is a new prompt.
+    pub request_id: u64,
+    /// The requesting origin, like `https://meet.example.com`.
+    pub origin: String,
+    /// What is asked for, never empty.
+    pub kinds: Vec<engine_api::PermissionKind>,
 }
 
 /// What the save prompt shows about a submitted login (no password).
@@ -129,6 +143,7 @@ impl TabView {
             protected: false,
             logins_available: false,
             login_offer: None,
+            permission_prompt: None,
         }
     }
 
@@ -306,6 +321,14 @@ pub enum Command {
     SaveLoginOffer(TabId),
     /// "Not now" in the save prompt: drop the login the tab offered.
     DismissLoginOffer(TabId),
+    /// Answer the tab's permission prompt: `allow` grants what the page asked
+    /// for, `remember` keeps the decision for the site (see
+    /// `BrowserHandle::answer_permission`).
+    AnswerPermission {
+        tab: TabId,
+        allow: bool,
+        remember: bool,
+    },
     /// Fill saved login `login_id` into the tab's page (the user picked it
     /// from the key button's list).
     FillLogin {
@@ -915,6 +938,12 @@ impl ViewModel {
     pub fn login_offer(&self) -> Option<(TabId, &LoginOfferView)> {
         self.active_tab()
             .and_then(|t| t.login_offer.as_ref().map(|o| (t.id, o)))
+    }
+
+    /// The active tab and the permission prompt it shows, if any.
+    pub fn permission_prompt(&self) -> Option<(TabId, &PermissionPromptView)> {
+        self.active_tab()
+            .and_then(|t| t.permission_prompt.as_ref().map(|p| (t.id, p)))
     }
 
     /// The active tab and its address, when the key button may list logins.

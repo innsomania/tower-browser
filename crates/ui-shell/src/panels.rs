@@ -18,6 +18,12 @@
 //!   button shows ([`key_button_visible`]) and the rows of its list
 //!   ([`login_rows`]); the list is read on the worker
 //!   ([`Request::Logins`] / [`Reply::Logins`]), never on the UI thread;
+//! * the permission prompt ([`permission_title`], [`permission_lines`],
+//!   [`remember_label`], [`remember_default`]): "<site> wants to" with one line
+//!   per kind (camera, microphone, location, notifications), "Allow" and
+//!   "Block", and a "remember" checkbox. It is the same overlay window as the
+//!   other panels ([`PopMode::Permission`]); Esc or a click outside is "Block"
+//!   this time only;
 //! * the dots menu ([`ImportMenu`], [`import_status`]): one "Import from
 //!   <Browser>" row per browser found on this Mac plus "Import passwords from
 //!   CSV file…", the result lines, the Full Disk Access hint for Safari
@@ -42,7 +48,7 @@ use std::time::Duration;
 
 use app_core::{
     AppError, BrowserHandle, DownloadInfo, DownloadState, HistoryEntry, HistoryRange, ImportError,
-    ImportReport, ImportSource, ImportWhat, LoginEntry, WindowId,
+    ImportReport, ImportSource, ImportWhat, LoginEntry, PermissionKind, WindowId,
 };
 use tokio::sync::mpsc;
 
@@ -75,6 +81,8 @@ pub enum PopMode {
     Logins,
     /// The menu of the right pill's dots button (import from other browsers).
     Menu,
+    /// "<site> wants to use your camera ..." after a page asked for a permission.
+    Permission,
 }
 
 /// Whether a window lists the history (not private, not protected).
@@ -123,6 +131,61 @@ pub fn save_prompt_title(origin: &str, update: bool) -> String {
     };
     let verb = if update { "Update" } else { "Save" };
     format!("{verb} password for {site}?")
+}
+
+// ------------------------------------------------------- site permissions
+
+/// The title of the permission prompt: "example.com wants to", with the short
+/// domain of the requesting origin ("This site wants to" when it has none).
+#[must_use]
+pub fn permission_title(origin: &str) -> String {
+    let domain = short_domain(origin);
+    if domain.is_empty() {
+        "This site wants to".to_owned()
+    } else {
+        format!("{domain} wants to")
+    }
+}
+
+/// The line the prompt shows for one kind.
+#[must_use]
+pub fn permission_line(kind: PermissionKind) -> &'static str {
+    match kind {
+        PermissionKind::Camera => "Use your camera",
+        PermissionKind::Microphone => "Use your microphone",
+        PermissionKind::Location => "Know your location",
+        PermissionKind::Notifications => "Show notifications",
+        // A kind the shell does not know is never allowed by default text.
+        _ => "Use a permission",
+    }
+}
+
+/// The lines of the prompt in a fixed order (camera, microphone, location,
+/// notifications), each kind once, whatever order they came in.
+#[must_use]
+pub fn permission_lines(kinds: &[PermissionKind]) -> Vec<&'static str> {
+    let mut sorted: Vec<PermissionKind> = kinds.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted.into_iter().map(permission_line).collect()
+}
+
+/// The label of the "remember" checkbox: a private window keeps the decision
+/// only until it closes.
+#[must_use]
+pub fn remember_label(private: bool) -> &'static str {
+    if private {
+        "Remember until this window closes"
+    } else {
+        "Remember for this site"
+    }
+}
+
+/// Whether the checkbox starts checked: in a normal window yes; a private
+/// window starts unchecked (it keeps nothing unless the user asks).
+#[must_use]
+pub fn remember_default(private: bool) -> bool {
+    !private
 }
 
 /// One row of the key button's list.
@@ -179,6 +242,11 @@ pub mod layout {
     pub const LOGIN_TOP: f64 = 56.0;
     /// Height of the save prompt (title, user name, password, buttons).
     pub const SAVE_LOGIN_HEIGHT: f64 = 196.0;
+    /// Height of the permission prompt without its lines (padding, title,
+    /// remember row, buttons).
+    pub const PERMISSION_BASE: f64 = 136.0;
+    /// Height of one line of the permission prompt ("Use your camera").
+    pub const PERMISSION_LINE: f64 = 22.0;
     /// Header of the key button's list.
     pub const LOGINS_HEADER: f64 = 46.0;
     /// Height of one login row.
@@ -256,6 +324,12 @@ pub mod layout {
                     height: MENU_HEADER + rows as f64 * MENU_ROW + MENU_PAD_BOTTOM,
                 }
             }
+            PopMode::Permission => Frame {
+                left: ((win_w - LOGIN_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0))) / 2.0).max(0.0),
+                top: LOGIN_TOP,
+                width: LOGIN_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0)),
+                height: PERMISSION_BASE + rows as f64 * PERMISSION_LINE,
+            },
             PopMode::SaveLogin | PopMode::Logins => {
                 let width = LOGIN_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
                 let height = if mode == PopMode::SaveLogin {
@@ -1337,6 +1411,58 @@ mod tests {
             error: None,
             live,
         }
+    }
+
+    #[test]
+    fn the_permission_title_names_the_short_domain() {
+        assert_eq!(
+            permission_title("https://www.meet.example.com"),
+            "meet.example.com wants to"
+        );
+        assert_eq!(
+            permission_title("https://maps.example.com:8443"),
+            "maps.example.com wants to"
+        );
+        assert_eq!(permission_title(""), "This site wants to");
+    }
+
+    #[test]
+    fn the_permission_lines_follow_the_kinds_in_a_fixed_order() {
+        use PermissionKind::{Camera, Location, Microphone, Notifications};
+        assert_eq!(permission_lines(&[Camera]), ["Use your camera"]);
+        assert_eq!(
+            permission_lines(&[Microphone, Camera]),
+            ["Use your camera", "Use your microphone"]
+        );
+        assert_eq!(permission_lines(&[Location]), ["Know your location"]);
+        assert_eq!(
+            permission_lines(&[Notifications, Location, Camera, Microphone, Camera]),
+            [
+                "Use your camera",
+                "Use your microphone",
+                "Know your location",
+                "Show notifications"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_remember_checkbox_differs_in_private_windows() {
+        assert_eq!(remember_label(false), "Remember for this site");
+        assert_eq!(remember_label(true), "Remember until this window closes");
+        assert!(remember_default(false));
+        assert!(!remember_default(true));
+    }
+
+    #[test]
+    fn the_permission_prompt_grows_with_its_lines_and_stays_in_the_window() {
+        let one = layout::frame(PopMode::Permission, 1, 1100.0, 760.0);
+        let four = layout::frame(PopMode::Permission, 4, 1100.0, 760.0);
+        assert!((four.height - one.height - 3.0 * layout::PERMISSION_LINE).abs() < 1e-9);
+        assert!((one.left - (1100.0 - layout::LOGIN_WIDTH) / 2.0).abs() < 1e-9);
+        assert!((one.top - layout::LOGIN_TOP).abs() < 1e-9);
+        let small = layout::frame(PopMode::Permission, 2, 300.0, 400.0);
+        assert!(small.left >= 0.0 && small.left + small.width <= 300.0);
     }
 
     #[test]

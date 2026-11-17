@@ -27,7 +27,7 @@ use app_core::{AppError, BrowserHandle, Lifecycle, TabId as CoreTabId, TabInfo, 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::view_model::{Command, LoginOfferView, TabId, TabView, Update};
+use crate::view_model::{Command, LoginOfferView, PermissionPromptView, TabId, TabView, Update};
 
 /// View-model id of an app-core tab.
 #[must_use]
@@ -81,6 +81,14 @@ fn tab_view(info: &TabInfo) -> TabView {
             username: o.username.clone(),
             update: o.update,
         }),
+        permission_prompt: info
+            .permission_prompt
+            .as_ref()
+            .map(|p| PermissionPromptView {
+                request_id: p.request_id,
+                origin: p.origin.clone(),
+                kinds: p.kinds.clone(),
+            }),
     }
 }
 
@@ -365,6 +373,15 @@ async fn execute(
         Command::ToggleBookmark(id) => handle.toggle_bookmark(to_core(id)).await.map(|_| ()),
         Command::SaveLoginOffer(id) => handle.save_login_offer(to_core(id)).await.map(|_| ()),
         Command::DismissLoginOffer(id) => handle.dismiss_login_offer(to_core(id)).await,
+        Command::AnswerPermission {
+            tab,
+            allow,
+            remember,
+        } => {
+            handle
+                .answer_permission(to_core(tab), allow, remember)
+                .await
+        }
         Command::FillLogin { tab, login_id } => {
             handle.fill_login(to_core(tab), login_id).await.map(|_| ())
         }

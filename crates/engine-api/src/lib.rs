@@ -91,6 +91,48 @@ impl Favicon {
     }
 }
 
+/// A permission a page can ask for. Only these four are ever put to the
+/// user; the engine denies every other kind (screen sharing, clipboard, MIDI,
+/// ...) without asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum PermissionKind {
+    /// Camera (video capture).
+    Camera,
+    /// Microphone (audio capture).
+    Microphone,
+    /// The device's location.
+    Location,
+    /// Showing notifications.
+    Notifications,
+}
+
+impl PermissionKind {
+    /// Stable lower-case name, used for storage and logs.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Camera => "camera",
+            Self::Microphone => "microphone",
+            Self::Location => "location",
+            Self::Notifications => "notifications",
+        }
+    }
+
+    /// The kind with stable name `name`, or `None`.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Camera,
+            Self::Microphone,
+            Self::Location,
+            Self::Notifications,
+        ]
+        .into_iter()
+        .find(|k| k.name() == name)
+    }
+}
+
 /// A command from the core to the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -223,6 +265,16 @@ pub enum EngineCommand {
         username: String,
         /// Password to put in the password field.
         password: Secret,
+    },
+    /// Answer a `PermissionRequested` event. `allow` grants exactly what was
+    /// requested; otherwise the request is denied. An unknown or already
+    /// answered `request_id` is ignored (a request also ends, denied, when
+    /// its view closes, its page navigates, or after 60 seconds).
+    ResolvePermission {
+        /// Id from the `PermissionRequested` event.
+        request_id: u64,
+        /// Whether the page may have what it asked for.
+        allow: bool,
     },
     /// Show or hide the view.
     SetVisible {
@@ -409,6 +461,23 @@ pub enum EngineEvent {
         username: String,
         /// Password as typed (not empty); its `Debug` is redacted.
         password: Secret,
+    },
+    /// A page asks for camera, microphone, location or notifications. The
+    /// engine holds the request until `ResolvePermission` (or until it ends,
+    /// see there). Never sent for a protected view (denied by the engine) or
+    /// for a request with any other kind (denied without asking). `origin` is
+    /// the requesting origin (`scheme://host[:port]`, `https` or `localhost`),
+    /// read by the engine itself, never taken from page text; for an iframe it
+    /// is the frame's origin.
+    PermissionRequested {
+        /// The view whose page asks.
+        view: ViewId,
+        /// Id to answer with.
+        request_id: u64,
+        /// Requesting origin.
+        origin: String,
+        /// What is asked for, in a fixed order, no duplicates, not empty.
+        kinds: Vec<PermissionKind>,
     },
     /// The page asked to open a new view (popup, target=_blank).
     NewViewRequested {

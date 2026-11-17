@@ -67,6 +67,15 @@
 //! and a private window may fill) opens the list of saved user names of the site (read on the
 //! core thread, `panels::Request::Logins`); a pick fills the page (`BrowserHandle::fill_login`)
 //! and never submits it. Private windows get no save prompt. Full screen hides these panels too.
+//!
+//! Site permissions use the same overlay window (`PopMode::Permission`). When a page asks for the
+//! camera, microphone, location or notifications and no remembered decision answers it
+//! (`TabInfo::permission_prompt`) the active tab shows "<site> wants to" with one line per kind
+//! ("Use your camera", ...), the buttons "Allow" and "Block" and a "Remember for this site"
+//! checkbox (private windows: "Remember until this window closes", unchecked at first). Esc or a
+//! click outside is "Block" this time only (nothing remembered); a tab switch hides it and it
+//! shows again on its tab while the request is pending. A protected window never asks. Full
+//! screen hides it like the other panels.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

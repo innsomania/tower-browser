@@ -229,7 +229,7 @@ mod tests {
         }
         let (s, report) = Storage::open(&db).unwrap();
         assert!(report.recovered_from.is_none());
-        assert_eq!(crate::user_version(&s.conn).unwrap(), 5);
+        assert_eq!(crate::user_version(&s.conn).unwrap(), 6);
         assert_eq!(s.get_setting("k").unwrap().as_deref(), Some("v"));
         assert!(s.all_logins().unwrap().is_empty());
         s.save_login("https://a.test", "ann", b"x", 1).unwrap();

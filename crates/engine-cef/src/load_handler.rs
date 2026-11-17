@@ -58,6 +58,8 @@ wrap_load_handler! {
                 && frame.is_main() == 1
                 && let Some(url) = main_frame_url(frame)
             {
+                // A new page ends the requests the old one still had waiting.
+                self.inner.deny_view_permissions(self.view);
                 // The error page starting is not a load of the tab; any other
                 // start (a retry, a new address) ends the error page.
                 let mut pages = lock(&self.inner.error_pages);

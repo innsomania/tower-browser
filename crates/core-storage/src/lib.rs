@@ -10,6 +10,7 @@ mod history;
 mod logins;
 mod session;
 mod settings;
+mod site_permissions;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ pub use bookmarks::{Bookmark, BookmarkId, BookmarkKind};
 pub use downloads::{DownloadRecord, DownloadState, NewDownload};
 pub use history::HistoryEntry;
 pub use logins::{LoginRow, LoginSummaryRow};
+pub use site_permissions::SitePermissionRow;
 
 /// Errors returned by [`Storage`].
 #[derive(Debug, Error)]
@@ -69,6 +71,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v3.sql"),
     include_str!("migrations/v4.sql"),
     include_str!("migrations/v5.sql"),
+    include_str!("migrations/v6.sql"),
 ];
 
 fn schema_version() -> i64 {
@@ -254,7 +257,7 @@ mod tests {
         }
         let (s, report) = Storage::open(&db).unwrap();
         assert!(report.recovered_from.is_none());
-        assert_eq!(version(&s), 5);
+        assert_eq!(version(&s), 6);
         let n: i64 = s
             .conn
             .query_row("SELECT count(*) FROM urls", [], |r| r.get(0))
@@ -283,7 +286,7 @@ mod tests {
         }
         let (s, report) = Storage::open(&db).unwrap();
         assert!(report.recovered_from.is_none());
-        assert_eq!(version(&s), 5);
+        assert_eq!(version(&s), 6);
         let n: i64 = s
             .conn
             .query_row("SELECT count(*) FROM urls", [], |r| r.get(0))
@@ -294,15 +297,15 @@ mod tests {
     }
 
     #[test]
-    fn too_new_boundary_with_five_migrations() {
-        assert_eq!(schema_version(), 5);
+    fn too_new_boundary_with_six_migrations() {
+        assert_eq!(schema_version(), 6);
         let dir = TempDir::new();
         let db = dir.path().join("o.db");
         {
             let c = Connection::open(&db).unwrap();
-            c.pragma_update(None, "user_version", 6).unwrap();
+            c.pragma_update(None, "user_version", 7).unwrap();
         }
-        assert!(matches!(Storage::open(&db), Err(StorageError::TooNew(6))));
+        assert!(matches!(Storage::open(&db), Err(StorageError::TooNew(7))));
         let db2 = dir.path().join("p.db");
         drop(Storage::open(&db2).unwrap());
         assert!(Storage::open(&db2).is_ok());

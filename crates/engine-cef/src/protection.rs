@@ -11,8 +11,9 @@
 //!   the default scope). What a page stores that way stays in memory, is never
 //!   sent with a request (the filter above) and is dropped with the window.
 //! - **Permissions:** camera, microphone, location, notifications and the
-//!   like are denied without asking (`PermissionHandler`). Other windows keep
-//!   CEF's default handling.
+//!   like are denied without asking (`PermissionHandler`, never reported to
+//!   the app). Normal and private windows ask the user through the app
+//!   instead, see `permissions`.
 //!
 //! There is no password manager and no extension system in the app, so there
 //! is nothing to turn off for them. Downloads, history and the session are
@@ -28,6 +29,7 @@ use cef::{
 use engine_api::ViewId;
 
 use crate::Inner;
+use crate::permissions::{self, Answer, Decision};
 
 /// Whether cookies may be sent or saved for a view: never in a protected one.
 pub(crate) fn may_use_cookies(protected: bool) -> bool {
@@ -64,8 +66,9 @@ wrap_cookie_access_filter! {
     }
 }
 
-// Denies every permission request of a protected view; for any other view it
-// does nothing (CEF's default handling).
+// Permission requests (see `permissions`): a protected view denies every one
+// without asking; any other view hands camera, microphone, location and
+// notification requests to the app and denies everything else.
 wrap_permission_handler! {
     pub struct OxiraPermissionHandler {
         view: ViewId,
@@ -77,15 +80,31 @@ wrap_permission_handler! {
             &self,
             _browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
-            _requesting_origin: Option<&CefString>,
-            _requested_permissions: u32,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
             callback: Option<&mut MediaAccessCallback>,
         ) -> ::std::os::raw::c_int {
-            if !self.inner.is_protected_view(self.view) {
+            let Some(callback) = callback else {
                 return 0;
-            }
-            if let Some(callback) = callback {
-                callback.cancel();
+            };
+            let origin = requesting_origin.map(ToString::to_string).unwrap_or_default();
+            let decision = permissions::decide(
+                self.inner.is_protected_view(self.view),
+                &origin,
+                permissions::media_kinds(requested_permissions),
+            );
+            match decision {
+                Decision::Deny => callback.cancel(),
+                Decision::Ask { origin, kinds } => self.inner.ask_permission(
+                    self.view,
+                    origin,
+                    kinds,
+                    Answer::Media {
+                        callback: callback.clone(),
+                        bits: requested_permissions,
+                    },
+                    None,
+                ),
             }
             1
         }
@@ -93,18 +112,42 @@ wrap_permission_handler! {
         fn on_show_permission_prompt(
             &self,
             _browser: Option<&mut Browser>,
-            _prompt_id: u64,
-            _requesting_origin: Option<&CefString>,
-            _requested_permissions: u32,
+            prompt_id: u64,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
             callback: Option<&mut PermissionPromptCallback>,
         ) -> ::std::os::raw::c_int {
-            if !self.inner.is_protected_view(self.view) {
+            let Some(callback) = callback else {
                 return 0;
-            }
-            if let Some(callback) = callback {
-                callback.cont(PermissionRequestResult::DENY);
+            };
+            let origin = requesting_origin.map(ToString::to_string).unwrap_or_default();
+            let decision = permissions::decide(
+                self.inner.is_protected_view(self.view),
+                &origin,
+                permissions::prompt_kinds(requested_permissions),
+            );
+            match decision {
+                Decision::Deny => callback.cont(PermissionRequestResult::DENY),
+                Decision::Ask { origin, kinds } => self.inner.ask_permission(
+                    self.view,
+                    origin,
+                    kinds,
+                    Answer::Prompt {
+                        callback: callback.clone(),
+                    },
+                    Some(prompt_id),
+                ),
             }
             1
+        }
+
+        fn on_dismiss_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            prompt_id: u64,
+            _result: PermissionRequestResult,
+        ) {
+            self.inner.dismiss_permission_prompt(prompt_id);
         }
     }
 }

@@ -600,8 +600,10 @@ component PopChip inherits Rectangle {
 }
 
 // The history (⌘Y, mode 0), the downloads (mode 1), the save prompt (mode 2,
-// "Save password for …?" after a login was submitted) and the saved logins
-// (mode 3, the key button's list) panels: ONE borderless,
+// "Save password for …?" after a login was submitted), the saved logins
+// (mode 3, the key button's list), the dots menu (mode 4) and the permission
+// prompt (mode 5, "<site> wants to use your camera ...": Allow / Block and a
+// "remember" checkbox) panels: ONE borderless,
 // transparent window above the live page, hosted like the suggestion panel
 // (src/chrome_native.rs, `pop_install`) but taking the mouse and the keyboard
 // itself. The native host sizes it (`panels::layout`); content follows the
@@ -635,6 +637,12 @@ export component PopWindow inherits Window {
     in property <string> menu-status;
     in property <string> menu-hint;
     in property <bool> menu-settings: false;
+    // Permission prompt (mode 5): who asks, what for (one line per kind,
+    // separated by newlines), and the "remember" checkbox.
+    in property <string> perm-title;
+    in property <string> perm-lines;
+    in property <string> perm-remember-label;
+    in-out property <bool> perm-remember: true;
     in-out property <string> query;
     // 0 nothing, 1 choosing the range, 2 asking to confirm it.
     in-out property <int> clear-step: 0;
@@ -654,6 +662,9 @@ export component PopWindow inherits Window {
     // "Save" and "Not now" of the save prompt; a pick in the saved logins list.
     callback save-login();
     callback not-now();
+    // "Allow" (true) or "Block" (false) of the permission prompt, with the
+    // state of the remember checkbox. Esc and a click outside use `dismiss`.
+    callback answer-permission(bool, bool);
     callback pick-login(int);
     // A click on a row of the dots menu (its index); the Full Disk Access button.
     callback menu-pick(int);
@@ -1184,6 +1195,67 @@ export component PopWindow inherits Window {
                 alignment: end;
                 PopChip { label: "Not now"; clicked => { root.not-now(); } }
                 PopChip { label: "Save"; strong: true; clicked => { root.save-login(); } }
+            }
+        }
+
+        // ------------------------------------------------ permission prompt
+        VerticalLayout {
+            visible: root.mode == 5;
+            padding: 16px;
+            spacing: 10px;
+            Text {
+                text: root.perm-title;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                height: 24px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.perm-lines;
+                color: Theme.text;
+                font-size: 13px;
+                vertical-alignment: top;
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+            }
+            Rectangle {
+                height: 24px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 5px;
+                        border-width: 1px;
+                        border-color: Theme.text-secondary;
+                        background: root.perm-remember ? Theme.accent : transparent;
+                        Text {
+                            text: root.perm-remember ? "✓" : "";
+                            color: Theme.accent-on;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Text {
+                        text: root.perm-remember-label;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                TouchArea { clicked => { root.perm-remember = !root.perm-remember; } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                PopChip { label: "Block"; clicked => { root.answer-permission(false, root.perm-remember); } }
+                PopChip { label: "Allow"; strong: true; clicked => { root.answer-permission(true, root.perm-remember); } }
             }
         }
 

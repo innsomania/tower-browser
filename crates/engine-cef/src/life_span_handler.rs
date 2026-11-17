@@ -76,6 +76,8 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             let id = browser.map(|b| b.identifier());
+            // Also for a discard: its page is gone, so its requests end.
+            self.inner.deny_view_permissions(self.view);
             // A browser closed by `Discard` is not a tab close: the view
             // lives on, possibly already with a new browser.
             if let Some(id) = id

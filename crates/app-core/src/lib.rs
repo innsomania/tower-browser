@@ -56,6 +56,16 @@
 //! when the tab closes or goes to another origin. Nothing is ever filled
 //! without [`BrowserHandle::fill_login`], which the user triggers.
 //!
+//! # Site permissions
+//!
+//! A page's request for camera, microphone, location or notifications arrives
+//! as an engine event. If every asked kind has a remembered decision the core
+//! answers at once (a block wins); otherwise [`TabInfo::permission_prompt`]
+//! shows it and [`BrowserHandle::answer_permission`] answers. A private window
+//! remembers only in memory, only for itself, and ignores the profile's
+//! decisions; a protected window always denies and never asks. The list is
+//! [`BrowserHandle::site_permissions`].
+//!
 //! # History
 //!
 //! A normal window records a visit when a page finishes loading. The handle
@@ -99,8 +109,8 @@ pub use core_storage::{
 };
 pub use core_tabs::{Lifecycle, TabError, TabId, WindowId};
 pub use engine_api::{
-    BrowserEngine, DownloadId, EngineError, EventSink, MemoryReport, ProcessKind, ProcessMemory,
-    Url, ViewId,
+    BrowserEngine, DownloadId, EngineError, EventSink, MemoryReport, PermissionKind, ProcessKind,
+    ProcessMemory, Url, ViewId,
 };
 pub use history::HistoryRange;
 pub use input::{input_is_address, resolve_input, resolve_input_for};
@@ -338,6 +348,33 @@ pub struct TabInfo {
     /// "Not now" (see [`BrowserHandle::save_login_offer`]). Never carries the
     /// password. Never set in a private or protected window.
     pub login_offer: Option<LoginOffer>,
+    /// A page of this tab asks for a permission and waits for the user (see
+    /// [`BrowserHandle::answer_permission`]). Only the first waiting request
+    /// shows; the next one follows when it is answered. Never set in a
+    /// protected window (everything is denied there).
+    pub permission_prompt: Option<PermissionPrompt>,
+}
+
+/// A permission request the user is asked about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermissionPrompt {
+    /// Id of the engine request (the answer uses the tab, not this).
+    pub request_id: u64,
+    /// The requesting origin (`https://example.com`), read by the engine.
+    pub origin: String,
+    /// What is asked for; never empty.
+    pub kinds: Vec<PermissionKind>,
+}
+
+/// A remembered permission decision of the profile (for the settings list).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SitePermission {
+    /// The origin the decision belongs to.
+    pub origin: String,
+    /// The permission.
+    pub kind: PermissionKind,
+    /// `true`: allowed; `false`: blocked.
+    pub allow: bool,
 }
 
 /// A submitted login the app offers to save (or update). The password stays
@@ -1153,6 +1190,71 @@ impl BrowserHandle {
     pub async fn dismiss_login_offer(&self, id: TabId) -> Result<(), AppError> {
         self.call(|reply| Request::DismissLoginOffer { id, reply })
             .await
+    }
+
+    /// Answers the permission prompt of tab `id` ([`TabInfo::permission_prompt`]):
+    /// `allow` grants exactly what the page asked for, else it is denied. With
+    /// `remember` the decision is kept for every asked kind: in the profile for
+    /// a normal window, in memory until the window closes for a private one
+    /// (a private window starts with no decisions and never reads the
+    /// profile's). A tab without a prompt is ignored. The next waiting request
+    /// of the tab then shows, unless the new decision already settles it.
+    ///
+    /// # Errors
+    /// [`AppError::Tab`] for an unknown tab, [`AppError::Storage`] when the
+    /// decision could not be stored (the page was still answered), or
+    /// [`AppError::Closed`].
+    pub async fn answer_permission(
+        &self,
+        id: TabId,
+        allow: bool,
+        remember: bool,
+    ) -> Result<(), AppError> {
+        self.call(|reply| Request::AnswerPermission {
+            id,
+            allow,
+            remember,
+            reply,
+        })
+        .await
+    }
+
+    /// Every remembered permission decision of the profile, by origin.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn site_permissions(&self) -> Result<Vec<SitePermission>, AppError> {
+        self.call(|reply| Request::SitePermissions { reply }).await
+    }
+
+    /// Forgets the remembered decision for `origin` and `kind`: the site asks
+    /// again next time.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn reset_site_permission(
+        &self,
+        origin: &str,
+        kind: PermissionKind,
+    ) -> Result<(), AppError> {
+        self.call(|reply| Request::ResetSitePermission {
+            origin: origin.to_owned(),
+            kind,
+            reply,
+        })
+        .await
+    }
+
+    /// Forgets every remembered decision for `origin`.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn reset_site_permissions(&self, origin: &str) -> Result<(), AppError> {
+        self.call(|reply| Request::ResetSitePermissions {
+            origin: origin.to_owned(),
+            reply,
+        })
+        .await
     }
 
     /// Fills saved login `login_id` into the page of tab `id`: the password is

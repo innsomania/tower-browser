@@ -208,6 +208,9 @@ impl Inner {
             }
             EngineCommand::Discard { view } => self.discard(view),
             EngineCommand::RequestMemoryReport => self.memory_report(),
+            EngineCommand::ResolvePermission { request_id, allow } => {
+                self.resolve_permission(request_id, allow);
+            }
             EngineCommand::StartDownload { view, url } => self.start_download(view, &url),
             EngineCommand::SetDownloadPath { id, path } => self.set_download_path(id, &path),
             EngineCommand::PauseDownload { id } => self.pause_download(id),

@@ -55,10 +55,14 @@
 //! `RequestContext` (empty cache path, see `windows`): no cookies, cache or
 //! storage reach the profile, and `CloseWindow` drops it.
 //!
+//! Site permissions: camera, microphone, location and notifications of normal
+//! and private views go to the app (`PermissionRequested`, `ResolvePermission`),
+//! see `permissions`; everything else, screen sharing included, is denied.
+//!
 //! A protected window (`OpenWindow` with `protected`, opened from the link menu
 //! item "Open link in protected window" through `ProtectedViewRequested`) is a
 //! private one with more limits, see `protection`: no cookie is sent or saved,
-//! no permission is granted.
+//! no permission is granted (it never asks).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -85,6 +89,7 @@ mod login_bridge;
 mod message_pump;
 #[cfg(target_os = "macos")]
 mod native_mac;
+mod permissions;
 mod protection;
 mod request_handler;
 mod resource;
@@ -140,6 +145,8 @@ pub(crate) struct Inner {
     /// "Try again" and by a reload). Left at the next real navigation.
     pub(crate) error_pages: Mutex<HashMap<ViewId, engine_api::Url>>,
     pub(crate) windows: Mutex<windows::Registry>,
+    /// Permission requests waiting for the app's answer (see `permissions`).
+    pub(crate) permissions: Mutex<permissions::Requests<permissions::Answer>>,
     /// Nonce of the login bridge script in each view's current page (see
     /// `login_bridge`); a view without an entry has no script.
     pub(crate) login_nonces: Mutex<HashMap<ViewId, String>>,
@@ -178,6 +185,7 @@ impl Inner {
             resource::diag(|| format!("event {event:?}"));
         }
         if let EngineEvent::ViewClosed { view } = &event {
+            self.deny_view_permissions(*view);
             lock(&self.known).remove(view);
             lock(&self.error_pages).remove(view);
             lock(&self.login_nonces).remove(view);
@@ -212,6 +220,7 @@ impl CefShared {
             open_windows: Mutex::new(HashSet::new()),
             error_pages: Mutex::new(HashMap::new()),
             windows: Mutex::new(windows::Registry::default()),
+            permissions: Mutex::new(permissions::Requests::default()),
             login_nonces: Mutex::new(HashMap::new()),
             downloads: Mutex::new(download_handler::Downloads::default()),
             slots: Mutex::new(resource::Slots::default()),
@@ -241,6 +250,7 @@ impl CefShared {
     /// Runs queued commands and one round of CEF work. UI thread only; call
     /// it about every 33 ms (CEF's own scheduled pumps run in between).
     pub fn pump(&self) {
+        self.0.expire_permissions();
         let batch = std::mem::take(&mut *lock(&self.0.queue));
         let mut waiting = VecDeque::new();
         for command in batch {
@@ -369,7 +379,7 @@ impl BrowserEngine for CefEngine {
                         return Err(EngineError::UnknownView(*view));
                     }
                 }
-                EngineCommand::RequestMemoryReport => {}
+                EngineCommand::RequestMemoryReport | EngineCommand::ResolvePermission { .. } => {}
                 EngineCommand::StartDownload {
                     view: Some(view), ..
                 } => {

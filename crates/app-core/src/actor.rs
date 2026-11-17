@@ -10,7 +10,8 @@ use core_resource::{Action, ResourceMode, Snapshot, SystemMemorySource, TabState
 use core_storage::{Bookmark, BookmarkId, HistoryEntry, Storage};
 use core_tabs::{Lifecycle, TabError, TabId, TabManager, WindowId};
 use engine_api::{
-    BrowserEngine, EngineCommand, EngineError, EngineEvent, MemoryReport, Url, ViewId,
+    BrowserEngine, EngineCommand, EngineError, EngineEvent, MemoryReport, PermissionKind, Url,
+    ViewId,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Interval, MissedTickBehavior};
@@ -21,13 +22,14 @@ use crate::search::{DEFAULT_TEMPLATE, SearchChoice, builtin_engines, search_url}
 use crate::settings::{self, SettingInfo};
 use crate::zoom::{self, SiteZoom, ZoomAction};
 use crate::{
-    AppError, BrowserConfig, DownloadInfo, FindStatus, LoginEntry, LoginSummary, TabInfo,
-    WindowInfo,
+    AppError, BrowserConfig, DownloadInfo, FindStatus, LoginEntry, LoginSummary, SitePermission,
+    TabInfo, WindowInfo,
 };
 
 mod downloads;
 mod import;
 mod passwords;
+mod permissions;
 mod windows;
 
 use windows::Windows;
@@ -255,6 +257,24 @@ pub(crate) enum Request {
     },
     DeleteLogin {
         id: i64,
+        reply: Reply<()>,
+    },
+    AnswerPermission {
+        id: TabId,
+        allow: bool,
+        remember: bool,
+        reply: Reply<()>,
+    },
+    SitePermissions {
+        reply: Reply<Vec<SitePermission>>,
+    },
+    ResetSitePermission {
+        origin: String,
+        kind: PermissionKind,
+        reply: Reply<()>,
+    },
+    ResetSitePermissions {
+        origin: String,
         reply: Reply<()>,
     },
     SearchEngine {
@@ -491,6 +511,10 @@ pub(crate) struct Actor {
     login_forms: HashMap<ViewId, String>,
     /// Logins waiting for the user's "Save" (passwords stay in memory only).
     login_offers: HashMap<ViewId, passwords::PendingLogin>,
+    /// Permission requests waiting for the user, per view (the first one shows).
+    perm_waiting: HashMap<ViewId, VecDeque<permissions::Waiting>>,
+    /// Decisions remembered by each private window (memory only).
+    perm_private: HashMap<WindowId, permissions::PrivateDecisions>,
     /// Current tab list for [`crate::BrowserHandle::watch_tabs`].
     tabs_tx: watch::Sender<Vec<TabInfo>>,
 }
@@ -543,6 +567,8 @@ impl Actor {
             login_origins: passwords::login_origins_of(&storage),
             login_forms: HashMap::new(),
             login_offers: HashMap::new(),
+            perm_waiting: HashMap::new(),
+            perm_private: HashMap::new(),
             tabs_tx: watch::channel(Vec::new()).0,
             config,
             search,
@@ -670,7 +696,9 @@ impl Actor {
             // The views are closed with the window: nothing to tell them.
             self.fullscreen.remove(&view);
             self.forget_login_state(view);
+            self.deny_waiting(view);
         }
+        self.perm_private.remove(&window);
         cmds.push(EngineCommand::CloseWindow { window });
         if gone.private && !self.windows.has_private() {
             self.closed.retain(|c| !c.private);
@@ -1231,6 +1259,7 @@ impl Actor {
                         self.closed.pop_front();
                     }
                 }
+                self.deny_waiting(id.view());
                 let result = self.tab_op(true, id, |t| t.close(id));
                 self.last_use.remove(&id);
                 self.privacy.reset_view(id.view());
@@ -1417,6 +1446,35 @@ impl Actor {
                 reply,
             } => {
                 let _ = reply.send(self.fill_login(id, login_id));
+            }
+            Request::AnswerPermission {
+                id,
+                allow,
+                remember,
+                reply,
+            } => {
+                let _ = reply.send(self.answer_permission(id, allow, remember));
+            }
+            Request::SitePermissions { reply } => {
+                let _ = reply.send(self.site_permissions());
+            }
+            Request::ResetSitePermission {
+                origin,
+                kind,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.storage
+                        .delete_site_permission(&origin, kind.name())
+                        .map_err(AppError::from),
+                );
+            }
+            Request::ResetSitePermissions { origin, reply } => {
+                let _ = reply.send(
+                    self.storage
+                        .delete_site_permissions(&origin)
+                        .map_err(AppError::from),
+                );
             }
             Request::SavedLogins { reply } => {
                 let _ = reply.send(self.saved_logins());
@@ -1706,6 +1764,7 @@ impl Actor {
                 bookmarked: self.bookmarked.contains(t.url.as_str()),
                 logins_available: self.logins_available(w.protected, t.id.view(), &t.url),
                 login_offer: self.login_offers.get(&t.id.view()).map(|p| p.offer()),
+                permission_prompt: self.permission_prompt_of(t.id.view()),
             })
             .collect()
     }
@@ -1731,8 +1790,11 @@ impl Actor {
                 self.muted.remove(view);
                 self.fullscreen.remove(view);
                 self.forget_login_state(*view);
+                self.forget_waiting(*view);
             }
             EngineEvent::LoadStarted { view, .. } => {
+                // The engine ends the page's waiting requests with the load.
+                self.deny_waiting(*view);
                 // A new page: its login form is not known yet.
                 self.login_forms.remove(view);
                 self.sync_login_state(*view);
@@ -1740,6 +1802,7 @@ impl Actor {
             EngineEvent::UrlChanged { view, .. } => {
                 self.sync_zoom(*view, false);
                 self.sync_login_state(*view);
+                self.sync_permission_state(*view);
             }
             EngineEvent::LoadFinished { view, .. } => {
                 self.sync_zoom(*view, true);
@@ -1788,6 +1851,12 @@ impl Actor {
                     self.fullscreen.remove(view);
                 }
             }
+            EngineEvent::PermissionRequested {
+                view,
+                request_id,
+                origin,
+                kinds,
+            } => self.on_permission_requested(*view, *request_id, origin, kinds),
             EngineEvent::LoginFormSeen { view } => self.on_login_form_seen(*view),
             EngineEvent::LoginSubmitted {
                 view,
