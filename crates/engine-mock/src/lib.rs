@@ -184,7 +184,7 @@ pub struct MockEngine {
     views: Mutex<BTreeMap<ViewId, MockView>>,
     policy: Mutex<Option<Arc<dyn RequestPolicy>>>,
     downloads: Mutex<DownloadTable>,
-    /// `Find`, `StopFinding` and `SetZoom` commands in the order they arrived.
+    /// `Find`, `StopFinding`, `SetZoom` and `Print` commands in the order they arrived.
     page_commands: Mutex<Vec<EngineCommand>>,
     /// Last name given to `set_search_engine_name`.
     search_name: Mutex<Option<String>>,
@@ -216,7 +216,7 @@ impl MockEngine {
         lock(&self.search_name).clone()
     }
 
-    /// Test control: the `Find`, `StopFinding` and `SetZoom` commands this
+    /// Test control: the `Find`, `StopFinding`, `SetZoom` and `Print` commands this
     /// engine accepted, in order (a command for an unknown view is not kept).
     pub fn page_commands(&self) -> Vec<EngineCommand> {
         lock(&self.page_commands).clone()
@@ -618,6 +618,10 @@ impl BrowserEngine for MockEngine {
                 EngineCommand::SetZoom { view, percent } => {
                     get(&mut views, view)?.zoom = percent;
                     lock(&self.page_commands).push(EngineCommand::SetZoom { view, percent });
+                }
+                EngineCommand::Print { view } => {
+                    get(&mut views, view)?;
+                    lock(&self.page_commands).push(EngineCommand::Print { view });
                 }
                 EngineCommand::SetVisible { view, visible } => {
                     get(&mut views, view)?.visible = visible;
@@ -1348,6 +1352,15 @@ mod tests {
         .unwrap();
         assert_eq!(e.zoom_of(v), Some(150));
         assert_eq!(e.page_commands().len(), 8);
+        e.execute(EngineCommand::Print { view: v }).unwrap();
+        assert_eq!(
+            e.page_commands().last(),
+            Some(&EngineCommand::Print { view: v })
+        );
+        assert_eq!(
+            e.execute(EngineCommand::Print { view: ViewId(9) }),
+            Err(EngineError::UnknownView(ViewId(9)))
+        );
         assert_eq!(
             e.execute(EngineCommand::StopFinding { view: ViewId(9) }),
             Err(EngineError::UnknownView(ViewId(9)))

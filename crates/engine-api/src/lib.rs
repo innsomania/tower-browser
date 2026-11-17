@@ -116,6 +116,12 @@ pub enum EngineCommand {
         /// Zoom in percent, 25 to 500.
         percent: u16,
     },
+    /// Print the page: the system print dialog opens (it also offers "Save as
+    /// PDF"). Needs the view's window to be on screen.
+    Print {
+        /// Target view.
+        view: ViewId,
+    },
     /// Show or hide the view.
     SetVisible {
         /// Target view.

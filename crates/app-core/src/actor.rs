@@ -82,6 +82,10 @@ pub(crate) enum Request {
         id: TabId,
         reply: Reply<()>,
     },
+    Print {
+        id: TabId,
+        reply: Reply<()>,
+    },
     Zoom {
         id: TabId,
         action: ZoomAction,
@@ -528,6 +532,11 @@ impl Actor {
         self.exec(vec![EngineCommand::StopFinding { view }])
     }
 
+    fn print_tab(&mut self, id: TabId) -> Result<(), AppError> {
+        let (view, _) = self.tab_page(id)?;
+        self.exec(vec![EngineCommand::Print { view }])
+    }
+
     /// Changes the zoom of the site of tab `id` and tells every tab on it.
     fn zoom_tab(&mut self, id: TabId, action: ZoomAction) -> Result<(), AppError> {
         let (_, url) = self.tab_page(id)?;
@@ -760,6 +769,9 @@ impl Actor {
             }
             Request::StopFinding { id, reply } => {
                 let _ = reply.send(self.stop_finding(id));
+            }
+            Request::Print { id, reply } => {
+                let _ = reply.send(self.print_tab(id));
             }
             Request::Zoom { id, action, reply } => {
                 let _ = reply.send(self.zoom_tab(id, action));

@@ -22,7 +22,7 @@
 //! "Reduce Motion" while running. Shortcuts: Cmd+T new tab, Cmd+W close,
 //! Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
 //! find bar replaces the island; Enter / Cmd+G next, Shift+Enter / Shift+Cmd+G previous, Esc or ✕
-//! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset (zoom is per site; a badge in the
+//! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset, Cmd+P print (system print dialog) (zoom is per site; a badge in the
 //! right pill shows a level other than 100 % and a click on it resets).
 //!
 //! While the address field is open and has text, a panel with suggestions (open tabs, history, the search

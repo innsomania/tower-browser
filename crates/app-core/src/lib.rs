@@ -429,6 +429,15 @@ impl BrowserHandle {
         self.call(|reply| Request::StopFinding { id, reply }).await
     }
 
+    /// Print the tab's page: the system print dialog opens (it also offers
+    /// "Save as PDF").
+    ///
+    /// # Errors
+    /// [`AppError`] on unknown tab or engine failure, or closed core.
+    pub async fn print(&self, id: TabId) -> Result<(), AppError> {
+        self.call(|reply| Request::Print { id, reply }).await
+    }
+
     /// Change the zoom of the tab's site. Every tab on the same host follows,
     /// a page opened later on that host starts at that level, and the level is
     /// stored in the profile (setting `zoom.sites`, 100 % is not stored). A

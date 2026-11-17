@@ -2,10 +2,10 @@
 //! `context_menu::build` decides, and the custom items are run here.
 //!
 //! Removed from CEF's menu (they open their own windows or do nothing in this
-//! app): Print, View page source, Inspect, spell-check suggestions, "Add to
+//! app): View page source, Inspect, spell-check suggestions, "Add to
 //! dictionary", Translate and the "Open in new window" items. Custom items are
 //! numbered from `MENU_ID_USER_FIRST`; the edit commands keep CEF's ids, which
-//! CEF runs itself.
+//! CEF runs itself. "Print…" is a custom item that queues `EngineCommand::Print`.
 
 use std::sync::{Arc, Mutex};
 
@@ -159,6 +159,7 @@ impl OxiraContextMenuHandler {
             Action::Back => self.queue(EngineCommand::GoBack { view }),
             Action::Forward => self.queue(EngineCommand::GoForward { view }),
             Action::Reload => self.queue(EngineCommand::Reload { view }),
+            Action::Print => self.queue(EngineCommand::Print { view }),
             Action::OpenInNewTab(address) => match Url::parse(address) {
                 Ok(url) => self
                     .inner

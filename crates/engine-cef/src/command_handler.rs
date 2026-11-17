@@ -106,6 +106,10 @@ impl Inner {
                     h.set_zoom_level(zoom_level(percent));
                 });
             }
+            EngineCommand::Print { view } => {
+                // The system print dialog (with "Save as PDF") for this page.
+                self.with_browser_host(view, "print", |h| h.print());
+            }
             EngineCommand::SetVisible { view, visible } => {
                 lock(&self.slots).set_visible(view, visible);
                 if let Some(host) = self.views.browser(view).and_then(|b| b.host()) {

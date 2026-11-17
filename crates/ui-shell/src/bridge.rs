@@ -234,6 +234,7 @@ async fn execute(handle: &BrowserHandle, command: Command) -> Result<(), AppErro
             find_next,
         } => handle.find(to_core(tab), &text, forward, find_next).await,
         Command::StopFinding(id) => handle.stop_finding(to_core(id)).await,
+        Command::Print(id) => handle.print(to_core(id)).await,
         Command::Zoom { tab, action } => handle.zoom(to_core(tab), action).await,
     }
 }

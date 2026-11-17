@@ -222,6 +222,8 @@ pub enum Command {
     },
     /// End the tab's search.
     StopFinding(TabId),
+    /// Print the tab's page (system print dialog).
+    Print(TabId),
     /// Change the zoom of the tab's site.
     Zoom {
         tab: TabId,
@@ -518,6 +520,16 @@ impl ViewModel {
     /// "3 of 12", "No results" or empty for the active tab's search.
     pub fn find_status(&self) -> String {
         find::status_text(self.find.text(), self.active_tab().and_then(|t| t.find))
+    }
+
+    // ---- print ----
+
+    /// ⌘P: print the active tab.
+    pub fn print(&mut self) -> Vec<Command> {
+        match self.active {
+            Some(tab) => vec![Command::Print(tab)],
+            None => Vec::new(),
+        }
     }
 
     // ---- zoom ----
@@ -1333,6 +1345,14 @@ mod tests {
         vm.apply(Update::TabClosed(1));
         assert!(!vm.is_finding());
         assert!(vm.take_pending().is_empty());
+    }
+
+    #[test]
+    fn print_targets_the_active_tab() {
+        let mut vm = ViewModel::new();
+        assert!(vm.print().is_empty());
+        open(&mut vm, 4, "https://a.example/", true);
+        assert_eq!(vm.print(), vec![Command::Print(4)]);
     }
 
     #[test]

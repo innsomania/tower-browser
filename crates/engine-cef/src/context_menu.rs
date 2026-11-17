@@ -2,7 +2,7 @@
 //!
 //! [`build`] turns what was clicked ([`MenuContext`]) into a list of
 //! [`Entry`]s, Chrome-like: link items, image items, edit items, search for
-//! the selected text, or back / forward / reload when nothing special was
+//! the selected text, or back / forward / reload and print when nothing special was
 //! clicked. The CEF handler (`context_menu_handler`) maps the entries to the
 //! menu model and runs [`Action`]s when one is chosen.
 
@@ -46,6 +46,8 @@ pub(crate) enum Action {
     Back,
     Forward,
     Reload,
+    /// Print the page (the system print dialog).
+    Print,
     /// Open the address in a new tab (through `NewViewRequested`).
     OpenInNewTab(String),
     /// Put the text on the pasteboard.
@@ -237,6 +239,7 @@ pub(crate) fn build(ctx: &MenuContext) -> Vec<Entry> {
             },
             custom("Reload", Action::Reload),
         ]);
+        groups.push(vec![custom("Print…", Action::Print)]);
     }
     let mut out = Vec::new();
     for group in groups {
@@ -276,12 +279,15 @@ mod tests {
             can_go_back: true,
             ..ctx()
         });
-        assert_eq!(labels(&entries), ["Back", "Forward", "Reload"]);
+        assert_eq!(
+            labels(&entries),
+            ["Back", "Forward", "Reload", "-", "Print…"]
+        );
         let enabled: Vec<bool> = entries
             .iter()
             .map(|e| matches!(e, Entry::Custom { enabled: true, .. }))
             .collect();
-        assert_eq!(enabled, [true, false, true]);
+        assert_eq!(enabled, [true, false, true, false, true]);
     }
 
     #[test]
@@ -309,7 +315,10 @@ mod tests {
             link: Some("javascript:void(0)".to_owned()),
             ..ctx()
         });
-        assert_eq!(labels(&entries), ["Back", "Forward", "Reload"]);
+        assert_eq!(
+            labels(&entries),
+            ["Back", "Forward", "Reload", "-", "Print…"]
+        );
     }
 
     #[test]
@@ -400,7 +409,10 @@ mod tests {
             selection: " \n\t ".to_owned(),
             ..ctx()
         });
-        assert_eq!(labels(&entries), ["Back", "Forward", "Reload"]);
+        assert_eq!(
+            labels(&entries),
+            ["Back", "Forward", "Reload", "-", "Print…"]
+        );
     }
 
     #[test]

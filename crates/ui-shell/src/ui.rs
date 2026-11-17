@@ -282,6 +282,8 @@ impl Shell {
         let c = ctx.clone();
         window.on_find_end(move || c.act(ViewModel::close_find));
         let c = ctx.clone();
+        window.on_print(move || c.act(ViewModel::print));
+        let c = ctx.clone();
         window.on_zoom_in(move || c.act(|m| m.zoom(ZoomAction::In)));
         let c = ctx.clone();
         window.on_zoom_out(move || c.act(|m| m.zoom(ZoomAction::Out)));

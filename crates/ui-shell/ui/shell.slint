@@ -476,6 +476,7 @@ export component ShellWindow inherits Window {
     callback find-prev();
     callback find-end();
     // ⌘+ / ⌘- / ⌘0 and a click on the zoom badge.
+    callback print();
     callback zoom-in();
     callback zoom-out();
     callback zoom-reset();
@@ -541,6 +542,7 @@ export component ShellWindow inherits Window {
                 if (event.text == "]") { root.forward(); return accept; }
                 if (event.text == "r") { root.reload(); return accept; }
                 if (event.text == "f") { root.start-find(); return accept; }
+                if (event.text == "p") { root.print(); return accept; }
                 if (event.text == "g" || event.text == "G") {
                     if (event.modifiers.shift) { root.find-prev(); } else { root.find-next(); }
                     return accept;
