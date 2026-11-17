@@ -1,7 +1,7 @@
 // Browser top bar (design/tokens.md): a 58 px band with a left pill (the real
 // window buttons, native), a navigation pill (back, forward, reload / stop),
 // a pill of pinned tabs' favicons (only while a tab is pinned), the island in the middle, a round search pill and a round new-tab pill
-// beside it, and a right pill. The native page view starts
+// beside it, and a right pill (shield or zoom badge, private-window button, download, menu). The native page view starts
 // below CHROME_HEIGHT (58 px, mirrored in src/lib.rs).
 //
 // On macOS the window is transparent: the band background and the glass of
@@ -1015,11 +1015,11 @@ export component ShellWindow inherits Window {
             clicked => { root.new-tab(); }
         }
 
-        // Right pill: shield, download arrow and menu. Shown, not active yet.
+        // Right pill: shield (or zoom badge), private-window button, download arrow and menu. Only the badge and the private-window button do something yet.
         Rectangle {
-            x: root.width - 117px;
+            x: root.width - 146px;
             y: 10px;
-            width: 107px;
+            width: 136px;
             height: 38px;
             border-radius: 19px;
             background: Theme.native ? transparent : Theme.glass-solid;
@@ -1054,11 +1054,31 @@ export component ShellWindow inherits Window {
                 width: 15px;
                 height: 15px;
             }
+            // Private window: same as Cmd+Shift+N. 28 px round hover area
+            // around a 15 px icon (the icon's centre stays 51.5 px in).
+            Rectangle {
+                x: 37.5px;
+                y: (parent.height - self.height) / 2;
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: private-area.has-hover ? Theme.accent-soft : transparent;
+                Image {
+                    source: @image-url("icons/private.svg");
+                    colorize: Theme.text;
+                    image-fit: contain;
+                    width: 15px;
+                    height: 15px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+                private-area := TouchArea { clicked => { root.new-private-window(); } }
+            }
             Image {
                 source: @image-url("icons/download.svg");
                 colorize: Theme.text;
                 image-fit: contain;
-                x: 44px;
+                x: 73px;
                 y: (parent.height - self.height) / 2;
                 width: 19px;
                 height: 19px;
@@ -1067,7 +1087,7 @@ export component ShellWindow inherits Window {
                 source: @image-url("icons/dots.svg");
                 colorize: Theme.text;
                 image-fit: contain;
-                x: 77px;
+                x: 106px;
                 y: (parent.height - self.height) / 2;
                 width: 15px;
                 height: 15px;

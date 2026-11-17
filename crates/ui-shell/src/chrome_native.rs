@@ -5,7 +5,7 @@
 //!
 //! * BELOW the Slint surface: the band background (base color and two light
 //!   blobs) and the glass (`NSVisualEffectView`) of the navigation pill, the
-//!   pinned-tabs pill (hidden without pinned tabs), the island, the search pill, the new-tab pill and the right pill. Slint draws icons, tiles and
+//!   pinned-tabs pill (hidden without pinned tabs), the island, the search pill, the new-tab pill and the right pill (shield or zoom badge, private-window button, download, menu). Slint draws icons, tiles and
 //!   text above them; the glass blurs the band under it.
 //! * ABOVE the Slint surface: the left pill, which holds the real window
 //!   buttons (they cannot be drawn by Slint).
@@ -97,8 +97,8 @@ mod imp {
     /// Left pill: 12 px padding, buttons with 8 px between their visible circles.
     const LEFT_PAD: f64 = 12.0;
     const BUTTON_GAP: f64 = 8.0;
-    /// Right pill: 14 + 15 + 14 + 19 + 14 + 15 + 14 plus its 1 px border (mirrored in `ui/shell.slint`).
-    const RIGHT_WIDTH: f64 = 107.0;
+    /// Right pill: 14 + 15 (shield) + 14 + 15 (private window) + 14 + 19 (download) + 14 + 15 (menu) + 14 plus its 1 px border (mirrored in `ui/shell.slint`).
+    const RIGHT_WIDTH: f64 = 136.0;
     /// Gap between the island and the round pills, plus their width.
     const ROUND_OFFSET: f64 = 44.0;
     const ROUND_GAP: f64 = 6.0;

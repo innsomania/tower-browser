@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10 done, then B10p, B10s, B10u, B10k (sandbox), B10a (sponsored shortcuts); B2 and R6 wait for the Developer ID certificate), B6-B20 next, then M7 Design D3d1 (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
+Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p done, then B10s, B10u, B10k (sandbox), B10a (sponsored shortcuts); B2 and R6 wait for the Developer ID certificate), B6-B20 next, then M7 Design D3d1 (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -160,6 +160,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-17: B9 done (closed-tab reopen, drag, pin, mute). Planner checks: fmt, both clippy runs, 399 workspace tests + 48 engine-cef tests. User asked for pinned tabs in their own pill next to the left area. Next: B9b.
 - 2026-11-17: B9b done (pinned pill right of the nav pill, up to 5 icons; audio capture handler removed, so the app no longer shows which tab plays sound). Planner checks: fmt, both clippy runs, 401 workspace tests + 48 engine-cef tests, screenshots pinned.png and none.png look right. Next: B10.
 - 2026-11-17: B10 done: multiple windows and private window; second-window fixes (one titlebar, per-window chrome, page view per window). fmt, clippy, workspace and engine-cef tests pass. The app build, screenshots and hand tests move to the end of the list (user: build once at the end). The NSThemeFrame "unknown subview" warning was already in HEAD; it is checked in the final build. Next: B10p.
+- 2026-11-17: B10p done: private-window button in the right pill. Planner checks: fmt, clippy (cef), ui-shell tests pass; diff reviewed (positions add up to the 136 px pill). Screenshot at the final build. Next: B10s.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -207,7 +208,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - [ ] B10s. Sandbox on for every site (added by the user on 2026-11-17: "Olur plana ekle"; idea: "tehlikeli siteleri veya kullanicin ... girdigi sayfanin pc ye zarar verememsi icin bir alan"). Turn on the CEF sandbox (now `no_sandbox: 1` in cef_init.rs) and confirm site isolation is on. First check whether the macOS sandbox needs the Developer ID signature; if it does, it waits with R6. (check: tests, a page runs with the sandbox on, YouTube still plays) — worker: heavy
 - [ ] B10u. Dangerous-site warning for every site: block known harmful sites and show a warning page. The user picks the list source before the task starts (Google Safe Browsing or an open list). (check: tests, a known test URL shows the warning) — worker: heavy
 - [ ] B10k. Protected room, opt-in only (right-click → open protected): no cookies, passwords, history, downloads or extensions; everything is deleted on close. Built on the B10 private context. (check: tests, nothing saved in the profile) — worker: heavy
-- [ ] B10p. Private window button in the right pill (next to shield, download, ⋯); opens a new private window like ⌘⇧N. (check: tests, screenshot) — worker: ui
+- [x] B10p. Private window button in the right pill (next to shield, download, ⋯); opens a new private window like ⌘⇧N. (check: tests, screenshot) — worker: ui. Result: hat-and-glasses icon between shield and download, same call as ⌘⇧N, right pill 107 → 136 px (Slint and native glass); screenshot at the final build
 - [ ] B10a. Sponsored shortcuts on the new tab page: a few labelled "Sponsored" tiles, no banners; off with one switch in settings; no tracking, no user data sent out; never in private windows or the protected room. Approved by the user on 2026-11-17: "plana ekle". (check: tests, switch hides tiles, no network call carries user data) — worker: heavy
 - [ ] B11. Full-screen video (check: in-app) — worker: focused
 - [ ] B12. Bookmarks: Cmd+D add, list (storage exists) (check: tests, screenshot) — worker: heavy
