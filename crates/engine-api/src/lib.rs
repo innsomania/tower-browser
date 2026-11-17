@@ -495,6 +495,14 @@ pub trait RequestPolicy: Send + Sync {
     fn decide(&self, request: &ResourceRequest) -> RequestDecision;
 }
 
+/// Decides whether opening a page in a view's main frame must be stopped and
+/// replaced by a warning (known phishing / harmful sites).
+pub trait NavigationGuard: Send + Sync {
+    /// Called for every main-frame `http` / `https` navigation before any
+    /// network request for it; must be fast and must not block.
+    fn is_dangerous(&self, url: &Url) -> bool;
+}
+
 /// Receives engine events; the engine may call it from any thread.
 pub trait EventSink: Send + Sync {
     /// Deliver one event.
@@ -550,6 +558,11 @@ pub trait BrowserEngine: Send + Sync {
     fn execute(&self, command: EngineCommand) -> Result<(), EngineError>;
     /// Set or clear the subresource request policy (default: allow all).
     fn set_request_policy(&self, policy: Option<Arc<dyn RequestPolicy>>);
+    /// Set or clear the main-frame navigation guard (default: none). A dangerous
+    /// navigation is cancelled before any request and the view shows a warning
+    /// page; the user can continue anyway for that site in that view. Engines
+    /// that cannot guard navigations ignore it.
+    fn set_navigation_guard(&self, _guard: Option<Arc<dyn NavigationGuard>>) {}
     /// Tell the engine the display name of the app's search engine, for the
     /// "Search ... for ..." item of its context menu. The app calls it at
     /// start and whenever the choice changes. Default: ignored.

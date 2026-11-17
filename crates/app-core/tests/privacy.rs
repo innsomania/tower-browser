@@ -292,6 +292,7 @@ async fn update_filters_swaps_rules_live_and_keeps_modes_and_counters() {
     let base = serve_list("||ads.example^\n||tracker.example^\n").await;
     let mut config = offline(dir.path().to_path_buf());
     config.filter_lists = vec![FilterList::new("test", u(&format!("{base}/list.txt")))];
+    config.danger_sources = Vec::new();
     let (handle, seen) = start_with(config).await;
     handle
         .set_privacy_mode(Some("quiet.test"), PrivacyMode::Off)

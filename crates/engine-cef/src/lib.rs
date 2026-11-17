@@ -33,6 +33,13 @@
 //! the policy installed with `set_request_policy` (see `request_handler`);
 //! blocked requests are cancelled and reported as `ResourceBlocked`.
 //!
+//! Dangerous sites: every main-frame navigation goes through the guard
+//! installed with `set_navigation_guard` (`RequestHandler::on_before_browse`,
+//! see `request_handler`). A dangerous one is cancelled before any request and
+//! a warning page (`warning_page`) is shown in the view; the core keeps the
+//! blocked URL as the tab's address, like the error page. "Continue anyway"
+//! allows that host in that view for the session (memory only).
+//!
 //! The app (UI thread) owns the pump: it creates a [`CefRuntime`], hands the
 //! parent view of each window to [`CefShared::set_page_parent`] and calls
 //! [`CefShared::pump`] about 30 times a second. Commands from the core thread
@@ -49,7 +56,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use engine_api::{
     BrowserEngine, EngineCapabilities, EngineCommand, EngineError, EngineEvent, EventSink,
-    RequestPolicy, ViewId, WindowId,
+    NavigationGuard, RequestPolicy, ViewId, WindowId,
 };
 
 mod cef_init;
@@ -71,6 +78,7 @@ mod native_mac;
 mod request_handler;
 mod resource;
 mod view_map;
+mod warning_page;
 mod windows;
 
 #[cfg(target_os = "macos")]
@@ -124,6 +132,10 @@ pub(crate) struct Inner {
     downloads: Mutex<download_handler::Downloads>,
     pub(crate) slots: Mutex<resource::Slots>,
     pub(crate) policy: Mutex<Option<Arc<dyn RequestPolicy>>>,
+    /// Main-frame navigation guard (dangerous sites), set by the app.
+    pub(crate) guard: Mutex<Option<Arc<dyn NavigationGuard>>>,
+    /// Warning pages showing and the hosts the user continued to (memory only).
+    pub(crate) gate: Mutex<warning_page::Gate>,
     /// Display name of the app's search engine, for the context menu.
     pub(crate) search_engine: Mutex<String>,
     me: OnceLock<Weak<Inner>>,
@@ -147,6 +159,7 @@ impl Inner {
         if let EngineEvent::ViewClosed { view } = &event {
             lock(&self.known).remove(view);
             lock(&self.error_pages).remove(view);
+            lock(&self.gate).forget(*view);
             lock(&self.slots).remove(*view);
         }
         if let Some(sink) = self.sink.get() {
@@ -180,6 +193,8 @@ impl CefShared {
             downloads: Mutex::new(download_handler::Downloads::default()),
             slots: Mutex::new(resource::Slots::default()),
             policy: Mutex::new(None),
+            guard: Mutex::new(None),
+            gate: Mutex::new(warning_page::Gate::default()),
             search_engine: Mutex::new(String::new()),
             me: OnceLock::new(),
         });
@@ -348,6 +363,10 @@ impl BrowserEngine for CefEngine {
 
     fn set_request_policy(&self, policy: Option<Arc<dyn RequestPolicy>>) {
         *lock(&self.shared.0.policy) = policy;
+    }
+
+    fn set_navigation_guard(&self, guard: Option<Arc<dyn NavigationGuard>>) {
+        *lock(&self.shared.0.guard) = guard;
     }
 
     fn set_search_engine_name(&self, name: &str) {

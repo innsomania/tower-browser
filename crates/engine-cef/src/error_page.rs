@@ -51,7 +51,7 @@ pub(crate) fn describe(code: i32, fallback: &str) -> String {
     }
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -106,7 +106,11 @@ a.try:focus-visible{{outline:2px solid var(--fg);outline-offset:2px}}\
 /// `html` as a `data:` URL (every byte outside the unreserved set is
 /// percent-encoded, so the address is plain ASCII).
 pub(crate) fn data_url(failed: &Url, detail: &str) -> String {
-    let body = html(failed, detail);
+    to_data_url(&html(failed, detail))
+}
+
+/// Any page body as a plain-ASCII `data:` URL (see [`data_url`]).
+pub(crate) fn to_data_url(body: &str) -> String {
     let mut out = String::from("data:text/html;charset=utf-8,");
     for b in body.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {

@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use engine_api::{
     BrowserEngine, DownloadId, EngineCapabilities, EngineCommand, EngineError, EngineEvent,
-    EventSink, MemoryReport, ProcessKind, ProcessMemory, RequestDecision, RequestPolicy,
-    ResourceRequest, ResourceType, ViewId, WindowId,
+    EventSink, MemoryReport, NavigationGuard, ProcessKind, ProcessMemory, RequestDecision,
+    RequestPolicy, ResourceRequest, ResourceType, ViewId, WindowId,
 };
 use url::Url;
 
@@ -183,6 +183,12 @@ pub struct MockEngine {
     config: MockConfig,
     views: Mutex<BTreeMap<ViewId, MockView>>,
     policy: Mutex<Option<Arc<dyn RequestPolicy>>>,
+    /// Main-frame navigation guard (dangerous sites).
+    guard: Mutex<Option<Arc<dyn NavigationGuard>>>,
+    /// Navigations the guard refused, in order: the view and the URL. The real
+    /// engine shows a warning page for each; the mock loads nothing and emits
+    /// no event (the view's page and history stay as they were).
+    refused: Mutex<Vec<(ViewId, Url)>>,
     downloads: Mutex<DownloadTable>,
     /// `Find`, `StopFinding`, `SetZoom`, `Print` and `SetMuted` commands in the order they arrived.
     page_commands: Mutex<Vec<EngineCommand>>,
@@ -209,6 +215,8 @@ impl MockEngine {
             config,
             views: Mutex::new(BTreeMap::new()),
             policy: Mutex::new(None),
+            guard: Mutex::new(None),
+            refused: Mutex::new(Vec::new()),
             downloads: Mutex::new(DownloadTable::default()),
             page_commands: Mutex::new(Vec::new()),
             search_name: Mutex::new(None),
@@ -236,6 +244,11 @@ impl MockEngine {
     /// engine accepted, in order (a command for an unknown view is not kept).
     pub fn page_commands(&self) -> Vec<EngineCommand> {
         lock(&self.page_commands).clone()
+    }
+
+    /// Test control: the navigations the navigation guard refused, in order.
+    pub fn refused_navigations(&self) -> Vec<(ViewId, Url)> {
+        lock(&self.refused).clone()
     }
 
     /// Test control: the zoom of `view` in percent (`None` for an unknown view).
@@ -512,6 +525,8 @@ impl BrowserEngine for MockEngine {
 
     fn execute(&self, command: EngineCommand) -> Result<(), EngineError> {
         let policy = lock(&self.policy).clone();
+        let guard = lock(&self.guard).clone();
+        let dangerous = |url: &Url| guard.as_ref().is_some_and(|g| g.is_dangerous(url));
         let mut out = Vec::new();
         {
             let mut views = lock(&self.views);
@@ -547,6 +562,22 @@ impl BrowserEngine for MockEngine {
                         out.push(EngineEvent::ViewCreated { view });
                         self.request_download(Some(view), &url, spec, &mut out);
                         views.insert(view, v);
+                    } else if dangerous(&url) {
+                        // Refused: the view stays on about:blank.
+                        lock(&self.refused).push((view, url));
+                        let blank = Url::parse("about:blank").expect("valid url");
+                        out.push(EngineEvent::ViewCreated { view });
+                        views.insert(
+                            view,
+                            MockView {
+                                history: vec![blank],
+                                index: 0,
+                                state: ViewState::Live,
+                                visible,
+                                zoom: 100,
+                                find: None,
+                            },
+                        );
                     } else {
                         let v = MockView {
                             history: vec![url],
@@ -567,6 +598,9 @@ impl BrowserEngine for MockEngine {
                     if let Some(spec) = self.config.downloads.get(&url) {
                         // A download leaves the page and its history untouched.
                         self.request_download(Some(view), &url, spec, &mut out);
+                    } else if dangerous(&url) {
+                        // Refused before any load: no event, history untouched.
+                        lock(&self.refused).push((view, url));
                     } else {
                         let changed = *v.current() != url;
                         v.history.truncate(v.index + 1);
@@ -744,6 +778,10 @@ impl BrowserEngine for MockEngine {
         *lock(&self.policy) = policy;
     }
 
+    fn set_navigation_guard(&self, guard: Option<Arc<dyn NavigationGuard>>) {
+        *lock(&self.guard) = guard;
+    }
+
     fn set_search_engine_name(&self, name: &str) {
         *lock(&self.search_name) = Some(name.to_owned());
     }
@@ -791,6 +829,54 @@ mod tests {
                 RequestDecision::Allow
             }
         }
+    }
+
+    struct DangerHost(&'static str);
+    impl NavigationGuard for DangerHost {
+        fn is_dangerous(&self, url: &Url) -> bool {
+            url.host_str() == Some(self.0)
+        }
+    }
+
+    #[test]
+    fn guard_refuses_dangerous_navigation_and_clearing_it_allows() {
+        let (e, sink) = setup(MockConfig::default());
+        e.set_navigation_guard(Some(Arc::new(DangerHost("bad.test"))));
+        create(&e, 1, "https://a.test/");
+        sink.take();
+        e.execute(EngineCommand::Navigate {
+            view: ViewId(1),
+            url: u("https://bad.test/x"),
+        })
+        .unwrap();
+        // Nothing loads, no event, the history is untouched.
+        assert!(sink.take().is_empty());
+        assert_eq!(
+            e.refused_navigations(),
+            vec![(ViewId(1), u("https://bad.test/x"))]
+        );
+        e.execute(EngineCommand::GoBack { view: ViewId(1) })
+            .unwrap();
+        assert!(sink.take().is_empty());
+        // A dangerous first URL leaves the view on about:blank.
+        create(&e, 2, "https://bad.test/");
+        assert_eq!(e.refused_navigations().len(), 2);
+        // Other sites still load.
+        sink.take();
+        e.execute(EngineCommand::Navigate {
+            view: ViewId(1),
+            url: u("https://ok.test/"),
+        })
+        .unwrap();
+        assert!(!sink.take().is_empty());
+        e.set_navigation_guard(None);
+        e.execute(EngineCommand::Navigate {
+            view: ViewId(1),
+            url: u("https://bad.test/"),
+        })
+        .unwrap();
+        assert!(!sink.take().is_empty());
+        assert_eq!(e.refused_navigations().len(), 2);
     }
 
     #[test]

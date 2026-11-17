@@ -3,18 +3,29 @@
 //! Each view's client hands CEF a request handler. CEF asks it for a
 //! resource request handler per request; `on_before_resource_load` then runs
 //! the policy the app installed with `set_request_policy` and cancels blocked
-//! requests. Main-frame navigations are never checked; iframes are.
+//! requests. Main-frame navigations are never checked by that policy; iframes
+//! are.
+//!
+//! Main-frame navigations go through the navigation guard instead, in
+//! `RequestHandler::on_before_browse`. It is chosen over the `MAIN_FRAME` case of
+//! `on_before_resource_load` because CEF calls it on the UI thread before the
+//! request exists (no network traffic for a blocked page, redirects included),
+//! it says whether the navigation was a user gesture (needed for "Continue
+//! anyway", see `warning_page`) and cancelling there is the documented way to
+//! stop a navigation.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use cef::{
     Browser, Callback, CefString, Frame, ImplBrowser, ImplFrame, ImplRequest, Request,
     RequestHandler, ResourceRequestHandler, ReturnValue, *,
 };
 use engine_api::{
-    EngineEvent, RequestDecision, RequestPolicy, ResourceRequest, ResourceType, Url, ViewId,
+    EngineEvent, NavigationGuard, RequestDecision, RequestPolicy, ResourceRequest, ResourceType,
+    Url, ViewId,
 };
 
+use crate::warning_page::{self, Gate, Verdict};
 use crate::{Inner, lock};
 
 /// Maps CEF's resource type. `None` for the main document, which is never
@@ -91,6 +102,23 @@ fn check(
     }
 }
 
+/// The URL to warn about when a main-frame navigation to `url` is dangerous
+/// and not allowed by the user; `None` to let it proceed. Only `http(s)` is
+/// checked.
+fn warn_url(
+    guard: Option<Arc<dyn NavigationGuard>>,
+    gate: &Mutex<Gate>,
+    view: ViewId,
+    url: &str,
+    user_gesture: bool,
+    from_warning: bool,
+) -> Option<Url> {
+    let (guard, url) = (guard?, checkable_url(url)?);
+    let dangerous = guard.is_dangerous(&url);
+    let verdict = lock(gate).decide(view, &url, dangerous, user_gesture, from_warning);
+    (verdict == Verdict::Warn).then_some(url)
+}
+
 wrap_resource_request_handler! {
     struct OxiraResourceRequestHandler {
         view: ViewId,
@@ -138,6 +166,43 @@ wrap_request_handler! {
     }
 
     impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            user_gesture: ::std::os::raw::c_int,
+            _is_redirect: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            let (Some(frame), Some(request)) = (frame, request) else {
+                return 0;
+            };
+            if frame.is_main() != 1 {
+                return 0;
+            }
+            // Clone the guard out so `is_dangerous` runs without the lock held.
+            let guard = lock(&self.inner.guard).clone();
+            let target = CefString::from(&request.url()).to_string();
+            let from_warning = CefString::from(&frame.url()).to_string().starts_with("data:");
+            let Some(blocked) = warn_url(
+                guard,
+                &self.inner.gate,
+                self.view,
+                &target,
+                user_gesture == 1,
+                from_warning,
+            ) else {
+                return 0;
+            };
+            crate::resource::diag(|| format!("dangerous site in {:?}: {blocked}", self.view));
+            // The warning page is not the tab's page (see `error_page`): the
+            // tab keeps the blocked URL.
+            let page = warning_page::data_url(&blocked);
+            lock(&self.inner.error_pages).insert(self.view, blocked);
+            frame.load_url(Some(&CefString::from(page.as_str())));
+            1
+        }
+
         fn resource_request_handler(
             &self,
             _browser: Option<&mut Browser>,
@@ -202,6 +267,44 @@ mod tests {
             |e| events.push(e),
         );
         (blocked, events)
+    }
+
+    struct DangerHost(&'static str);
+    impl NavigationGuard for DangerHost {
+        fn is_dangerous(&self, url: &Url) -> bool {
+            url.host_str() == Some(self.0)
+        }
+    }
+
+    #[test]
+    fn navigation_guard_warns_once_per_dangerous_http_navigation() {
+        let guard: Arc<dyn NavigationGuard> = Arc::new(DangerHost("bad.test"));
+        let gate = Mutex::new(Gate::default());
+        let warn = |url: &str, gesture, from_warning| {
+            warn_url(
+                Some(guard.clone()),
+                &gate,
+                ViewId(1),
+                url,
+                gesture,
+                from_warning,
+            )
+        };
+        assert_eq!(
+            warn("https://bad.test/x", false, false),
+            Some(Url::parse("https://bad.test/x").unwrap())
+        );
+        assert_eq!(warn("https://ok.test/", false, false), None);
+        assert_eq!(warn("data:text/html,bad.test", false, false), None);
+        assert_eq!(warn("about:blank", true, false), None);
+        // Continue anyway: a click on the warning for exactly that URL.
+        assert_eq!(warn("https://bad.test/x", true, true), None);
+        assert_eq!(warn("https://bad.test/y", false, false), None);
+        // No guard installed: everything proceeds.
+        assert_eq!(
+            warn_url(None, &gate, ViewId(2), "https://bad.test/", false, false),
+            None
+        );
     }
 
     #[test]

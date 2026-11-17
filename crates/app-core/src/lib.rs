@@ -43,7 +43,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{mpsc, oneshot, watch};
 
-pub use core_filters::{FilterList, ListOutcome, UpdateReport, default_lists};
+pub use core_filters::{
+    DangerSource, FilterList, ListOutcome, UpdateReport, default_danger_sources, default_lists,
+};
 pub use core_privacy::PrivacyMode;
 pub use core_resource::{
     Action, FixedSource, ModeParams, ParseModeError, ResourceMode, SysinfoSource, SystemMemory,
@@ -137,6 +139,10 @@ pub struct BrowserConfig {
     /// Filter lists kept up to date in `<profile>/filters` (default: `EasyList` and
     /// `EasyPrivacy`).
     pub filter_lists: Vec<FilterList>,
+    /// Dangerous-site lists kept up to date in `<profile>/danger` (default: the open
+    /// Phishing.Database list). Refreshed together with the filter lists; empty
+    /// means only the built-in test site (`dangerous.oxira.test`) is blocked.
+    pub danger_sources: Vec<DangerSource>,
     /// Start one background `update_filters(false)` after startup (default `true`; the
     /// 24 h skip in the filter cache keeps it cheap). Startup itself never waits for the
     /// network.
@@ -159,6 +165,7 @@ impl BrowserConfig {
             resource_tick: Some(Duration::from_secs(5)),
             memory_source: Arc::new(|| Box::new(SysinfoSource::new())),
             filter_lists: default_lists(),
+            danger_sources: default_danger_sources(),
             filter_auto_update: true,
             downloads_dir: None,
         }
@@ -309,7 +316,14 @@ impl Browser {
             .ok()
             .flatten();
         let privacy = Arc::new(loaded.unwrap_or_else(core_privacy::PrivacyEngine::empty));
-        let mut actor = actor::Actor::new(config, storage, engine, privacy, ev_rx, cmd_rx);
+        // The dangerous-site list also comes from the cache only.
+        let danger_cache = core_filters::DangerCache::new(config.profile_dir.join("danger"));
+        let sources = config.danger_sources.clone();
+        let danger_list = tokio::task::spawn_blocking(move || danger_cache.load(&sources))
+            .await
+            .unwrap_or_default();
+        let danger = Arc::new(privacy::DangerGuard::new(danger_list));
+        let mut actor = actor::Actor::new(config, storage, engine, privacy, danger, ev_rx, cmd_rx);
         let restored_tabs = actor.init()?;
         let tabs_rx = actor.watch_tabs();
         tokio::spawn(actor.run());

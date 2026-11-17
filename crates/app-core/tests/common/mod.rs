@@ -84,5 +84,6 @@ pub fn factory(
 pub fn offline(profile: PathBuf) -> BrowserConfig {
     let mut config = BrowserConfig::new(profile);
     config.filter_auto_update = false;
+    config.danger_sources = Vec::new();
     config
 }

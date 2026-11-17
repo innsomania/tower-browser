@@ -454,3 +454,119 @@ fn meta_round_trip() {
     assert_eq!(Meta::parse(&m.render()), Some(m));
     assert_eq!(Meta::parse("etag=a\n"), None);
 }
+
+// ---- dangerous-site list -------------------------------------------------
+
+fn danger(text: &str) -> DangerList {
+    DangerList::parse(&[text])
+}
+
+fn bad(list: &DangerList, url: &str) -> bool {
+    list.is_dangerous(&Url::parse(url).unwrap())
+}
+
+#[test]
+fn danger_parser_skips_comments_blanks_and_invalid_lines() {
+    let l = danger(
+        "# comment\n\n  Evil.Example  \r\nevil.example\nbad host.test\nhttp://x.test/a\n\
+         -.\n.lead.test\ntrail..test\nok_1.test\nünï.test\n   \n#another\n",
+    );
+    // Case is folded, whitespace trimmed, duplicates merged, junk skipped.
+    assert_eq!(l.len(), 2);
+    assert!(bad(&l, "https://evil.example/"));
+    assert!(bad(&l, "https://ok_1.test/"));
+    assert!(!bad(&l, "https://x.test/a"));
+    assert!(DangerList::empty().is_empty());
+    assert_eq!(danger("# only a comment\n").len(), 0);
+}
+
+#[test]
+fn danger_match_rule() {
+    let l = danger("evil.example\nwww.only-www.test\na.github.io\n");
+    // Exact host, any path / port / case of the URL.
+    assert!(bad(&l, "https://evil.example/a?b=1"));
+    assert!(bad(&l, "http://EVIL.example:8080/"));
+    // A leading www. is removed from the URL's host.
+    assert!(bad(&l, "https://www.evil.example/"));
+    // A listed www. host matches itself exactly, not its bare form.
+    assert!(bad(&l, "https://www.only-www.test/"));
+    assert!(!bad(&l, "https://only-www.test/"));
+    // No parent or subdomain matching.
+    assert!(!bad(&l, "https://github.io/"));
+    assert!(bad(&l, "https://a.github.io/"));
+    assert!(!bad(&l, "https://b.github.io/"));
+    assert!(!bad(&l, "https://sub.evil.example/"));
+    assert!(!bad(&l, "https://notevil.example/"));
+    // Only http(s) is checked.
+    assert!(!bad(&l, "ftp://evil.example/"));
+    assert!(!bad(&l, "data:text/plain,evil.example"));
+    assert!(!bad(&l, "about:blank"));
+}
+
+#[test]
+fn danger_test_host_is_always_dangerous() {
+    let empty = DangerList::empty();
+    assert!(bad(&empty, "http://dangerous.oxira.test/"));
+    assert!(bad(&empty, "https://www.dangerous.oxira.test/x"));
+    assert!(!bad(&empty, "https://oxira.test/"));
+    assert!(!bad(&empty, "https://other.dangerous.oxira.test/"));
+}
+
+#[test]
+fn danger_default_source_is_one_open_list() {
+    let s = default_danger_sources();
+    assert_eq!(s.len(), 1);
+    assert!(valid_id(&s[0].id));
+    assert!(s[0].url.as_str().contains("Phishing-Database"));
+}
+
+#[tokio::test]
+async fn danger_cache_downloads_loads_offline_and_stays_apart_from_filters() {
+    let server = Server::start().await;
+    server.body(
+        "/a.txt",
+        "# list\nevil.example\nphish.test\n",
+        Some("\"d1\""),
+    );
+    let dir = TempDir::new();
+    let cache = DangerCache::new(dir.0.join("danger"));
+    let client = http_client().unwrap();
+    let sources = vec![server.lists().remove(0)];
+    // Nothing cached yet: empty list, no network.
+    assert!(cache.load(&sources).is_empty());
+    assert_eq!(server.count(), 0);
+
+    let out = cache.update(&client, &sources, 1_000, false).await;
+    assert_eq!(out, vec![("a".to_owned(), ListOutcome::Updated)]);
+    assert_eq!(server.count(), 1);
+    // The privacy engine file is not created by a danger update.
+    assert!(!dir.0.join("danger").join("engine.bin").exists());
+    // Second run inside 24 h: no request.
+    let out = cache.update(&client, &sources, 2_000, false).await;
+    assert_eq!(out[0].1, ListOutcome::Skipped);
+    assert_eq!(server.count(), 1);
+
+    // Loading from the cache never touches the network.
+    let list = DangerCache::new(dir.0.join("danger")).load(&sources);
+    assert_eq!(server.count(), 1);
+    assert_eq!(list.len(), 2);
+    assert!(bad(&list, "https://phish.test/"));
+    assert!(!bad(&list, "https://fine.test/"));
+}
+
+#[tokio::test]
+async fn danger_failed_download_keeps_cache_and_reports() {
+    let server = Server::start().await;
+    server.body("/a.txt", "evil.example\n", Some("\"d1\""));
+    let dir = TempDir::new();
+    let cache = DangerCache::new(dir.0.clone());
+    let client = http_client().unwrap();
+    let sources = vec![server.lists().remove(0)];
+    cache.update(&client, &sources, 1_000, false).await;
+    server.set("/a.txt", Route::Status(500));
+    let out = cache
+        .update(&client, &sources, 1_000 + 2 * DAY, false)
+        .await;
+    assert!(matches!(out[0].1, ListOutcome::Failed(_)));
+    assert!(bad(&cache.load(&sources), "https://evil.example/"));
+}

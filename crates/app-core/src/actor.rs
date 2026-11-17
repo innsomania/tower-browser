@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use core_filters::{FilterCache, UpdateReport};
+use core_filters::{DangerCache, FilterCache, UpdateReport};
 use core_privacy::{PrivacyEngine, PrivacyMode, clean_url};
 use core_resource::{Action, ResourceMode, Snapshot, SystemMemorySource, TabState, plan};
 use core_storage::{BookmarkId, HistoryEntry, Storage};
@@ -358,6 +358,8 @@ pub(crate) struct Actor {
     /// Actions applied since the last time this was taken (see `run_resource_tick`).
     applied: Vec<Action>,
     privacy: Arc<PrivacyEngine>,
+    /// The dangerous-site list the engine asks about main-frame navigations.
+    danger: Arc<privacy::DangerGuard>,
     privacy_default: PrivacyMode,
     privacy_sites: BTreeMap<String, PrivacyMode>,
     /// Serializes filter updates so two runs never write the cache at once.
@@ -387,6 +389,7 @@ impl Actor {
         storage: Storage,
         engine: Arc<dyn BrowserEngine>,
         privacy: Arc<PrivacyEngine>,
+        danger: Arc<privacy::DangerGuard>,
         events: mpsc::UnboundedReceiver<EngineEvent>,
         requests: mpsc::Receiver<Request>,
     ) -> Self {
@@ -396,6 +399,8 @@ impl Actor {
             privacy.set_site_mode(host, *mode);
         }
         engine.set_request_policy(Some(privacy.clone()));
+        // Every window, private ones included, uses the same guard.
+        engine.set_navigation_guard(Some(danger.clone()));
         let search = initial_search(&config, &storage);
         engine.set_search_engine_name(&search.name());
         let mode = initial_mode(&storage);
@@ -409,6 +414,7 @@ impl Actor {
             report: None,
             applied: Vec::new(),
             privacy,
+            danger,
             privacy_default,
             privacy_sites,
             update_lock: Arc::default(),
@@ -572,12 +578,17 @@ impl Actor {
     fn spawn_update(&self, force: bool, reply: Option<Reply<UpdateReport>>) {
         let cache = FilterCache::new(self.config.profile_dir.join("filters"));
         let lists = self.config.filter_lists.clone();
+        let danger_cache = DangerCache::new(self.config.profile_dir.join("danger"));
+        let sources = self.config.danger_sources.clone();
+        let danger = Arc::clone(&self.danger);
         let privacy = Arc::clone(&self.privacy);
         let lock = Arc::clone(&self.update_lock);
         let now_ms = (self.config.clock)();
         tokio::spawn(async move {
             let _guard = lock.lock().await;
             let result = privacy::run_update(cache, lists, privacy, now_ms, force).await;
+            // Same schedule and same lock; a failure here never changes the reply.
+            privacy::run_danger_update(danger_cache, sources, danger, now_ms, force).await;
             match reply {
                 Some(reply) => {
                     let _ = reply.send(result);

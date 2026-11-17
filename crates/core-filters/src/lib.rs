@@ -1,6 +1,11 @@
-//! Filter-list download and on-disk cache for the privacy engine.
+//! Filter-list download and on-disk cache for the privacy engine, plus the
+//! dangerous-site list ([`danger`]).
 //!
-//! This is the only place that talks to the network for privacy purposes.
+//! This is the only place that talks to the network for privacy purposes. It
+//! downloads two kinds of public lists: the ad/tracker filter lists (cache
+//! directory `filters`) and the open phishing-domain list of the dangerous-site
+//! warning (cache directory `danger`, see [`danger::default_danger_sources`]).
+//! Both use the same client and cache code, so the rules below hold for both.
 //! Requests carry no user data: no cookies, no referer, no query parameters, a
 //! fixed `User-Agent` of `Oxira-FilterUpdater` (no version, OS or ID). Only
 //! `GET` is used, with the `If-None-Match` / `If-Modified-Since` headers when a
@@ -27,6 +32,12 @@ use core_privacy::PrivacyEngine;
 use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
 use reqwest::{Client, StatusCode};
 use url::Url;
+
+pub mod danger;
+
+pub use danger::{
+    DangerCache, DangerList, DangerSource, TEST_DANGEROUS_HOST, default_danger_sources,
+};
 
 /// Fixed `User-Agent` sent with every request.
 const USER_AGENT: &str = "Oxira-FilterUpdater";
@@ -375,6 +386,26 @@ impl FilterCache {
         }
     }
 
+    /// Download `lists` one after the other into the cache (24 h skip, conditional
+    /// headers, atomic writes). Returns the outcome per list and whether any body
+    /// on disk changed. Does not touch `engine.bin`.
+    async fn fetch_all(
+        &self,
+        client: &Client,
+        lists: &[FilterList],
+        now_ms: i64,
+        force: bool,
+    ) -> (Vec<(String, ListOutcome)>, bool) {
+        let mut results = Vec::with_capacity(lists.len());
+        let mut changed = false;
+        for list in lists {
+            let (outcome, did_change) = self.update_one(client, list, now_ms, force).await;
+            changed |= did_change;
+            results.push((list.id.clone(), outcome));
+        }
+        (results, changed)
+    }
+
     /// Update `lists` (sequentially): skip lists fetched less than 24 hours before
     /// `now_ms` unless `force`, send conditional headers when a cached copy exists,
     /// store valid new bodies, and rebuild `engine.bin` when any body changed (or
@@ -387,13 +418,7 @@ impl FilterCache {
         now_ms: i64,
         force: bool,
     ) -> UpdateReport {
-        let mut results = Vec::with_capacity(lists.len());
-        let mut changed = false;
-        for list in lists {
-            let (outcome, did_change) = self.update_one(client, list, now_ms, force).await;
-            changed |= did_change;
-            results.push((list.id.clone(), outcome));
-        }
+        let (results, changed) = self.fetch_all(client, lists, now_ms, force).await;
         let engine_missing = !self.dir.join(ENGINE_FILE).is_file();
         let mut report = UpdateReport {
             lists: results,

@@ -2,12 +2,19 @@
 //!
 //! Settings: `privacy.default` holds `strict|balanced|off` (balanced when missing or
 //! invalid); `privacy.sites` holds `host=mode` pairs separated by `;`, sorted by host.
+//!
+//! The dangerous-site list ([`DangerGuard`]) is loaded from its cache at start
+//! without network and refreshed with the filter lists (same 24 h cadence, same
+//! update lock); the engine asks it about every main-frame navigation.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
-use core_filters::{FilterCache, FilterList, UpdateReport};
+use core_filters::{
+    DangerCache, DangerList, DangerSource, FilterCache, FilterList, ListOutcome, UpdateReport,
+};
 use core_privacy::{PrivacyEngine, PrivacyMode};
+use engine_api::{NavigationGuard, Url};
 
 use crate::AppError;
 
@@ -71,4 +78,80 @@ pub(crate) async fn run_update(
         }
     }
     Ok(report)
+}
+
+/// The app's [`NavigationGuard`]: the current dangerous-site list, swapped as a
+/// whole when a new one is loaded (a lookup only takes a read lock).
+pub(crate) struct DangerGuard {
+    list: RwLock<Arc<DangerList>>,
+}
+
+impl DangerGuard {
+    pub(crate) fn new(list: DangerList) -> Self {
+        Self {
+            list: RwLock::new(Arc::new(list)),
+        }
+    }
+
+    fn current(&self) -> Arc<DangerList> {
+        Arc::clone(
+            &self
+                .list
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    fn replace(&self, list: DangerList) {
+        *self
+            .list
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(list);
+    }
+}
+
+impl NavigationGuard for DangerGuard {
+    fn is_dangerous(&self, url: &Url) -> bool {
+        self.current().is_dangerous(url)
+    }
+}
+
+/// Refresh the dangerous-site list: download (24 h cadence), then swap the new
+/// list into `guard` without blocking the caller's thread. With no list cached and
+/// a failed download one line goes to stderr; only the built-in test host is
+/// blocked then.
+pub(crate) async fn run_danger_update(
+    cache: DangerCache,
+    sources: Vec<DangerSource>,
+    guard: Arc<DangerGuard>,
+    now_ms: i64,
+    force: bool,
+) {
+    if sources.is_empty() {
+        return;
+    }
+    let unavailable = |why: &str| {
+        if guard.current().is_empty() {
+            eprintln!(
+                "oxira: dangerous-site list unavailable ({why}); only the built-in test site is blocked"
+            );
+        }
+    };
+    let client = match core_filters::http_client() {
+        Ok(client) => client,
+        Err(err) => return unavailable(&err.to_string()),
+    };
+    let outcomes = cache.update(&client, &sources, now_ms, force).await;
+    if outcomes.iter().any(|(_, o)| *o == ListOutcome::Updated) {
+        let loaded = tokio::task::spawn_blocking(move || cache.load(&sources)).await;
+        match loaded {
+            Ok(list) => guard.replace(list),
+            Err(err) => unavailable(&err.to_string()),
+        }
+    } else if let Some((_, ListOutcome::Failed(why))) = outcomes
+        .iter()
+        .find(|(_, o)| matches!(o, ListOutcome::Failed(_)))
+    {
+        unavailable(why);
+    }
 }
