@@ -85,6 +85,15 @@
 //! click outside is "Block" this time only (nothing remembered); a tab switch hides it and it
 //! shows again on its tab while the request is pending. A protected window never asks. Full
 //! screen hides it like the other panels.
+//!
+//! A click on a site group's tile in the island opens the group list (`PopMode::Groups`) under the
+//! island: the group's tabs with icon, title and a ✕ per row, the active tab highlighted, long
+//! groups scroll. A row click activates that tab and closes the list; ✕ closes the tab and the list
+//! stays (it closes with the group's last tab); ↑/↓ move the selection, Enter picks, Esc, a click
+//! outside or a second click on the same tile close it. The "+N" tile opens the same list with the
+//! collapsed groups (site name, tab count; a pick activates the group's last active tab, no ✕).
+//! It works in normal, private and protected windows (it lists this window's tabs only); full
+//! screen hides it like the other panels.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

@@ -13,7 +13,8 @@ use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
 use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind};
 use crate::theme::{Palette, Rgba};
 use crate::view_model::{
-    Command, LoginOfferView, PermissionPromptView, TabId, TabView, ViewModel, short_domain,
+    Command, GroupListKind, GroupListRow, LoginOfferView, PermissionPromptView, TabId, TabView,
+    ViewModel, short_domain,
 };
 
 slint::include_modules!();
@@ -88,6 +89,11 @@ struct PopState {
     /// The request the user just answered (by its engine id): its prompt does
     /// not open again while the core still lists it.
     answered_request: Option<u64>,
+    /// The group list: which list is open and the selected row. Set while
+    /// `mode` is [`PopMode::Groups`].
+    groups: Option<panels::GroupsPanel>,
+    /// The rows the group list shows now (a pick or ✕ resolves a row index here).
+    group_rows: Vec<GroupListRow>,
 }
 
 /// Opens a native file chooser for a password CSV file; `None` when the user
@@ -105,6 +111,7 @@ struct Pop {
     download_rows: Rc<VecModel<DownloadRowItem>>,
     login_rows: Rc<VecModel<LoginRowItem>>,
     menu_rows: Rc<VecModel<MenuRowItem>>,
+    group_rows: Rc<VecModel<GroupRowItem>>,
     /// The native CSV file chooser.
     picker: Rc<RefCell<Option<FilePicker>>>,
     icons: Rc<RefCell<IconCache>>,
@@ -138,6 +145,10 @@ impl Pop {
         let first = {
             let mut st = self.state.borrow_mut();
             st.mode = Some(mode);
+            if mode != PopMode::Groups {
+                st.groups = None;
+                st.group_rows.clear();
+            }
             match mode {
                 PopMode::History if panels::history_available(st.private) => {
                     Some(panels::Request::History(st.history.open()))
@@ -177,6 +188,8 @@ impl Pop {
     fn close(&self) {
         let was_open = {
             let mut st = self.state.borrow_mut();
+            st.groups = None;
+            st.group_rows.clear();
             st.mode.take().is_some()
         };
         if !was_open {
@@ -192,6 +205,70 @@ impl Pop {
     fn set_main_open(&self, open: bool) {
         if let Some(main) = self.main.upgrade() {
             main.set_pop_open(open);
+        }
+    }
+
+    /// A click on a group tile (`kind` is its list): opens that list under
+    /// the island, or closes it when it is the one open. Nothing opens for an
+    /// empty list.
+    fn toggle_groups(&self, kind: GroupListKind, vm: &ViewModel) {
+        let next = {
+            let st = self.state.borrow();
+            let current = (st.mode == Some(PopMode::Groups))
+                .then_some(st.groups.as_ref())
+                .flatten();
+            panels::GroupsPanel::toggled(current, kind)
+        };
+        let Some(panel) = next else {
+            self.close();
+            return;
+        };
+        let rows = vm.group_list_rows(&panel.kind, self.row_available());
+        if !panels::groups_stay_open(rows.len()) {
+            return;
+        }
+        {
+            let mut st = self.state.borrow_mut();
+            st.groups = Some(panel);
+            st.group_rows = rows;
+        }
+        self.open(PopMode::Groups, vm.tabs());
+    }
+
+    /// The island row's width in px (decides which groups the "+N" tile holds).
+    fn row_available(&self) -> f32 {
+        self.main.upgrade().map_or(0.0, |m| m.get_row_available())
+    }
+
+    /// The tabs changed: the open group list follows them (rows, active row,
+    /// selection) and closes when it has no rows left.
+    fn sync_groups(&self, vm: &ViewModel) {
+        let kind = {
+            let st = self.state.borrow();
+            if st.mode != Some(PopMode::Groups) {
+                return;
+            }
+            let Some(panel) = &st.groups else {
+                return;
+            };
+            panel.kind.clone()
+        };
+        let rows = vm.group_list_rows(&kind, self.row_available());
+        if !panels::groups_stay_open(rows.len()) {
+            self.close();
+            return;
+        }
+        let changed = {
+            let mut st = self.state.borrow_mut();
+            if let Some(panel) = st.groups.as_mut() {
+                panel.clamp(rows.len());
+            }
+            let changed = st.group_rows != rows;
+            st.group_rows = rows;
+            changed
+        };
+        if changed {
+            self.render(vm.tabs());
         }
     }
 
@@ -472,6 +549,25 @@ impl Pop {
                 rows_for_host = rows.len();
                 set_model(&self.login_rows, rows);
             }
+            PopMode::Groups => {
+                window.set_mode(6);
+                window.set_note(SharedString::default());
+                if let Some(panel) = &st.groups {
+                    window.set_groups_title(SharedString::from(panels::groups_title(&panel.kind)));
+                    window.set_groups_selected(i32::try_from(panel.selected).unwrap_or(0));
+                }
+                let mut cache = self.icons.borrow_mut();
+                let mut used = Vec::new();
+                let rows: Vec<GroupRowItem> = st
+                    .group_rows
+                    .iter()
+                    .map(|r| group_row_item(r, &mut cache, &mut used))
+                    .collect();
+                cache.images.retain(|k, _| used.contains(k));
+                drop(cache);
+                rows_for_host = rows.len();
+                set_model(&self.group_rows, rows);
+            }
             PopMode::Menu => {
                 window.set_mode(4);
                 window.set_note(SharedString::default());
@@ -592,6 +688,31 @@ fn favicon_for(tabs: &[TabView], domain: &str) -> Option<Favicon> {
         .find_map(|t| t.favicon.clone())
 }
 
+/// One row of the group list.
+fn group_row_item(
+    row: &GroupListRow,
+    cache: &mut IconCache,
+    used: &mut Vec<usize>,
+) -> GroupRowItem {
+    GroupRowItem {
+        title: SharedString::from(row.title.as_str()),
+        subtitle: SharedString::from(row.subtitle.as_str()),
+        letter: SharedString::from(row.letter.as_str()),
+        tile_color: slint::Color::from_rgb_u8(row.color[0], row.color[1], row.color[2]),
+        icon: row
+            .favicon
+            .as_ref()
+            .map_or_else(slint::Image::default, |f| {
+                used.push(f.rgba.as_ptr() as usize);
+                cache.image(f)
+            }),
+        has_icon: row.favicon.is_some(),
+        active: row.active,
+        count: i32::try_from(row.count).unwrap_or(i32::MAX),
+        closable: row.closable,
+    }
+}
+
 /// One row of the downloads panel.
 fn download_row(info: &app_core::DownloadInfo) -> DownloadRowItem {
     use app_core::DownloadState;
@@ -706,6 +827,72 @@ impl Ctx {
         self.suggest.render();
         self.pop.sync_permission_prompt(&self.vm.borrow());
         self.pop.sync_login_prompt(&self.vm.borrow());
+        self.pop.sync_groups(&self.vm.borrow());
+    }
+
+    /// A click on a group tile (`group` is its index, -1 for the "+N" tile):
+    /// opens the group list, or closes it on a second click.
+    fn show_group_list(&self, group: i32) {
+        self.leave_editing();
+        let vm = self.vm.borrow();
+        let kind = match usize::try_from(group) {
+            Ok(g) => match vm.group_site(g) {
+                Some(site) => GroupListKind::Tabs { site },
+                None => return,
+            },
+            Err(_) => GroupListKind::Hidden,
+        };
+        self.pop.toggle_groups(kind, &vm);
+    }
+
+    /// The tab of row `index` of the open group list, and whether it has a ✕.
+    fn group_row(&self, index: i32) -> Option<(TabId, bool)> {
+        let st = self.pop.state.borrow();
+        if st.mode != Some(PopMode::Groups) {
+            return None;
+        }
+        let row = st.group_rows.get(usize::try_from(index).ok()?)?;
+        Some((row.tab, row.closable))
+    }
+
+    /// A click on row `index` (or Enter on the selected one): the list
+    /// closes and the row's tab (or the collapsed group's last active tab) opens.
+    fn groups_pick(&self, index: i32) {
+        let Some((tab, _)) = self.group_row(index) else {
+            return;
+        };
+        self.pop.close();
+        self.act(|m| m.activate_tab(tab));
+    }
+
+    /// The ✕ of row `index`: closes that tab. The list stays open and
+    /// follows the tabs ([`Pop::sync_groups`]), and closes with the group's last tab.
+    fn groups_close_row(&self, index: i32) {
+        let Some((tab, true)) = self.group_row(index) else {
+            return;
+        };
+        self.act(|m| m.close_tab(tab));
+    }
+
+    /// ↑ / ↓ in the group list.
+    fn groups_step(&self, delta: i32) {
+        {
+            let mut st = self.pop.state.borrow_mut();
+            let len = st.group_rows.len();
+            let Some(panel) = st.groups.as_mut() else {
+                return;
+            };
+            panel.step(delta, len);
+        }
+        self.pop.render(self.vm.borrow().tabs());
+    }
+
+    /// Enter in the group list: picks the selected row.
+    fn groups_enter(&self) {
+        let selected = self.pop.state.borrow().groups.as_ref().map(|p| p.selected);
+        if let Some(i) = selected.and_then(|i| i32::try_from(i).ok()) {
+            self.groups_pick(i);
+        }
     }
 
     /// Esc, a click outside or "Not now": closes the open panel; the save
@@ -1013,6 +1200,14 @@ fn wire_pop(window: &PopWindow, ctx: &Ctx) {
     let c = ctx.clone();
     window.on_menu_pick(move |index| c.menu_pick(index));
     let c = ctx.clone();
+    window.on_groups_pick(move |index| c.groups_pick(index));
+    let c = ctx.clone();
+    window.on_groups_close_row(move |index| c.groups_close_row(index));
+    let c = ctx.clone();
+    window.on_groups_step(move |delta| c.groups_step(delta));
+    let c = ctx.clone();
+    window.on_groups_enter(move || c.groups_enter());
+    let c = ctx.clone();
     window.on_open_settings(move || c.open_full_disk_settings());
     let c = ctx.clone();
     window.on_toggle_history(move || {
@@ -1095,6 +1290,8 @@ impl Shell {
         let download_rows = Rc::new(VecModel::<DownloadRowItem>::default());
         let login_rows = Rc::new(VecModel::<LoginRowItem>::default());
         let menu_rows = Rc::new(VecModel::<MenuRowItem>::default());
+        let group_rows = Rc::new(VecModel::<GroupRowItem>::default());
+        pop_window.set_group_rows(ModelRc::from(group_rows.clone()));
         pop_window.set_login_rows(ModelRc::from(login_rows.clone()));
         pop_window.set_menu_rows(ModelRc::from(menu_rows.clone()));
         pop_window.set_history_rows(ModelRc::from(history_rows.clone()));
@@ -1116,11 +1313,14 @@ impl Shell {
                 permission: None,
                 answered_request: None,
                 menu: panels::ImportMenu::default(),
+                groups: None,
+                group_rows: Vec::new(),
             })),
             history_rows,
             download_rows,
             login_rows,
             menu_rows,
+            group_rows,
             picker: Rc::new(RefCell::new(None)),
             icons: Rc::new(RefCell::new(IconCache::default())),
             ask: Rc::new(on_panels),
@@ -1180,10 +1380,7 @@ impl Shell {
         let c = ctx.clone();
         window.on_close_active(move || c.act(ViewModel::close_active_tab));
         let c = ctx.clone();
-        window.on_activate_group(move |g| {
-            let group = usize::try_from(g).unwrap_or(usize::MAX);
-            c.act(|m| m.click_group(group));
-        });
+        window.on_activate_group(move |g| c.show_group_list(g));
         let c = ctx.clone();
         window.on_reopen_closed(move || c.act(ViewModel::reopen_closed));
         let c = ctx.clone();
@@ -1638,7 +1835,10 @@ impl Shell {
         self.suggest.render();
         // A tab switch closes the history / downloads panel.
         let active = self.vm.borrow().active_id();
-        if self.last_active.replace(active) != active {
+        // The group list stays: its own ✕ or a shortcut switches tabs under it.
+        if self.last_active.replace(active) != active
+            && self.pop.state.borrow().mode != Some(PopMode::Groups)
+        {
             self.pop.close();
         }
         self.sync_fullscreen();
@@ -1647,6 +1847,7 @@ impl Shell {
         // page waiting for a permission shows its prompt the same way.
         self.pop.sync_permission_prompt(&self.vm.borrow());
         self.pop.sync_login_prompt(&self.vm.borrow());
+        self.pop.sync_groups(&self.vm.borrow());
     }
 
     /// Tells the native host when the active page entered or left full screen.

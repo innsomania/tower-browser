@@ -63,6 +63,21 @@ export struct LoginRowItem {
     label: string,
 }
 
+// One row of the group list (`PopWindow` mode 6): a tab of a site group (with
+// a ✕ when `closable`) or, in the "+N" list, a collapsed group (`count` tabs).
+// `active` marks the window's active tab.
+export struct GroupRowItem {
+    title: string,
+    subtitle: string,
+    letter: string,
+    tile-color: color,
+    icon: image,
+    has-icon: bool,
+    active: bool,
+    count: int,
+    closable: bool,
+}
+
 // One row of the dots menu (`PopWindow` mode 4): an import action. `enabled`
 // is false in a private or protected window (src/panels.rs `menu_rows`).
 export struct MenuRowItem {
@@ -179,7 +194,8 @@ component TileEntry inherits Rectangle {
     height: 38px;
     clip: true;
 
-    // The "+N" tile: the groups that did not fit. No click action yet.
+    // The "+N" tile: the groups that did not fit. A click opens the group list
+    // with them (like a group tile opens the list of its tabs).
     if root.item.overflow : Rectangle {
         y: 7px;
         width: 30px;
@@ -230,9 +246,8 @@ component TileEntry inherits Rectangle {
     TouchArea {
         x: 0px;
         y: 0px;
-        width: 29px;
+        width: root.item.overflow ? 30px : 29px;
         height: root.height;
-        enabled: !root.item.overflow;
         property <length> press-x;
         property <bool> was-dragged: false;
         pointer-event(e) => {
@@ -240,9 +255,9 @@ component TileEntry inherits Rectangle {
                 self.press-x = self.mouse-x;
                 self.was-dragged = false;
             } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
-                root.context();
+                if (!root.item.overflow) { root.context(); }
             } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
-                if (abs(self.mouse-x - self.press-x) >= 20px) {
+                if (!root.item.overflow && abs(self.mouse-x - self.press-x) >= 20px) {
                     self.was-dragged = true;
                     root.drag(self.mouse-x - self.press-x);
                 }
@@ -579,7 +594,8 @@ component PopChip inherits Rectangle {
 // "Save password for …?" after a login was submitted), the saved logins
 // (mode 3, the key button's list), the dots menu (mode 4) and the permission
 // prompt (mode 5, "<site> wants to use your camera ...": Allow / Block and a
-// "remember" checkbox) panels: ONE borderless,
+// "remember" checkbox) and the group list (mode 6: the tabs of a site group
+// with a ✕ per row, or the groups the island's "+N" tile collapsed) panels: ONE borderless,
 // transparent window above the live page, hosted like the suggestion panel
 // (src/chrome_native.rs, `pop_install`) but taking the mouse and the keyboard
 // itself. The native host sizes it (`panels::layout`); content follows the
@@ -619,6 +635,10 @@ export component PopWindow inherits Window {
     in property <string> perm-lines;
     in property <string> perm-remember-label;
     in-out property <bool> perm-remember: true;
+    // Group list (mode 6): the header, the rows and the keyboard-selected row.
+    in property <string> groups-title;
+    in property <[GroupRowItem]> group-rows;
+    in property <int> groups-selected: 0;
     in-out property <string> query;
     // 0 nothing, 1 choosing the range, 2 asking to confirm it.
     in-out property <int> clear-step: 0;
@@ -644,6 +664,12 @@ export component PopWindow inherits Window {
     callback pick-login(int);
     // A click on a row of the dots menu (its index); the Full Disk Access button.
     callback menu-pick(int);
+    // Group list: a click on a row (or Enter on the selected one), its ✕,
+    // and ↑ (-1) / ↓ (1).
+    callback groups-pick(int);
+    callback groups-close-row(int);
+    callback groups-step(int);
+    callback groups-enter();
     callback open-settings();
     // Esc or a click outside (the save prompt then counts as "Not now").
     callback dismiss();
@@ -677,6 +703,18 @@ export component PopWindow inherits Window {
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.dismiss();
+                return accept;
+            }
+            if (root.mode == 6 && event.text == Key.UpArrow) {
+                root.groups-step(-1);
+                return accept;
+            }
+            if (root.mode == 6 && event.text == Key.DownArrow) {
+                root.groups-step(1);
+                return accept;
+            }
+            if (root.mode == 6 && (event.text == Key.Return || event.text == "\n")) {
+                root.groups-enter();
                 return accept;
             }
             if (event.modifiers.meta && (event.text == "y" || event.text == "Y")) {
@@ -1303,6 +1341,100 @@ export component PopWindow inherits Window {
                             }
                         }
                         login-area := TouchArea { clicked => { root.pick-login(row.id); } }
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------ group list
+        VerticalLayout {
+            visible: root.mode == 6;
+            padding: 8px;
+            padding-top: 0px;
+            Rectangle {
+                height: 46px;
+                Text {
+                    text: root.groups-title;
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    x: 10px;
+                    width: parent.width - 20px;
+                    y: 14px;
+                    overflow: elide;
+                }
+            }
+            Flickable {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    for row[i] in root.group-rows : Rectangle {
+                        height: 44px;
+                        border-radius: 10px;
+                        background: row.active ? Theme.accent-soft : (grow-area.has-hover ? Theme.accent-soft.with-alpha(0.5) : transparent);
+                        border-width: (i == root.groups-selected) ? 1px : 0px;
+                        border-color: Theme.accent-ring;
+                        grow-area := TouchArea { clicked => { root.groups-pick(i); } }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Rectangle {
+                                width: 24px;
+                                height: 24px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 8px;
+                                background: row.has-icon ? Theme.icon-tile : row.tile-color;
+                                if row.has-icon : Image {
+                                    source: row.icon;
+                                    width: 16px;
+                                    height: 16px;
+                                    x: 4px;
+                                    y: 4px;
+                                    image-fit: contain;
+                                }
+                                if !row.has-icon : Text {
+                                    text: row.letter;
+                                    color: #ffffff;
+                                    font-size: 9px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Text {
+                                text: row.title;
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: row.active ? 600 : 500;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            if !row.closable : Text {
+                                text: row.count == 1 ? "1 tab" : row.count + " tabs";
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                            if row.closable : Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 11px;
+                                background: gdel-area.has-hover ? Theme.accent : transparent;
+                                Image {
+                                    source: @image-url("icons/close.svg");
+                                    colorize: gdel-area.has-hover ? Theme.accent-on : Theme.text-secondary;
+                                    image-fit: contain;
+                                    width: 9px;
+                                    height: 9px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                gdel-area := TouchArea { clicked => { root.groups-close-row(i); } }
+                            }
+                        }
                     }
                 }
             }

@@ -218,7 +218,8 @@ pub struct IslandTile {
     pub group: usize,
     /// Number of tabs in the group; the badge shows when it is 2 or more.
     pub badge: usize,
-    /// The "+N" tile (`letter` is then "+N"); it has no click action yet.
+    /// The "+N" tile (`letter` is then "+N"). A click on it opens the group
+    /// list panel with the collapsed groups ([`GroupListKind::Hidden`]).
     pub overflow: bool,
     /// Room for the title text in px (80 to 240); only the active tile has a title.
     pub title_max: f32,
@@ -236,6 +237,47 @@ pub struct IslandTile {
     /// The tab that was muted in this tile (or pill icon) is muted: the
     /// speaker badge shows.
     pub muted: bool,
+}
+
+/// Which list the group list panel shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupListKind {
+    /// The tabs of one site group (a click on its tile); `site` is the group's key.
+    Tabs { site: String },
+    /// The groups the "+N" tile collapsed (a click on that tile).
+    Hidden,
+}
+
+/// One row of the group list panel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupListRow {
+    /// The tab a click on the row activates (a ✕ closes it for a closable row).
+    pub tab: TabId,
+    /// The tab's title, or the site name for a collapsed group.
+    pub title: String,
+    /// The tab's short domain (empty for a collapsed group).
+    pub subtitle: String,
+    /// The letter tile shown while the row has no icon.
+    pub letter: String,
+    pub color: [u8; 3],
+    pub favicon: Option<Favicon>,
+    /// The row is the window's active tab.
+    pub active: bool,
+    /// Tabs of the collapsed group (1 for a tab row).
+    pub count: usize,
+    /// The row has a ✕ (tab rows only).
+    pub closable: bool,
+}
+
+/// The name of a site group: its registrable domain, or "Other" for tabs
+/// without a host (the blank new tabs).
+#[must_use]
+pub fn group_name(site: &str) -> String {
+    if site.is_empty() {
+        "New tab".to_owned()
+    } else {
+        site.to_owned()
+    }
 }
 
 /// One site group: its key and its tabs in tab order. The key is the site
@@ -387,7 +429,7 @@ pub struct ViewModel {
     editing: bool,
     /// Fixed order of the site groups (see `groups::sync_order`).
     group_order: Vec<String>,
-    /// Tabs by recency of activation, most recent last (interim click rule).
+    /// Tabs by recency of activation, most recent last (a collapsed group's pick activates its last active tab).
     recent: Vec<TabId>,
     /// The find-in-page bar.
     find: FindBar,
@@ -606,25 +648,96 @@ impl ViewModel {
             .or_else(|| g.tabs.first().copied())
     }
 
-    /// Interim click on a group tile (until the group list panel exists):
-    /// another group activates its tab that was active last (else its first
-    /// tab); the active group activates its next tab, wrapping around.
+    /// A pick of group `group` in the "+N" list: activates the group's tab
+    /// that was active last (else its first tab). Nothing for an unknown group
+    /// or when that tab is already the active one. A click on a group tile
+    /// does not come here: it opens the group's tab list
+    /// ([`ViewModel::group_list_rows`]).
     pub fn click_group(&mut self, group: usize) -> Vec<Command> {
+        match self.group_tab(group) {
+            Some(id) if Some(id) != self.active => self.activate_tab(id),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The site key of group `group`, if it exists.
+    pub fn group_site(&self, group: usize) -> Option<String> {
+        self.groups().get(group).map(|g| g.site.clone())
+    }
+
+    /// The groups the "+N" tile of an island with `available` px collapsed,
+    /// as group indexes in group order.
+    pub fn hidden_groups(&self, available: f32) -> Vec<usize> {
         let all = self.groups();
-        let Some(g) = all.get(group) else {
-            return Vec::new();
-        };
-        let target = match self.active.filter(|a| g.tabs.contains(a)) {
-            Some(active) => groups::next_in_group(&g.tabs, active),
-            None => self
-                .recent
-                .iter()
-                .rev()
-                .find(|id| g.tabs.contains(id))
-                .or(g.tabs.first())
-                .copied(),
-        };
-        target.map_or_else(Vec::new, |id| self.activate_tab(id))
+        let active_group = self
+            .active
+            .and_then(|id| all.iter().position(|g| g.tabs.contains(&id)));
+        let fit = groups::fit_groups(all.len(), active_group, available);
+        (0..all.len())
+            .filter(|i| !fit.visible.contains(i))
+            .collect()
+    }
+
+    /// The rows of the group list panel. `available` is the island's row
+    /// width (it decides which groups the "+N" tile holds).
+    /// - [`GroupListKind::Tabs`]: the group's tabs in tab order, the active
+    ///   one flagged, every row closable. A site without tabs gives no rows.
+    /// - [`GroupListKind::Hidden`]: one row per collapsed group (site name,
+    ///   tab count), `tab` being the tab a pick activates; not closable.
+    pub fn group_list_rows(&self, kind: &GroupListKind, available: f32) -> Vec<GroupListRow> {
+        match kind {
+            GroupListKind::Tabs { site } => self
+                .groups()
+                .into_iter()
+                .find(|g| g.site == *site)
+                .map(|g| {
+                    g.tabs
+                        .iter()
+                        .filter_map(|id| self.tabs.iter().find(|t| t.id == *id))
+                        .map(|t| {
+                            let tile = t.tile(false);
+                            GroupListRow {
+                                tab: t.id,
+                                title: t.display_title(),
+                                subtitle: short_domain(&t.url),
+                                letter: tile.letter,
+                                color: tile.color,
+                                favicon: t.favicon.clone(),
+                                active: Some(t.id) == self.active,
+                                count: 1,
+                                closable: true,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            GroupListKind::Hidden => {
+                let all = self.groups();
+                self.hidden_groups(available)
+                    .into_iter()
+                    .filter_map(|i| {
+                        let g = all.get(i)?;
+                        let tab = self.group_tab(i)?;
+                        let icon = g
+                            .tabs
+                            .iter()
+                            .filter_map(|id| self.tabs.iter().find(|t| t.id == *id))
+                            .find_map(|t| t.favicon.clone());
+                        Some(GroupListRow {
+                            tab,
+                            title: group_name(&g.site),
+                            subtitle: String::new(),
+                            letter: site_letter(&g.site),
+                            color: color_of(&g.site),
+                            favicon: icon,
+                            active: false,
+                            count: g.tabs.len(),
+                            closable: false,
+                        })
+                    })
+                    .collect()
+            }
+        }
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -1589,29 +1702,103 @@ mod tests {
     }
 
     #[test]
-    fn clicking_groups_follows_the_interim_rules() {
+    fn clicking_a_collapsed_group_activates_its_last_active_tab() {
         let mut vm = ViewModel::new();
         open_titled(&mut vm, 1, "https://a.com/1", "a1", true);
         open_titled(&mut vm, 2, "https://b.com/1", "b1", false);
         open_titled(&mut vm, 3, "https://b.com/2", "b2", false);
-        open_titled(&mut vm, 4, "https://b.com/3", "b3", false);
         // Another group: its first tab when none was active before.
         assert_eq!(vm.click_group(1), vec![Command::ActivateTab(2)]);
-        vm.apply(Update::TabActivated(2));
-        // The active group: the next tab, wrapping around.
-        assert_eq!(vm.click_group(1), vec![Command::ActivateTab(3)]);
-        vm.apply(Update::TabActivated(3));
-        vm.apply(Update::TabActivated(4));
-        assert_eq!(vm.click_group(1), vec![Command::ActivateTab(2)], "wraps");
         // Leave the group while tab 3 was its last active one.
         vm.apply(Update::TabActivated(3));
         vm.apply(Update::TabActivated(1));
         assert_eq!(vm.click_group(1), vec![Command::ActivateTab(3)]);
-        // A group of one tab that is active: nothing to switch to.
+        // The active tab: nothing to switch to.
         assert!(vm.click_group(0).is_empty());
         // Unknown group (the "+N" tile): nothing.
         assert!(vm.click_group(usize::MAX).is_empty());
         assert!(vm.click_group(9).is_empty());
+    }
+
+    fn tabs_kind(site: &str) -> GroupListKind {
+        GroupListKind::Tabs { site: site.into() }
+    }
+
+    #[test]
+    fn group_list_rows_follow_tab_order_and_flag_the_active_tab() {
+        let mut vm = ViewModel::new();
+        open_titled(&mut vm, 1, "https://a.com/1", "a1", true);
+        open_titled(&mut vm, 2, "https://b.com/1", "b1", false);
+        open_titled(&mut vm, 3, "https://a.com/2", "a2", false);
+        open_titled(&mut vm, 4, "https://b.com/2", "b2", false);
+        vm.apply(Update::TabActivated(3));
+        let rows = vm.group_list_rows(&tabs_kind("a.com"), WIDE);
+        assert_eq!(rows.iter().map(|r| r.tab).collect::<Vec<_>>(), vec![1, 3]);
+        assert_eq!(
+            rows.iter().map(|r| r.active).collect::<Vec<_>>(),
+            vec![false, true]
+        );
+        assert_eq!(rows[0].title, "a1");
+        assert_eq!(rows[0].subtitle, "a.com");
+        assert!(rows.iter().all(|r| r.closable && r.count == 1));
+        let other = vm.group_list_rows(&tabs_kind("b.com"), WIDE);
+        assert_eq!(other.iter().map(|r| r.tab).collect::<Vec<_>>(), vec![2, 4]);
+        assert!(other.iter().all(|r| !r.active));
+        assert!(vm.group_list_rows(&tabs_kind("nope.com"), WIDE).is_empty());
+    }
+
+    #[test]
+    fn group_list_rows_of_a_group_vanish_with_its_last_tab() {
+        let mut vm = ViewModel::new();
+        open_titled(&mut vm, 1, "https://a.com/1", "a1", true);
+        open_titled(&mut vm, 2, "https://b.com/1", "b1", false);
+        open_titled(&mut vm, 3, "https://b.com/2", "b2", false);
+        // ✕ on a row closes that tab; the list updates once the core confirms.
+        assert_eq!(vm.close_tab(2), vec![Command::CloseTab(2)]);
+        vm.apply(Update::TabClosed(2));
+        let rows = vm.group_list_rows(&tabs_kind("b.com"), WIDE);
+        assert_eq!(rows.iter().map(|r| r.tab).collect::<Vec<_>>(), vec![3]);
+        vm.apply(Update::TabClosed(3));
+        assert!(vm.group_list_rows(&tabs_kind("b.com"), WIDE).is_empty());
+    }
+
+    #[test]
+    fn plus_n_rows_list_the_collapsed_groups() {
+        let mut vm = ViewModel::new();
+        for i in 0..12_u64 {
+            open_titled(&mut vm, i + 1, &format!("https://site{i}.com/"), "t", false);
+        }
+        vm.apply(Update::TabActivated(11));
+        let hidden = vm.hidden_groups(WIDE);
+        // A second tab in the first collapsed group: its row counts 2 tabs.
+        let first = hidden[0];
+        open_titled(
+            &mut vm,
+            20,
+            &format!("https://site{first}.com/x"),
+            "t",
+            false,
+        );
+        let tiles = vm.island_tiles(WIDE);
+        assert_eq!(tiles.last().unwrap().letter, format!("+{}", hidden.len()));
+        let rows = vm.group_list_rows(&GroupListKind::Hidden, WIDE);
+        assert_eq!(rows.len(), hidden.len());
+        assert!(rows.iter().all(|r| !r.closable && !r.active));
+        assert_eq!(rows[0].title, format!("site{first}.com"));
+        assert_eq!(rows[0].count, 2);
+        assert_eq!(rows[1].count, 1);
+        // The collapsed groups are never the active one.
+        assert!(!hidden.contains(&10));
+        // A pick of a row activates the group's tab; a wide island hides nothing.
+        let group = hidden[0];
+        assert_eq!(
+            vm.click_group(group),
+            vec![Command::ActivateTab(rows[0].tab)]
+        );
+        assert!(
+            vm.group_list_rows(&GroupListKind::Hidden, 2000.0)
+                .is_empty()
+        );
     }
 
     #[test]

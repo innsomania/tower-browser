@@ -30,6 +30,10 @@
 //!   ([`settings_args`]), and the disabled state in private and protected
 //!   windows ([`MENU_PRIVATE_NOTE`]). The import runs on the worker
 //!   ([`Request::Import`] / [`Reply::Import`]), never on the UI thread;
+//! * the group list ([`GroupsPanel`], [`step_selection`], [`groups_title`]): a
+//!   click on a site group's tile lists its tabs (✕ per row), a click on the
+//!   "+N" tile lists the collapsed groups ([`PopMode::Groups`]); the rows
+//!   come from the view model ([`crate::view_model::GroupListRow`]);
 //! * the panel sizes ([`layout`]) the native host and the tests share;
 //! * the worker ([`spawn_worker`]) that talks to app-core on the core thread,
 //!   never on the UI thread. It polls the downloads about every 500 ms while
@@ -52,7 +56,7 @@ use app_core::{
 };
 use tokio::sync::mpsc;
 
-use crate::view_model::short_domain;
+use crate::view_model::{GroupListKind, group_name, short_domain};
 
 /// Pages shown per history page ("Show more" loads the next ones).
 pub const PAGE: usize = 100;
@@ -83,6 +87,74 @@ pub enum PopMode {
     Menu,
     /// "<site> wants to use your camera ..." after a page asked for a permission.
     Permission,
+    /// The tabs of a site group (a click on its tile) or the groups the "+N"
+    /// tile collapsed (a click on that tile), under the island.
+    Groups,
+}
+
+/// The open group list: which list, and the row the keyboard selected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupsPanel {
+    pub kind: GroupListKind,
+    /// The selected row (↑ / ↓, Enter); kept inside the list by [`GroupsPanel::clamp`].
+    pub selected: usize,
+}
+
+impl GroupsPanel {
+    /// What a click on a tile (`requested`) leaves open, given the list open
+    /// now: `None` (closed) for a second click on the same tile, else the
+    /// requested list with nothing selected yet.
+    #[must_use]
+    pub fn toggled(current: Option<&GroupsPanel>, requested: GroupListKind) -> Option<GroupsPanel> {
+        if current.is_some_and(|c| c.kind == requested) {
+            None
+        } else {
+            Some(GroupsPanel {
+                kind: requested,
+                selected: 0,
+            })
+        }
+    }
+
+    /// Moves the selection by `delta` rows in a list of `len` rows (no wrap).
+    pub fn step(&mut self, delta: i32, len: usize) {
+        self.selected = step_selection(self.selected, delta, len);
+    }
+
+    /// Keeps the selection inside a list of `len` rows (after a ✕ removed one).
+    pub fn clamp(&mut self, len: usize) {
+        self.selected = self.selected.min(len.saturating_sub(1));
+    }
+}
+
+/// The selection after moving `delta` rows from `selected` in a list of `len`
+/// rows: stays inside the list (0 for an empty one).
+#[must_use]
+pub fn step_selection(selected: usize, delta: i32, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let moved = i64::try_from(selected)
+        .unwrap_or(i64::MAX)
+        .saturating_add(i64::from(delta));
+    usize::try_from(moved.max(0)).unwrap_or(0).min(len - 1)
+}
+
+/// The header of the group list: the site name, or "More sites" for the
+/// "+N" list.
+#[must_use]
+pub fn groups_title(kind: &GroupListKind) -> String {
+    match kind {
+        GroupListKind::Tabs { site } => group_name(site),
+        GroupListKind::Hidden => "More sites".to_owned(),
+    }
+}
+
+/// Whether the group list should stay open after the tabs changed: it closes
+/// when its list is empty (the group lost its last tab).
+#[must_use]
+pub fn groups_stay_open(rows: usize) -> bool {
+    rows > 0
 }
 
 /// Whether a window lists the history (not private, not protected).
@@ -269,6 +341,18 @@ pub mod layout {
     pub const MENU_ROW: f64 = 40.0;
     /// Padding under the menu.
     pub const MENU_PAD_BOTTOM: f64 = 10.0;
+    /// Width of the group list.
+    pub const GROUPS_WIDTH: f64 = 340.0;
+    /// Distance of the group list from the window's top edge (under the island).
+    pub const GROUPS_TOP: f64 = 56.0;
+    /// Header of the group list.
+    pub const GROUPS_HEADER: f64 = 46.0;
+    /// Height of one row of the group list.
+    pub const GROUPS_ROW: f64 = 44.0;
+    /// Rows shown before the group list scrolls.
+    pub const GROUPS_VISIBLE: usize = 8;
+    /// Padding under the group list.
+    pub const GROUPS_PAD_BOTTOM: f64 = 8.0;
     /// History panel's widest width.
     pub const HISTORY_MAX_WIDTH: f64 = 640.0;
     /// Distance of the history panel from the window's top edge.
@@ -322,6 +406,19 @@ pub mod layout {
                     top: MENU_TOP,
                     width,
                     height: MENU_HEADER + rows as f64 * MENU_ROW + MENU_PAD_BOTTOM,
+                }
+            }
+            PopMode::Groups => {
+                let width = GROUPS_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
+                // Never taller than the window leaves room for (small windows scroll sooner).
+                let room = (win_h - GROUPS_TOP - MARGIN - GROUPS_HEADER - GROUPS_PAD_BOTTOM)
+                    .max(GROUPS_ROW);
+                let body = (rows.clamp(1, GROUPS_VISIBLE) as f64 * GROUPS_ROW).min(room);
+                Frame {
+                    left: ((win_w - width) / 2.0).max(0.0),
+                    top: GROUPS_TOP,
+                    width,
+                    height: GROUPS_HEADER + body + GROUPS_PAD_BOTTOM,
                 }
             }
             PopMode::Permission => Frame {
@@ -2157,5 +2254,87 @@ mod tests {
         assert!(menu.host_rows(true, false) > menu.host_rows(false, false));
         let narrow = layout::frame(PopMode::Menu, 3, 300.0, 400.0);
         assert!(narrow.left >= 0.0 && narrow.width <= 300.0 - 2.0 * layout::MARGIN);
+    }
+}
+
+#[cfg(test)]
+mod group_list_tests {
+    use super::*;
+
+    fn tabs(site: &str) -> GroupListKind {
+        GroupListKind::Tabs { site: site.into() }
+    }
+
+    #[test]
+    fn a_second_click_on_the_same_tile_closes_the_list() {
+        let open = GroupsPanel::toggled(None, tabs("a.com")).unwrap();
+        assert_eq!(open.kind, tabs("a.com"));
+        assert_eq!(open.selected, 0);
+        assert_eq!(GroupsPanel::toggled(Some(&open), tabs("a.com")), None);
+        // Another tile switches the list; the "+N" tile is its own list.
+        let other = GroupsPanel::toggled(Some(&open), tabs("b.com")).unwrap();
+        assert_eq!(other.kind, tabs("b.com"));
+        let hidden = GroupsPanel::toggled(Some(&other), GroupListKind::Hidden).unwrap();
+        assert_eq!(
+            GroupsPanel::toggled(Some(&hidden), GroupListKind::Hidden),
+            None
+        );
+    }
+
+    #[test]
+    fn selection_moves_inside_the_list() {
+        assert_eq!(step_selection(0, 1, 3), 1);
+        assert_eq!(step_selection(2, 1, 3), 2, "stops at the end");
+        assert_eq!(step_selection(0, -1, 3), 0, "stops at the start");
+        assert_eq!(step_selection(1, -1, 3), 0);
+        assert_eq!(step_selection(5, 0, 0), 0);
+        let mut p = GroupsPanel {
+            kind: GroupListKind::Hidden,
+            selected: 2,
+        };
+        p.clamp(2);
+        assert_eq!(p.selected, 1, "a ✕ removed the last row");
+        p.step(-5, 2);
+        assert_eq!(p.selected, 0);
+        p.clamp(0);
+        assert_eq!(p.selected, 0);
+    }
+
+    #[test]
+    fn the_list_closes_when_it_becomes_empty() {
+        assert!(groups_stay_open(1));
+        assert!(!groups_stay_open(0));
+    }
+
+    #[test]
+    fn titles() {
+        assert_eq!(groups_title(&tabs("a.com")), "a.com");
+        assert_eq!(groups_title(&tabs("")), "New tab");
+        assert_eq!(groups_title(&GroupListKind::Hidden), "More sites");
+    }
+
+    #[test]
+    fn height_grows_with_rows_then_scrolls() {
+        use layout::{GROUPS_HEADER, GROUPS_PAD_BOTTOM, GROUPS_ROW, GROUPS_VISIBLE, GROUPS_WIDTH};
+        let one = layout::frame(PopMode::Groups, 1, 1100.0, 760.0);
+        let three = layout::frame(PopMode::Groups, 3, 1100.0, 760.0);
+        assert_eq!(one.height, GROUPS_HEADER + GROUPS_ROW + GROUPS_PAD_BOTTOM);
+        assert_eq!(three.height - one.height, 2.0 * GROUPS_ROW);
+        let cap = layout::frame(PopMode::Groups, GROUPS_VISIBLE, 1100.0, 760.0);
+        let many = layout::frame(PopMode::Groups, 100, 1100.0, 760.0);
+        assert_eq!(many.height, cap.height, "long lists scroll");
+        assert_eq!(many.width, GROUPS_WIDTH);
+        assert_eq!(many.left, (1100.0 - GROUPS_WIDTH) / 2.0);
+        assert_eq!(many.top, layout::GROUPS_TOP);
+        // An empty list still has room for one row.
+        assert_eq!(layout::frame(PopMode::Groups, 0, 1100.0, 760.0), one);
+    }
+
+    #[test]
+    fn small_windows_cap_the_height_and_width() {
+        let small = layout::frame(PopMode::Groups, 30, 300.0, 260.0);
+        assert!(small.top + small.height <= 260.0);
+        assert_eq!(small.width, 260.0);
+        assert_eq!(small.left, 20.0);
     }
 }

@@ -9,7 +9,7 @@
 //!
 //! This is a view over the tab list. Nothing here changes tabs.
 
-use crate::view_model::{TabId, short_domain};
+use crate::view_model::short_domain;
 
 /// Width of a group tile in the island (24 px icon plus 5 px for the badge
 /// that sticks out at its top-right); mirrored by `ui/shell.slint`.
@@ -126,17 +126,6 @@ pub fn sync_order(order: &mut Vec<String>, sites_in_tab_order: &[String]) {
     }
 }
 
-/// The tab after `active` in `tabs`, wrapping around; `active` itself when
-/// it is the only one (or not in the list, then the first tab).
-#[must_use]
-pub fn next_in_group(tabs: &[TabId], active: TabId) -> Option<TabId> {
-    let pos = tabs.iter().position(|t| *t == active);
-    match pos {
-        Some(i) => tabs.get((i + 1) % tabs.len()).copied(),
-        None => tabs.first().copied(),
-    }
-}
-
 /// Which groups the island shows and how wide the active title may be.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fit {
@@ -233,15 +222,6 @@ mod tests {
         // A new site goes to the end; an emptied group leaves.
         sync_order(&mut order, &s(&["c.com", "d.com", "b.com"]));
         assert_eq!(order, s(&["b.com", "c.com", "d.com"]));
-    }
-
-    #[test]
-    fn next_in_group_wraps() {
-        assert_eq!(next_in_group(&[1, 2, 3], 1), Some(2));
-        assert_eq!(next_in_group(&[1, 2, 3], 3), Some(1));
-        assert_eq!(next_in_group(&[4], 4), Some(4));
-        assert_eq!(next_in_group(&[1, 2], 9), Some(1));
-        assert_eq!(next_in_group(&[], 1), None);
     }
 
     #[test]
