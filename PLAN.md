@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 and task 25 at the final build; M3 24 done; M5 approved, M5a, M5b, M5c and M5d done, next M5e (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
+Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 and task 25 at the final build; M3 24 done; M5 approved, M5a, M5b, M5c, M5d and M5e1 done, next M5e2 (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -191,6 +191,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-18: M5b done: `core-update` downloader (signed manifest fetch with body caps, streaming `.part` download with resume via Range/206, size cap, SHA-256 check before atomic rename to a fixed name per kind; https-only production client; app and engine share one path). 7 checks pass, 740 tests. Next: M5c.
 - 2026-11-18: M5c done: new `update-tool` developer binary (keygen from the OS random source to a 0600 file outside any git repo, hash, file-line, sign after an unsigned parse check, verify; secret never printed; placeholder TRUSTED_KEYS kept, no real key made). 7 checks pass, 751 tests. Next: M5d.
 - 2026-11-18: M5d done: setting `update.auto_check` (on by default) with a Settings switch "Check for updates automatically"; pure `update_notice` module (`should_check` once a day, never in `--smoke`; "Restart to update" notice that stays hidden after Later until a newer version); hidden top bar pill in the shell, not in protected windows, not yet called (real check and restart come with M5e and the final build). 7 checks pass, 764 tests. Next: M5e.
+- 2026-11-18: M5e1 done: new `installer` crate and CLI (`--dest` required): signed manifest, both packages downloaded into a private 0700 staging folder, safe unpack (zipinfo checks, ditto, tree walk for escaping links, devices, setuid), engine moved into `Contents/Frameworks`, `.new`/`.old` swap with rollback and crash-leftover recovery, downgrade guard with `--force`, codesign check off until the certificate; app bundle name in one constant. 7 checks pass, 784 tests. Next: M5e2.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -214,6 +215,9 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - [x] M5c. Release tool: make a key pair (private key stays outside the repo), sign a manifest, compute hashes (check: sign then verify round-trip test) — worker: focused
 - [x] M5d. Settings switch "Check for updates automatically" and a "Restart to update" notice (check: unit tests) — worker: focused
 - [ ] M5e. Small installer: downloads and checks the rest of the app from the server, then installs (check: tests with the local fake server; real install at the final build) — worker: heavy
+  - [x] M5e1. `installer` crate: fetch the signed list, download app and engine packages, unpack safely (no paths or links leaving the folder), put the engine inside the app, swap into place with rollback; CLI with `--dest` (check: tests with the local fake server, temp folders only) — worker: heavy
+  - [ ] M5e2. In-app check: once a day when the setting is on, fetch the list in the background, download a newer version into a cache folder, show the "Restart to update" notice; Restart swaps the app and relaunches (check: unit tests; real run at the final build) — worker: heavy
+  - [ ] M5e3. Small installer window: progress, error with retry, then opens the app (check: unit tests; real run at the final build) — worker: heavy
 
 ## M6: Smoothness and history (remaining 37 work, moved to the end by the user on 2026-11-12: "geriye kalan 37 leri ayri bir faz ac ve en sona yerlestir")
 - [ ] 37d. Measure stutter: GPU status, YouTube dropped frames, main-thread load (check: ui report with numbers) — worker: ui
