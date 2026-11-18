@@ -1,0 +1,826 @@
+// The settings window (design/mockups/settings.html, D2): a sidebar with the sections on the left
+// and cards on the right (rows of "label + description, control"). Below 640 px the sidebar turns
+// into one section picker on top (the rule is `layout_for` in src/settings_logic.rs). The window
+// holds no logic: src/settings_ui.rs fills the properties from the core's answers and turns the
+// callbacks into requests. Colors and motion come from `Theme` (set from src/theme.rs); with
+// Reduce Motion nothing animates.
+
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+
+// One choice of a segmented control, a select, a card, a swatch or a sidebar entry. `color` and
+// `color2` paint theme previews and accent swatches.
+export struct ChoiceItem {
+    id: string,
+    label: string,
+    detail: string,
+    on: bool,
+    color: color,
+    color2: color,
+}
+
+// One row of a list. `header` marks the heading row of a group; `confirm` is a row that asks
+// "Delete?"; `id` and `id2` are what the row's buttons send back.
+export struct RowItem {
+    id: string,
+    id2: string,
+    title: string,
+    subtitle: string,
+    tag: string,
+    header: bool,
+    confirm: bool,
+    enabled: bool,
+}
+
+component Btn inherits Rectangle {
+    in property <string> label;
+    in property <bool> strong: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 30px;
+    width: btn-text.preferred-width + 28px;
+    border-radius: 15px;
+    opacity: root.enabled ? 1.0 : 0.4;
+    background: root.strong ? (btn-area.has-hover && root.enabled ? Theme.accent.with-alpha(0.85) : Theme.accent) : (btn-area.has-hover && root.enabled ? Theme.accent-soft.with-alpha(0.5) : Theme.accent-soft);
+    btn-text := Text {
+        text: root.label;
+        color: root.strong ? Theme.accent-on : (root.danger ? #ff6b61 : Theme.text);
+        font-size: 12px;
+        font-weight: root.strong ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        x: 14px;
+        height: parent.height;
+    }
+    btn-area := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Toggle inherits Rectangle {
+    in property <bool> on;
+    callback toggled();
+    width: 40px;
+    height: 24px;
+    border-radius: 12px;
+    background: root.on ? Theme.accent : Theme.divider;
+    Rectangle {
+        y: 2px;
+        x: root.on ? 18px : 2px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: root.on ? Theme.accent-on : #ffffff;
+        animate x { duration: Theme.reduce-motion ? 0ms : 200ms; easing: ease-out; }
+    }
+    TouchArea { clicked => { root.toggled(); } }
+}
+
+// A segmented control: the chosen entry has the accent fill.
+component Seg inherits Rectangle {
+    in property <[ChoiceItem]> choices;
+    callback picked(string);
+    height: 30px;
+    width: seg-row.preferred-width + 4px;
+    border-radius: 9px;
+    background: Theme.band;
+    border-width: 1px;
+    border-color: Theme.divider;
+    seg-row := HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for c in root.choices : Rectangle {
+            width: seg-text.preferred-width + 24px;
+            border-radius: 7px;
+            background: c.on ? Theme.accent : (seg-area.has-hover ? Theme.accent-soft : transparent);
+            seg-text := Text {
+                text: c.label;
+                color: c.on ? Theme.accent-on : Theme.text-secondary;
+                font-size: 12px;
+                font-weight: c.on ? 600 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                x: 12px;
+                height: parent.height;
+            }
+            seg-area := TouchArea { clicked => { root.picked(c.id); } }
+        }
+    }
+}
+
+// A drop-down list: shows `label`, the entries open in a popup.
+component Select inherits Rectangle {
+    in property <[ChoiceItem]> choices;
+    in property <string> label;
+    callback picked(string);
+    height: 30px;
+    min-width: 150px;
+    border-radius: 8px;
+    background: Theme.band;
+    border-width: 1px;
+    border-color: Theme.divider;
+    Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+        x: 10px;
+        width: parent.width - 30px;
+        height: parent.height;
+    }
+    Text {
+        text: "⌄";
+        color: Theme.text-secondary;
+        font-size: 12px;
+        vertical-alignment: center;
+        x: parent.width - 20px;
+        height: parent.height;
+    }
+    TouchArea { clicked => { sel-pop.show(); } }
+    sel-pop := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: max(root.width, 200px);
+        Rectangle {
+            background: Theme.glass-solid;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.divider;
+            VerticalLayout {
+                padding: 4px;
+                for c in root.choices : Rectangle {
+                    height: 30px;
+                    border-radius: 7px;
+                    background: c.on ? Theme.accent-soft : (opt-area.has-hover ? Theme.accent-soft.with-alpha(0.5) : transparent);
+                    Text {
+                        text: c.label;
+                        color: Theme.text;
+                        font-size: 12px;
+                        font-weight: c.on ? 600 : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                    }
+                    opt-area := TouchArea {
+                        clicked => {
+                            root.picked(c.id);
+                            sel-pop.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Field inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> mono: false;
+    callback accepted();
+    height: 30px;
+    min-width: 90px;
+    border-radius: 8px;
+    background: Theme.band;
+    border-width: 1px;
+    border-color: field-input.has-focus ? Theme.accent-ring : Theme.divider;
+    field-input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        vertical-alignment: center;
+        single-line: true;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 12px;
+        font-family: root.mono ? "Menlo" : "";
+        selection-background-color: Theme.accent-ring;
+        accepted => { root.accepted(); }
+    }
+    if root.text == "" : Text {
+        text: root.placeholder;
+        color: Theme.text-secondary;
+        font-size: 12px;
+        font-family: root.mono ? "Menlo" : "";
+        vertical-alignment: center;
+        overflow: elide;
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        // The placeholder never takes the click from the field under it.
+        TouchArea { enabled: false; }
+    }
+}
+
+component Card inherits Rectangle {
+    background: Theme.glass-solid;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.divider;
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        @children
+    }
+}
+
+// The text block of a row: a title and a smaller description under it.
+component LineText inherits VerticalLayout {
+    in property <string> title;
+    in property <string> detail;
+    spacing: 2px;
+    alignment: center;
+    if root.title != "" : Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 500;
+        wrap: word-wrap;
+    }
+    if root.detail != "" : Text {
+        text: root.detail;
+        color: Theme.text-secondary;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+}
+
+// A row of a card: the text on the left, the control(s) on the right.
+component Line inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    // The first row of a card has no line above it.
+    in property <bool> first: false;
+    min-height: 46px;
+    if !root.first : Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Theme.divider;
+    }
+    HorizontalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+        LineText {
+            horizontal-stretch: 1;
+            min-width: 110px;
+            title: root.title;
+            detail: root.detail;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            @children
+        }
+    }
+}
+
+// A row whose control sits under the text, using the full width.
+component StackLine inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> first: false;
+    if !root.first : Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Theme.divider;
+    }
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 12px;
+        spacing: 8px;
+        LineText {
+            title: root.title;
+            detail: root.detail;
+        }
+        @children
+    }
+}
+
+// Cards to choose from (resource mode, theme): side by side, or one under the other when narrow.
+component ChoiceCard inherits Rectangle {
+    in property <ChoiceItem> item;
+    in property <bool> preview: false;
+    callback clicked();
+    min-height: root.preview ? 96px : 74px;
+    border-radius: 12px;
+    background: Theme.glass-solid;
+    border-width: root.item.on ? 2px : 1px;
+    border-color: root.item.on ? Theme.accent : Theme.divider;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        alignment: start;
+        if root.preview : Rectangle {
+            height: 44px;
+            border-radius: 8px;
+            background: root.item.color;
+            Rectangle {
+                x: 8px;
+                y: 8px;
+                width: 36px;
+                height: 14px;
+                border-radius: 7px;
+                background: root.item.color2;
+            }
+            Rectangle {
+                x: 52px;
+                y: 8px;
+                width: 56px;
+                height: 14px;
+                border-radius: 7px;
+                background: #ffffff29;
+            }
+        }
+        Text {
+            text: root.item.label;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if root.item.detail != "" : Text {
+            text: root.item.detail;
+            color: Theme.text-secondary;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component ChoiceCards inherits Rectangle {
+    in property <[ChoiceItem]> choices;
+    in property <bool> stacked: false;
+    in property <bool> preview: false;
+    callback picked(string);
+    height: cards-box.preferred-height;
+    cards-box := VerticalLayout {
+        if root.stacked : VerticalLayout {
+            spacing: 10px;
+            for c in root.choices : ChoiceCard {
+                item: c;
+                preview: root.preview;
+                clicked => { root.picked(c.id); }
+            }
+        }
+        if !root.stacked : HorizontalLayout {
+            spacing: 10px;
+            for c in root.choices : ChoiceCard {
+                item: c;
+                preview: root.preview;
+                clicked => { root.picked(c.id); }
+            }
+        }
+    }
+}
+
+component Heading inherits Text {
+    color: Theme.text;
+    font-size: 20px;
+    font-weight: 600;
+}
+
+component Note inherits Text {
+    color: Theme.text-secondary;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+export component SettingsWindow inherits Window {
+    title: "Settings";
+    // Smallest window (MIN_WIDTH / MIN_HEIGHT in src/settings_logic.rs).
+    min-width: 480px;
+    min-height: 400px;
+    preferred-width: 920px;
+    preferred-height: 680px;
+    background: Theme.page;
+
+    // The sidebar entries; `id` is the section's index.
+    in property <[ChoiceItem]> section-choices;
+    in property <string> section-label;
+    in-out property <int> section: 0;
+    // The text of the last failed change, shown above the cards.
+    in property <string> error;
+
+    in property <[ChoiceItem]> engine-choices;
+    in property <string> engine-label;
+    in property <bool> engine-custom;
+    in-out property <string> custom-name;
+    in-out property <string> custom-template;
+    in property <bool> suggestions;
+
+    in property <[ChoiceItem]> privacy-choices;
+    in property <[RowItem]> site-rows;
+    in property <[ChoiceItem]> site-mode-choices;
+    in-out property <string> new-site-host;
+
+    in property <[RowItem]> permission-rows;
+    in property <[RowItem]> login-rows;
+
+    in property <[ChoiceItem]> resource-choices;
+    in property <bool> resource-custom;
+    in-out property <string> res-budget;
+    in-out property <string> res-freeze;
+    in-out property <string> res-discard;
+    in-out property <string> res-grace;
+
+    in property <string> downloads-dir;
+    in property <bool> downloads-default;
+
+    in property <[ChoiceItem]> theme-choices;
+    in property <[ChoiceItem]> mode-choices;
+    in property <[ChoiceItem]> accent-choices;
+    in property <bool> accent-default;
+
+    in property <[RowItem]> import-rows;
+    in property <string> import-status;
+    in property <string> import-hint;
+    in property <bool> import-settings-button;
+
+    in property <string> default-status;
+    in property <string> default-note;
+    in property <bool> default-can-set;
+    in property <string> default-button;
+
+    // `choose(group, id)`: "section", "engine", "privacy", "newsite", "resource", "theme",
+    // "mode" or "accent".
+    callback choose(string, string);
+    callback toggle-suggestions();
+    callback apply-custom-engine();
+    callback add-site();
+    callback remove-site(string);
+    callback reset-permission(string, string);
+    callback reset-permissions(string);
+    callback ask-delete-login(string);
+    callback confirm-delete-login(string);
+    callback cancel-delete-login();
+    callback apply-resource-custom();
+    callback change-downloads();
+    callback use-default-downloads();
+    callback reset-accent();
+    callback import-pick(int);
+    callback open-full-disk-settings();
+    callback make-default();
+
+    // Below 640 px (NARROW_BELOW in src/settings_logic.rs) the sidebar becomes a picker on top.
+    property <bool> narrow: root.width < 640px;
+    property <length> side-width: root.narrow ? 0px : 190px;
+
+    // Placed by hand (no top-level layout), so the window's size limits do not depend on `narrow`.
+    Rectangle {
+        width: root.width;
+        height: root.height;
+        if !root.narrow : Rectangle {
+            x: 0px;
+            width: root.side-width;
+            height: parent.height;
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Theme.divider;
+            }
+            VerticalLayout {
+                padding: 12px;
+                padding-top: 18px;
+                spacing: 2px;
+                alignment: start;
+                for c in root.section-choices : Rectangle {
+                    height: 32px;
+                    border-radius: 9px;
+                    background: c.on ? Theme.accent-soft : (side-area.has-hover ? Theme.accent-soft.with-alpha(0.4) : transparent);
+                    Text {
+                        text: c.label;
+                        color: Theme.text;
+                        font-size: 13px;
+                        font-weight: c.on ? 600 : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                    }
+                    side-area := TouchArea { clicked => { root.choose("section", c.id); } }
+                }
+            }
+        }
+        VerticalLayout {
+            x: root.side-width;
+            width: parent.width - root.side-width;
+            height: parent.height;
+            if root.narrow : Rectangle {
+                height: 52px;
+                Select {
+                    x: 16px;
+                    y: 11px;
+                    width: parent.width - 32px;
+                    choices: root.section-choices;
+                    label: root.section-label;
+                    picked(id) => { root.choose("section", id); }
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.divider;
+                }
+            }
+            ScrollView {
+                HorizontalLayout {
+                    padding-left: root.narrow ? 16px : 28px;
+                    padding-right: root.narrow ? 16px : 28px;
+                    padding-top: 22px;
+                    padding-bottom: 28px;
+                    alignment: start;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        max-width: 760px;
+                        spacing: 18px;
+                        alignment: start;
+
+                        Heading { text: root.section-label; }
+                        if root.error != "" : Text {
+                            text: root.error;
+                            color: #ff6b61;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        // ---- General
+                        if root.section == 0 : VerticalLayout {
+                            spacing: 18px;
+                            Card {
+                                Line {
+                                    first: true;
+                                    title: "Search engine";
+                                    detail: "The address bar and the search panel use it.";
+                                    Select {
+                                        choices: root.engine-choices;
+                                        label: root.engine-label;
+                                        picked(id) => { root.choose("engine", id); }
+                                    }
+                                }
+                                if root.engine-custom : StackLine {
+                                    title: "Custom search engine";
+                                    detail: "Use {} where the search text goes, for example https://example.com/search?q={}";
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Field {
+                                            width: 130px;
+                                            text <=> root.custom-name;
+                                            placeholder: "Name";
+                                            accepted => { root.apply-custom-engine(); }
+                                        }
+                                        Field {
+                                            horizontal-stretch: 1;
+                                            mono: true;
+                                            text <=> root.custom-template;
+                                            placeholder: "https://example.com/search?q={}";
+                                            accepted => { root.apply-custom-engine(); }
+                                        }
+                                        Btn { label: "Use"; strong: true; clicked => { root.apply-custom-engine(); } }
+                                    }
+                                }
+                                Line {
+                                    title: "Search suggestions";
+                                    detail: "Ask the search engine for suggestions while you type in the address bar.";
+                                    Toggle { on: root.suggestions; toggled => { root.toggle-suggestions(); } }
+                                }
+                            }
+                        }
+
+                        // ---- Privacy
+                        if root.section == 1 : VerticalLayout {
+                            spacing: 18px;
+                            Card {
+                                Line {
+                                    first: true;
+                                    title: "Default privacy mode";
+                                    detail: "Strict also blocks third-party requests. Balanced blocks ads and trackers. Off blocks nothing.";
+                                    Seg { choices: root.privacy-choices; picked(id) => { root.choose("privacy", id); } }
+                                }
+                            }
+                            Text {
+                                text: "Site exceptions";
+                                color: Theme.text;
+                                font-size: 15px;
+                                font-weight: 600;
+                            }
+                            Card {
+                                if root.site-rows.length == 0 : Line {
+                                    first: true;
+                                    title: "No exceptions";
+                                    detail: "Every site uses the default mode.";
+                                }
+                                for row[i] in root.site-rows : Line {
+                                    first: i == 0;
+                                    title: row.title;
+                                    detail: row.tag;
+                                    Btn { label: "Remove"; clicked => { root.remove-site(row.id); } }
+                                }
+                                StackLine {
+                                    title: "Add a site";
+                                    detail: "The mode applies to the site and its subdomains.";
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Field {
+                                            horizontal-stretch: 1;
+                                            text <=> root.new-site-host;
+                                            placeholder: "example.com";
+                                            accepted => { root.add-site(); }
+                                        }
+                                        Seg { choices: root.site-mode-choices; picked(id) => { root.choose("newsite", id); } }
+                                        Btn { label: "Add"; strong: true; clicked => { root.add-site(); } }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---- Site permissions
+                        if root.section == 2 : VerticalLayout {
+                            spacing: 18px;
+                            Note { text: "Sites you allowed or blocked to use the camera, the microphone, your location or notifications. Reset a decision and the site asks again."; }
+                            Card {
+                                if root.permission-rows.length == 0 : Line {
+                                    first: true;
+                                    title: "No remembered decisions";
+                                }
+                                for row[i] in root.permission-rows : Line {
+                                    first: i == 0;
+                                    title: row.title;
+                                    detail: row.header ? "" : row.tag;
+                                    if row.header : Btn { label: "Reset all for this site"; clicked => { root.reset-permissions(row.id); } }
+                                    if !row.header : Btn { label: "Reset"; clicked => { root.reset-permission(row.id, row.id2); } }
+                                }
+                            }
+                        }
+
+                        // ---- Passwords
+                        if root.section == 3 : VerticalLayout {
+                            spacing: 18px;
+                            Note { text: "Saved logins. Passwords are never shown here."; }
+                            Card {
+                                if root.login-rows.length == 0 : Line {
+                                    first: true;
+                                    title: "No saved passwords";
+                                }
+                                for row[i] in root.login-rows : Line {
+                                    first: i == 0;
+                                    title: row.title;
+                                    detail: row.subtitle;
+                                    if row.confirm : Text {
+                                        text: "Delete this login?";
+                                        color: Theme.text-secondary;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                    if row.confirm : Btn { label: "Delete"; danger: true; clicked => { root.confirm-delete-login(row.id); } }
+                                    if row.confirm : Btn { label: "Cancel"; clicked => { root.cancel-delete-login(); } }
+                                    if !row.confirm : Btn { label: "Delete"; danger: true; clicked => { root.ask-delete-login(row.id); } }
+                                }
+                            }
+                        }
+
+                        // ---- Resource mode
+                        if root.section == 4 : VerticalLayout {
+                            spacing: 18px;
+                            Note { text: "How hard Oxira works to keep memory use down by freezing and discarding tabs you are not using."; }
+                            ChoiceCards {
+                                choices: root.resource-choices;
+                                stacked: root.narrow;
+                                picked(id) => { root.choose("resource", id); }
+                            }
+                            if root.resource-custom : Card {
+                                StackLine {
+                                    first: true;
+                                    title: "Custom limits";
+                                    detail: "Memory limit in MB and discard time can stay empty (no limit, never). Times are in seconds.";
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Field { horizontal-stretch: 1; text <=> root.res-budget; placeholder: "Memory MB"; }
+                                        Field { horizontal-stretch: 1; text <=> root.res-freeze; placeholder: "Freeze s"; }
+                                        Field { horizontal-stretch: 1; text <=> root.res-discard; placeholder: "Discard s"; }
+                                        Field { horizontal-stretch: 1; text <=> root.res-grace; placeholder: "Grace s"; accepted => { root.apply-resource-custom(); } }
+                                        Btn { label: "Use"; strong: true; clicked => { root.apply-resource-custom(); } }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---- Downloads
+                        if root.section == 5 : VerticalLayout {
+                            spacing: 18px;
+                            Card {
+                                StackLine {
+                                    first: true;
+                                    title: "Downloads folder";
+                                    detail: root.downloads-default ? "The default folder" : "";
+                                    Text {
+                                        text: root.downloads-dir;
+                                        color: Theme.text;
+                                        font-size: 12px;
+                                        font-family: "Menlo";
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 8px;
+                                        Btn { label: "Change…"; strong: true; clicked => { root.change-downloads(); } }
+                                        Btn { label: "Use default"; enabled: !root.downloads-default; clicked => { root.use-default-downloads(); } }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---- Appearance
+                        if root.section == 6 : VerticalLayout {
+                            spacing: 18px;
+                            Text {
+                                text: "Theme";
+                                color: Theme.text;
+                                font-size: 15px;
+                                font-weight: 600;
+                            }
+                            ChoiceCards {
+                                choices: root.theme-choices;
+                                stacked: root.narrow;
+                                preview: true;
+                                picked(id) => { root.choose("theme", id); }
+                            }
+                            Card {
+                                Line {
+                                    first: true;
+                                    title: "Light or dark";
+                                    detail: "Auto follows the system.";
+                                    Seg { choices: root.mode-choices; picked(id) => { root.choose("mode", id); } }
+                                }
+                                StackLine {
+                                    title: "Accent color";
+                                    detail: "Used for the highlighted controls.";
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        for c in root.accent-choices : Rectangle {
+                                            width: 26px;
+                                            height: 26px;
+                                            border-radius: 13px;
+                                            background: c.color;
+                                            border-width: c.on ? 3px : 1px;
+                                            border-color: c.on ? Theme.text : Theme.divider;
+                                            TouchArea { clicked => { root.choose("accent", c.id); } }
+                                        }
+                                        Btn { label: "Theme default"; enabled: !root.accent-default; clicked => { root.reset-accent(); } }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---- Import
+                        if root.section == 7 : VerticalLayout {
+                            spacing: 18px;
+                            Note { text: "Bring bookmarks and history from another browser on this Mac, or passwords from a CSV file."; }
+                            Card {
+                                for row[i] in root.import-rows : Line {
+                                    first: i == 0;
+                                    title: row.title;
+                                    detail: row.subtitle;
+                                    Btn { label: row.tag; enabled: row.enabled; clicked => { root.import-pick(i); } }
+                                }
+                            }
+                            if root.import-status != "" : Text {
+                                text: root.import-status;
+                                color: Theme.text;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                            if root.import-hint != "" : Note { text: root.import-hint; }
+                            if root.import-settings-button : HorizontalLayout {
+                                alignment: start;
+                                Btn { label: "Open System Settings"; strong: true; clicked => { root.open-full-disk-settings(); } }
+                            }
+                        }
+
+                        // ---- Default browser
+                        if root.section == 8 : VerticalLayout {
+                            spacing: 18px;
+                            Card {
+                                Line {
+                                    first: true;
+                                    title: root.default-status;
+                                    detail: root.default-note;
+                                    Btn { label: root.default-button; strong: true; enabled: root.default-can-set; clicked => { root.make-default(); } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

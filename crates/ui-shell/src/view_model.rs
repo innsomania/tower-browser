@@ -298,6 +298,9 @@ pub enum Command {
     /// Close this window with all its tabs (⌘⇧W). The application decides
     /// what that means for the last window (it quits).
     CloseWindow,
+    /// Open the settings window (⌘, and the dots menu's first row). Handled by the application's
+    /// window code, never sent to the core.
+    ShowSettings,
     /// Move the tab to this place in the strip.
     MoveTab {
         tab: TabId,

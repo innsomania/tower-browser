@@ -823,6 +823,11 @@ impl Ctx {
             }
             row
         };
+        if row.action == panels::MenuAction::Settings {
+            self.pop.close();
+            (self.sink)(Command::ShowSettings);
+            return;
+        }
         let tab = self.vm.borrow().active_id();
         let Some(tab) = tab else {
             self.pop.state.borrow_mut().menu.status = panels::MenuStatus::Message {
@@ -841,6 +846,7 @@ impl Ctx {
                     passwords: false,
                 },
             ),
+            panels::MenuAction::Settings => return,
             panels::MenuAction::Csv => {
                 let picker = self.pop.picker.borrow().clone();
                 let Some(path) = picker.and_then(|pick| pick()) else {
@@ -1176,6 +1182,8 @@ impl Shell {
         window.on_new_private_window(move || c.act(|m| m.new_window(true)));
         let c = ctx.clone();
         window.on_close_window(move || c.act(ViewModel::close_window));
+        let c = ctx.clone();
+        window.on_show_settings(move || c.act(|_| vec![Command::ShowSettings]));
         let c = ctx.clone();
         window.on_tile_menu(move |g| {
             let group = usize::try_from(g).unwrap_or(usize::MAX);
@@ -1516,6 +1524,11 @@ impl Shell {
     }
 
     /// The tabs as the view-model currently shows them.
+    pub fn active_tab_id(&self) -> Option<u64> {
+        self.vm.borrow().active_id()
+    }
+
+    /// The tabs of this window.
     pub fn tabs(&self) -> Vec<crate::view_model::TabView> {
         self.vm.borrow().tabs().to_vec()
     }
@@ -1535,7 +1548,11 @@ impl Shell {
         Self::set_theme_colors(&self.pop_window.global::<Theme>(), p);
     }
 
-    fn set_theme_colors(t: &Theme, p: &Palette) {
+    /// Sets the colors of a window's `Theme` global from a palette (also used by the settings
+    /// window, which has its own global).
+    pub fn set_theme_colors(t: &Theme, p: &Palette) {
+        t.set_page(color(p.page_bg));
+        t.set_divider(color(p.divider));
         t.set_band(color(p.band));
         t.set_glass_solid(color(p.glass_solid));
         t.set_glass_border(color(p.glass_border));

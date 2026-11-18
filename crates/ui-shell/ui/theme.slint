@@ -1,0 +1,30 @@
+// Colors and motion, set from src/theme.rs (never hard-coded here).
+export global Theme {
+    in property <bool> native: false;
+    in property <bool> reduce-motion: false;
+    // TEST option `--show-close-button`: the close button shows without hover.
+    in property <bool> close-always-visible: false;
+    in property <color> band: #0b0b0e;
+    in property <color> glass-solid: #25252b;
+    in property <color> glass-border: #ffffff24;
+    in property <color> text: #f5f5f7;
+    in property <color> text-secondary: #f5f5f799;
+    in property <color> accent: #ffffff;
+    in property <color> accent-on: #000000;
+    in property <color> accent-soft: #ffffff29;
+    in property <color> accent-ring: #ffffff80;
+    // Suggestion panel surface (tokens: pop, pop-border) and the opaque fallback.
+    in property <color> pop: #1c1c20b8;
+    in property <color> pop-border: #ffffff29;
+    // Page background and divider lines (tokens: page-bg, divider), used by the settings window.
+    in property <color> page: #141417;
+    in property <color> divider: #ffffff2e;
+    in property <bool> reduce-transparency: false;
+    // Background of a tile that shows a site icon: the same light neutral in
+    // light and dark themes, so dark and light icons both stay readable.
+    out property <color> icon-tile: #f2f2f5;
+    // Island width and tab switch (tokens section 6); instant with Reduce Motion.
+    out property <duration> island-ms: self.reduce-motion ? 0ms : 350ms;
+    // Hover: title and short domain cross-fade.
+    out property <duration> hover-ms: self.reduce-motion ? 0ms : 150ms;
+}

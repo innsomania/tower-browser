@@ -9,6 +9,10 @@
 // follow the geometry reported by `layout-changed`; Slint draws only the
 // content. Elsewhere (`Theme.native` false) Slint paints solid pills itself.
 
+import { Theme } from "theme.slint";
+export { Theme } from "theme.slint";
+export { SettingsWindow, ChoiceItem, RowItem } from "settings.slint";
+
 export struct TileItem {
     letter: string,
     tile-color: color,
@@ -83,34 +87,6 @@ export struct DownloadRowItem {
     can-cancel: bool,
     can-reveal: bool,
     can-open: bool,
-}
-
-// Colors and motion, set from src/theme.rs (never hard-coded here).
-export global Theme {
-    in property <bool> native: false;
-    in property <bool> reduce-motion: false;
-    // TEST option `--show-close-button`: the close button shows without hover.
-    in property <bool> close-always-visible: false;
-    in property <color> band: #0b0b0e;
-    in property <color> glass-solid: #25252b;
-    in property <color> glass-border: #ffffff24;
-    in property <color> text: #f5f5f7;
-    in property <color> text-secondary: #f5f5f799;
-    in property <color> accent: #ffffff;
-    in property <color> accent-on: #000000;
-    in property <color> accent-soft: #ffffff29;
-    in property <color> accent-ring: #ffffff80;
-    // Suggestion panel surface (tokens: pop, pop-border) and the opaque fallback.
-    in property <color> pop: #1c1c20b8;
-    in property <color> pop-border: #ffffff29;
-    in property <bool> reduce-transparency: false;
-    // Background of a tile that shows a site icon: the same light neutral in
-    // light and dark themes, so dark and light icons both stay readable.
-    out property <color> icon-tile: #f2f2f5;
-    // Island width and tab switch (tokens section 6); instant with Reduce Motion.
-    out property <duration> island-ms: self.reduce-motion ? 0ms : 350ms;
-    // Hover: title and short domain cross-fade.
-    out property <duration> hover-ms: self.reduce-motion ? 0ms : 150ms;
 }
 
 // The panel's icon: the site's own icon, else a line icon by kind, in a 24 px
@@ -1340,7 +1316,7 @@ export component PopWindow inherits Window {
             Rectangle {
                 height: 46px;
                 Text {
-                    text: "Import";
+                    text: "Menu";
                     color: Theme.text;
                     font-size: 15px;
                     font-weight: 600;
@@ -1401,7 +1377,10 @@ export component ShellWindow inherits Window {
     title: "Oxira";
     preferred-width: 1100px;
     preferred-height: 760px;
+    // Smallest browser window: 480 x 360 (mirrored by BROWSER_MIN_WIDTH / BROWSER_MIN_HEIGHT in
+    // src/settings_logic.rs).
     min-width: 480px;
+    min-height: 360px;
     background: Theme.native ? transparent : Theme.band;
 
     in property <[TileItem]> tiles;
@@ -1493,6 +1472,8 @@ export component ShellWindow inherits Window {
     callback new-window();
     callback new-private-window();
     callback close-window();
+    // ⌘, opens the settings window (the app has one); so does the dots menu's first row.
+    callback show-settings();
     // Right-click on a group's tile, a drag of it by some px, a click on its
     // speaker-off badge, and the buttons of the tab menu.
     callback tile-menu(int);
@@ -1611,6 +1592,10 @@ export component ShellWindow inherits Window {
                 return accept;
             }
             if (event.modifiers.meta) {
+                if (event.text == "," && !event.modifiers.shift && !event.modifiers.alt) {
+                    root.show-settings();
+                    return accept;
+                }
                 if ((event.text == "n" || event.text == "N") && event.modifiers.shift) {
                     root.new-private-window();
                     return accept;

@@ -877,6 +877,10 @@ pub fn run_open(args: &[OsString]) -> std::io::Result<()> {
 /// the normal profile, so the import rows are disabled there.
 pub const MENU_PRIVATE_NOTE: &str = "Open a normal window to import";
 
+/// The first row of the dots menu: opens the settings window (also in private and protected
+/// windows; the settings are app-wide).
+pub const MENU_SETTINGS_LABEL: &str = "Settings…";
+
 /// The row that imports passwords from a CSV file.
 pub const MENU_CSV_LABEL: &str = "Import passwords from CSV file…";
 
@@ -912,6 +916,8 @@ pub fn import_label(source: &ImportSource) -> String {
 /// What a menu row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuAction {
+    /// Open the settings window.
+    Settings,
     /// Import bookmarks and history of this browser.
     Browser(ImportSource),
     /// Choose a CSV file and import its passwords.
@@ -929,25 +935,32 @@ pub struct MenuRow {
     pub action: MenuAction,
 }
 
-/// The rows of the dots menu: "Import from <Browser>" for each detected
-/// source in the given order, then the CSV row. All are disabled in a private
-/// or protected window.
+/// The rows of the dots menu: "Settings…" first (always enabled), then "Import from <Browser>"
+/// for each detected source in the given order, then the CSV row. The import rows are disabled
+/// in a private or protected window.
 #[must_use]
 pub fn menu_rows(sources: &[ImportSource], private: bool) -> Vec<MenuRow> {
-    sources
-        .iter()
-        .filter(|s| !matches!(s, ImportSource::PasswordCsv(_)))
-        .map(|s| MenuRow {
-            label: import_label(s),
-            enabled: !private,
-            action: MenuAction::Browser(s.clone()),
-        })
-        .chain(std::iter::once(MenuRow {
-            label: MENU_CSV_LABEL.to_owned(),
-            enabled: !private,
-            action: MenuAction::Csv,
-        }))
-        .collect()
+    std::iter::once(MenuRow {
+        label: MENU_SETTINGS_LABEL.to_owned(),
+        enabled: true,
+        action: MenuAction::Settings,
+    })
+    .chain(
+        sources
+            .iter()
+            .filter(|s| !matches!(s, ImportSource::PasswordCsv(_)))
+            .map(|s| MenuRow {
+                label: import_label(s),
+                enabled: !private,
+                action: MenuAction::Browser(s.clone()),
+            }),
+    )
+    .chain(std::iter::once(MenuRow {
+        label: MENU_CSV_LABEL.to_owned(),
+        enabled: !private,
+        action: MenuAction::Csv,
+    }))
+    .collect()
 }
 
 /// What the worker reports about an import.
@@ -1093,11 +1106,11 @@ impl ImportMenu {
         menu_rows(&self.sources, private)
     }
 
-    /// Whether a row can be clicked: its window may import and no import is
-    /// running.
+    /// Whether a row can be clicked: it is enabled and, for an import, none is running (the
+    /// settings row always works).
     #[must_use]
     pub fn can_start(&self, row: &MenuRow) -> bool {
-        row.enabled && self.status != MenuStatus::Importing
+        row.enabled && (row.action == MenuAction::Settings || self.status != MenuStatus::Importing)
     }
 
     /// The note under the rows: the private-window note, else the status text.
@@ -1898,6 +1911,7 @@ mod tests {
         assert_eq!(
             labels,
             [
+                "Settings…",
                 "Import from Chrome",
                 "Import from Safari",
                 "Import from Firefox",
@@ -1905,10 +1919,16 @@ mod tests {
             ]
         );
         assert!(rows.iter().all(|r| r.enabled));
-        assert_eq!(rows[0].action, MenuAction::Browser(chrome()));
-        assert_eq!(rows[3].action, MenuAction::Csv);
-        // No browser found: only the CSV row.
-        assert_eq!(menu_rows(&[], false).len(), 1);
+        assert_eq!(rows[0].action, MenuAction::Settings);
+        assert_eq!(rows[1].action, MenuAction::Browser(chrome()));
+        assert_eq!(rows[4].action, MenuAction::Csv);
+        // No browser found: the settings row and the CSV row.
+        assert_eq!(menu_rows(&[], false).len(), 2);
+        // The settings row is first in a private window too, and enabled there.
+        let private = menu_rows(&sources, true);
+        assert_eq!(private[0].action, MenuAction::Settings);
+        assert!(private[0].enabled);
+        assert!(private[1..].iter().all(|r| !r.enabled));
     }
 
     #[test]
@@ -1937,9 +1957,11 @@ mod tests {
             ..ImportMenu::default()
         };
         let rows = menu.rows(true);
-        assert_eq!(rows.len(), 3);
-        assert!(rows.iter().all(|r| !r.enabled));
-        assert!(rows.iter().all(|r| !menu.can_start(r)));
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].action, MenuAction::Settings);
+        assert!(rows[0].enabled && menu.can_start(&rows[0]));
+        assert!(rows[1..].iter().all(|r| !r.enabled));
+        assert!(rows[1..].iter().all(|r| !menu.can_start(r)));
         assert_eq!(menu.status_text(true), "Open a normal window to import");
         // Even a stale result is not shown there.
         menu.status = MenuStatus::NeedsAccess;
@@ -1956,7 +1978,11 @@ mod tests {
         };
         menu.status = MenuStatus::Importing;
         assert_eq!(menu.status_text(false), "Importing…");
-        assert!(menu.rows(false).iter().all(|r| !menu.can_start(r)));
+        assert!(
+            menu.rows(false)
+                .iter()
+                .all(|r| menu.can_start(r) == (r.action == MenuAction::Settings))
+        );
         menu.reset();
         assert_eq!(menu.status_text(false), "");
     }
@@ -2099,7 +2125,7 @@ mod tests {
         assert!((idle.top - layout::MENU_TOP).abs() < f64::EPSILON);
         assert!(
             (idle.height
-                - (layout::MENU_HEADER + 3.0 * layout::MENU_ROW + layout::MENU_PAD_BOTTOM))
+                - (layout::MENU_HEADER + 4.0 * layout::MENU_ROW + layout::MENU_PAD_BOTTOM))
                 .abs()
                 < f64::EPSILON
         );

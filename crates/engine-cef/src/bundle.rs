@@ -7,6 +7,10 @@
 //! The main app's `Info.plist` also gets the location usage texts (CEF's
 //! bundler sets the camera and microphone ones only); without them macOS
 //! refuses location to the app, so a site's location permission could never work.
+//! It also gets `CFBundleURLTypes` for the `http` and `https` schemes (one entry, role
+//! Viewer): without it macOS does not list Oxira as a browser, so it could neither be made the
+//! default browser nor open links clicked in other apps. The step is idempotent.
+//! `CFBundleDocumentTypes` (HTML files) is not added.
 
 use std::path::{Path, PathBuf};
 
@@ -40,7 +44,9 @@ pub fn build(stage: &Path, out: &Path) -> Result<PathBuf, String> {
     let resources = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
     let app =
         bundle(out, stage, APP_NAME, HELPER_FILE, resources, info).map_err(|e| e.to_string())?;
-    add_location_usage(&app.join("Contents").join("Info.plist"))?;
+    let plist_path = app.join("Contents").join("Info.plist");
+    add_location_usage(&plist_path)?;
+    add_url_types(&plist_path)?;
     Ok(app)
 }
 
@@ -70,6 +76,68 @@ pub fn add_location_usage(path: &Path) -> Result<(), String> {
             );
         }
     }
+    value.to_file_xml(path).map_err(|e| e.to_string())
+}
+
+/// The `CFBundleURLName` of the entry [`add_url_types`] writes.
+const URL_NAME: &str = "Web site URL";
+
+/// The schemes Oxira opens as a browser.
+const URL_SCHEMES: [&str; 2] = ["http", "https"];
+
+/// Adds `CFBundleURLTypes` with one entry (`CFBundleURLName` "Web site URL",
+/// `CFBundleURLSchemes` `http` and `https`, `CFBundleTypeRole` "Viewer") to the
+/// `Info.plist` at `path`, keeping every other key. When the key is already
+/// there with an entry that lists both schemes nothing changes, so running it
+/// twice adds nothing; other entries already present are kept.
+///
+/// # Errors
+/// A message when the file cannot be read, is not a plist dictionary, or
+/// cannot be written.
+pub fn add_url_types(path: &Path) -> Result<(), String> {
+    let mut value = plist::Value::from_file(path).map_err(|e| e.to_string())?;
+    let dict = value
+        .as_dictionary_mut()
+        .ok_or_else(|| format!("{} is not a dictionary", path.display()))?;
+    let mut types: Vec<plist::Value> = dict
+        .get("CFBundleURLTypes")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let has_web = types.iter().any(|entry| {
+        let schemes = entry
+            .as_dictionary()
+            .and_then(|d| d.get("CFBundleURLSchemes"))
+            .and_then(|v| v.as_array());
+        schemes.is_some_and(|list| {
+            URL_SCHEMES
+                .iter()
+                .all(|s| list.iter().any(|v| v.as_string() == Some(s)))
+        })
+    });
+    if has_web {
+        return Ok(());
+    }
+    let mut entry = plist::Dictionary::new();
+    entry.insert(
+        "CFBundleURLName".to_owned(),
+        plist::Value::String(URL_NAME.to_owned()),
+    );
+    entry.insert(
+        "CFBundleURLSchemes".to_owned(),
+        plist::Value::Array(
+            URL_SCHEMES
+                .iter()
+                .map(|s| plist::Value::String((*s).to_owned()))
+                .collect(),
+        ),
+    );
+    entry.insert(
+        "CFBundleTypeRole".to_owned(),
+        plist::Value::String("Viewer".to_owned()),
+    );
+    types.push(plist::Value::Dictionary(entry));
+    dict.insert("CFBundleURLTypes".to_owned(), plist::Value::Array(types));
     value.to_file_xml(path).map_err(|e| e.to_string())
 }
 
@@ -144,5 +212,72 @@ mod tests {
     #[test]
     fn a_missing_file_is_an_error() {
         assert!(add_location_usage(Path::new("/nonexistent/oxira/Info.plist")).is_err());
+    }
+
+    #[test]
+    fn the_url_types_list_http_and_https_and_keep_the_other_keys() {
+        let path = temp_plist("urltypes");
+        let mut dict = plist::Dictionary::new();
+        dict.insert("CFBundleName".into(), plist::Value::String("Oxira".into()));
+        plist::Value::Dictionary(dict).to_file_xml(&path).unwrap();
+        add_location_usage(&path).unwrap();
+        add_url_types(&path).unwrap();
+
+        let value = plist::Value::from_file(&path).unwrap();
+        let dict = value.as_dictionary().unwrap();
+        let types = dict.get("CFBundleURLTypes").unwrap().as_array().unwrap();
+        assert_eq!(types.len(), 1);
+        let entry = types[0].as_dictionary().unwrap();
+        assert_eq!(
+            entry.get("CFBundleURLName").and_then(|v| v.as_string()),
+            Some("Web site URL")
+        );
+        assert_eq!(
+            entry.get("CFBundleTypeRole").and_then(|v| v.as_string()),
+            Some("Viewer")
+        );
+        let schemes: Vec<&str> = entry
+            .get("CFBundleURLSchemes")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_string())
+            .collect();
+        assert_eq!(schemes, ["http", "https"]);
+        assert_eq!(
+            dict.get("CFBundleName").and_then(|v| v.as_string()),
+            Some("Oxira")
+        );
+        assert!(dict.contains_key("NSLocationUsageDescription"));
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn running_the_url_step_twice_adds_nothing_and_other_entries_stay() {
+        let path = temp_plist("urltwice");
+        let mut other = plist::Dictionary::new();
+        other.insert(
+            "CFBundleURLSchemes".into(),
+            plist::Value::Array(vec![plist::Value::String("oxira".into())]),
+        );
+        let mut dict = plist::Dictionary::new();
+        dict.insert(
+            "CFBundleURLTypes".into(),
+            plist::Value::Array(vec![plist::Value::Dictionary(other)]),
+        );
+        plist::Value::Dictionary(dict).to_file_xml(&path).unwrap();
+        add_url_types(&path).unwrap();
+        add_url_types(&path).unwrap();
+        let value = plist::Value::from_file(&path).unwrap();
+        let types = value
+            .as_dictionary()
+            .unwrap()
+            .get("CFBundleURLTypes")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(types.len(), 2);
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 }

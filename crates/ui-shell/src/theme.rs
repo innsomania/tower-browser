@@ -407,6 +407,22 @@ pub fn palette(theme: ThemeId, dark: bool, accent: Option<Rgba>) -> Palette {
     p
 }
 
+/// The palette of one window: the theme's palette for the chosen look (`system_dark` is the
+/// system's current setting, used when the mode is Auto), and for a private window the same
+/// palette in violet ([`private_palette`]). Applying a changed appearance to a running window
+/// goes through this function, so a private window keeps its private look whatever theme is
+/// chosen.
+#[must_use]
+pub fn window_palette(appearance: &Appearance, system_dark: bool, private: bool) -> Palette {
+    let dark = appearance.mode.is_dark(system_dark);
+    let base = palette(appearance.theme, dark, appearance.accent);
+    if private {
+        private_palette(&base, dark)
+    } else {
+        base
+    }
+}
+
 /// The palette of a private window: the normal one with a violet band, violet
 /// glass and a violet accent, so the window is told apart at a glance. Text,
 /// page and popup tokens stay from `base`; the colors are the app's own
@@ -441,6 +457,43 @@ pub fn private_palette(base: &Palette, dark: bool) -> Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_appearance_gives_a_new_palette_for_normal_windows_and_keeps_private_rules() {
+        let obsidian = Appearance::from_values("obsidian", "dark", "");
+        let polar = Appearance::from_values("polar", "dark", "");
+        let before = window_palette(&obsidian, true, false);
+        let after = window_palette(&polar, true, false);
+        assert_eq!(before, palette(ThemeId::Obsidian, true, None));
+        assert_eq!(after, palette(ThemeId::Polar, true, None));
+        assert_ne!(before.band, after.band);
+        // A private window is the theme's palette in violet, whatever the theme.
+        let private_before = window_palette(&obsidian, true, true);
+        let private_after = window_palette(&polar, true, true);
+        assert_eq!(private_before.band, private_after.band);
+        assert_ne!(private_after.band, after.band);
+        assert_eq!(
+            private_after,
+            private_palette(&palette(ThemeId::Polar, true, None), true)
+        );
+        // The mode follows the system only in Auto.
+        let auto = Appearance::from_values("obsidian", "auto", "");
+        assert_eq!(
+            window_palette(&auto, false, false),
+            palette(ThemeId::Obsidian, false, None)
+        );
+        assert_eq!(
+            window_palette(&obsidian, false, false),
+            palette(ThemeId::Obsidian, true, None)
+        );
+        // A custom accent reaches normal windows and is replaced by violet in private ones.
+        let accent = Appearance::from_values("obsidian", "dark", "#33aa55");
+        assert_eq!(window_palette(&accent, true, false).accent.g, 0xaa);
+        assert_eq!(
+            window_palette(&accent, true, true).accent,
+            private_before.accent
+        );
+    }
 
     const THEMES: [ThemeId; 3] = [ThemeId::Obsidian, ThemeId::Graphite, ThemeId::Polar];
 

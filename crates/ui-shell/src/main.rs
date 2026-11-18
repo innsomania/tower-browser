@@ -21,7 +21,7 @@
 //! native views under the transparent Slint surface (`chrome_native.rs`); the
 //! colors come from the `appearance.*` settings (`theme.rs`), read at start,
 //! and follow the system light/dark setting and "Reduce Transparency" /
-//! "Reduce Motion" while running. Shortcuts: Cmd+T new tab, Cmd+W close,
+//! "Reduce Motion" while running (a change made in the settings window repaints every window at once). Shortcuts: Cmd+, settings window (also the dots menu's first row, "Settings…"; one window for the app, app-wide, see below), Cmd+T new tab, Cmd+W close,
 //! Cmd+N new window, Cmd+Shift+N private window, Cmd+Shift+W close the window (the last one quits; the
 //! window you press it in is the one that acts), Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
 //! find bar replaces the island; Enter / Cmd+G next, Shift+Enter / Shift+Cmd+G previous, Esc or ✕
@@ -50,8 +50,17 @@
 //! interactive (mouse and keyboard). Its worker (`panels::spawn_worker`, on the core thread) reads
 //! the history and polls the downloads; private and protected windows only show a note there.
 //!
-//! The right pill's dots button opens the import menu in the same overlay window (`PopMode::Menu`):
-//! "Import from <Browser>" for each browser found on this Mac (Chrome, Edge, Brave, Arc, Vivaldi,
+//! The settings window (`settings_ui`, `settings_worker`, `ui/settings.slint`, rules in `settings_logic`) is its own
+//! normal window, one for the whole app: Cmd+, or the dots menu's "Settings…" opens it, a second time brings it
+//! forward; Esc does not close it, the red button does. It has a sidebar (General, Privacy, Site permissions,
+//! Passwords, Resource mode, Downloads, Appearance, Import, Default browser) that turns into a section picker
+//! below 640 px; smallest sizes: settings 480 x 400, browser window 480 x 360. It always works on the normal
+//! profile, also when opened from a private or protected window, stores every change at once, and reads and
+//! writes only on the core thread. "Make Oxira the default browser" asks macOS (its own dialog); an unbundled
+//! development run shows the button disabled.
+//!
+//! The right pill's dots button opens the menu in the same overlay window (`PopMode::Menu`): "Settings…" and
+//! the import rows: "Import from <Browser>" for each browser found on this Mac (Chrome, Edge, Brave, Arc, Vivaldi,
 //! Safari, Firefox: bookmarks and history) and "Import passwords from CSV file…" (a native
 //! `NSOpenPanel`, `chrome_native::pick_csv_file`). The import runs on the core thread
 //! (`panels::Request::Import`), never on the UI thread, and the result line shows in the menu;
@@ -99,6 +108,8 @@ use ui_shell::CHROME_HEIGHT;
 use ui_shell::bridge::{Bridge, CommandSender, Event};
 use ui_shell::launch::{Options, USAGE};
 use ui_shell::panels;
+use ui_shell::settings_ui::{self, SettingsUi};
+use ui_shell::settings_worker;
 use ui_shell::suggest::{self, RequestSender};
 use ui_shell::theme::{self, Appearance};
 use ui_shell::ui::Shell;
@@ -149,7 +160,10 @@ struct Env {
     suggest: RequestSender,
     /// Asks the history / downloads worker (one for the app).
     panels: panels::RequestSender,
-    appearance: Appearance,
+    /// Asks the settings worker (one for the app) for answers.
+    settings: settings_worker::RequestSender,
+    /// The `appearance.*` settings in force (changes with the settings window).
+    appearance: Cell<Appearance>,
     system: Cell<SystemLook>,
     /// How many windows were opened so far (cascade offset, panel sequence base).
     opened: Cell<u64>,
@@ -161,6 +175,8 @@ thread_local! {
     /// The open windows, reachable from callbacks queued on the UI thread.
     static WINDOWS: RefCell<BTreeMap<WindowId, Rc<WindowUi>>> = const { RefCell::new(BTreeMap::new()) };
     static ENV: RefCell<Option<Rc<Env>>> = const { RefCell::new(None) };
+    /// The settings window (one for the app), created the first time it is opened.
+    static SETTINGS: RefCell<Option<Rc<SettingsUi>>> = const { RefCell::new(None) };
     /// The window that asked the suggestion worker last: its answers go there.
     static SUGGEST_TARGET: Cell<Option<WindowId>> = const { Cell::new(None) };
 }
@@ -187,6 +203,8 @@ struct Core {
     suggest: RequestSender,
     /// Asks the history / downloads worker (same runtime).
     panels: panels::RequestSender,
+    /// Asks the settings worker (same runtime).
+    settings: settings_worker::RequestSender,
     restored: usize,
     /// The windows that exist at start, with their private flag.
     windows: Vec<(WindowId, bool)>,
@@ -373,6 +391,14 @@ fn start_core(
                         }
                     });
                 });
+                // The settings window's answers go to the settings window.
+                let settings = settings_worker::spawn_worker(handle.clone(), |reply| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
+                            ui.on_reply(reply);
+                        }
+                    });
+                });
                 let bridge = Bridge::spawn(handle, |event| {
                     // Hand the event to the UI thread; no polling.
                     let _ = slint::invoke_from_event_loop(move || on_event(event));
@@ -381,6 +407,7 @@ fn start_core(
                     bridge.sender(),
                     suggest,
                     panels,
+                    settings,
                     report.restored_tabs,
                     windows,
                     appearance,
@@ -393,10 +420,11 @@ fn start_core(
         })
         .map_err(|e| e.to_string())?;
     match ready_rx.recv() {
-        Ok(Ok((sender, suggest, panels, restored, windows, appearance))) => Ok(Core {
+        Ok(Ok((sender, suggest, panels, settings, restored, windows, appearance))) => Ok(Core {
             sender,
             suggest,
             panels,
+            settings,
             restored,
             windows,
             appearance,
@@ -545,7 +573,8 @@ fn run_windows(
         sender: core.sender.clone(),
         suggest: core.suggest.clone(),
         panels: core.panels.clone(),
-        appearance: core.appearance,
+        settings: core.settings.clone(),
+        appearance: Cell::new(core.appearance),
         system: Cell::new(SystemLook::read()),
         opened: Cell::new(0),
         #[cfg(feature = "cef")]
@@ -571,6 +600,7 @@ fn run_windows(
     };
     // Drop the UI first so no callback can send after the quit, then save.
     WINDOWS.with(|w| w.borrow_mut().clear());
+    SETTINGS.with(|s| s.borrow_mut().take());
     ENV.with(|e| e.borrow_mut().take());
     result
 }
@@ -598,13 +628,7 @@ impl SystemLook {
 
 /// The palette of a window: the theme's, in violet for a private window.
 fn palette_of(appearance: &Appearance, system: SystemLook, private: bool) -> theme::Palette {
-    let dark = appearance.mode.is_dark(system.dark);
-    let base = theme::palette(appearance.theme, dark, appearance.accent);
-    if private {
-        theme::private_palette(&base, dark)
-    } else {
-        base
-    }
+    theme::window_palette(appearance, system.dark, private)
 }
 
 #[cfg(target_os = "macos")]
@@ -628,6 +652,84 @@ fn apply_look(win: &WindowUi, appearance: &Appearance, system: SystemLook) {
     #[cfg(target_os = "macos")]
     if let Some(key) = win.native.get() {
         chrome_native::apply(key, &look_of(appearance, system, win.private));
+    }
+}
+
+/// Gives the settings window (when it exists) the colors of the current appearance. It is never a
+/// private window, so it never gets the private palette.
+fn apply_settings_look(env: &Env) {
+    let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) else {
+        return;
+    };
+    let (appearance, system) = (env.appearance.get(), env.system.get());
+    ui.set_look(
+        &palette_of(&appearance, system, false),
+        appearance.mode.is_dark(system.dark),
+        system.reduce_motion,
+    );
+}
+
+/// The settings window shows a new `appearance.*` choice: every open window repaints at once, each
+/// with its own rules (a private window stays violet).
+fn appearance_changed(appearance: Appearance) {
+    let Some(env) = env() else { return };
+    env.appearance.set(appearance);
+    let all: Vec<Rc<WindowUi>> = WINDOWS.with(|w| w.borrow().values().cloned().collect());
+    for win in all {
+        apply_look(&win, &appearance, env.system.get());
+    }
+    apply_settings_look(&env);
+}
+
+/// The active tab of the first normal window that is not closing.
+fn normal_tab() -> Option<u64> {
+    WINDOWS.with(|w| {
+        w.borrow()
+            .values()
+            .filter(|win| !win.private && !win.closing.get())
+            .find_map(|win| win.shell.active_tab_id())
+    })
+}
+
+/// Opens the settings window, or brings the one that exists forward (one for the app).
+fn open_settings() {
+    let Some(env) = env() else { return };
+    let existing = SETTINGS.with(|s| s.borrow().clone());
+    let ui = match existing {
+        Some(ui) => ui,
+        None => {
+            let settings = env.settings.clone();
+            let hooks = settings_ui::Hooks {
+                ask: Box::new(move |request| settings.send(request)),
+                normal_tab: Box::new(normal_tab),
+                appearance_changed: Box::new(appearance_changed),
+                pick_folder: chrome_native::pick_folder,
+                pick_csv: chrome_native::pick_csv_file,
+                bundle_path: chrome_native::bundle_path,
+                current_default: chrome_native::current_default_browser,
+                make_default: |done| chrome_native::set_default_browser(done),
+                default_done: |result| {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
+                            ui.default_finished(&result);
+                        }
+                    });
+                },
+            };
+            let ui = match SettingsUi::new(hooks, env.appearance.get()) {
+                Ok(ui) => ui,
+                Err(err) => {
+                    eprintln!("oxira: opening the settings window failed: {err}");
+                    return;
+                }
+            };
+            SETTINGS.with(|s| *s.borrow_mut() = Some(ui.clone()));
+            apply_settings_look(&env);
+            ui
+        }
+    };
+    if let Err(err) = ui.open() {
+        eprintln!("oxira: showing the settings window failed: {err}");
     }
 }
 
@@ -841,6 +943,7 @@ fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error
         (index + 1) << 32,
         move |cmd| match cmd {
             Command::CloseWindow => close_window_ui(window, true),
+            Command::ShowSettings => open_settings(),
             other => sender.send_to(window, other),
         },
         move |request| {
@@ -865,7 +968,7 @@ fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error
     shell.set_native_chrome(cfg!(target_os = "macos"));
     shell.set_close_always_visible(SHOW_CLOSE_BUTTON.load(Ordering::Relaxed));
     shell.set_private(private);
-    apply_look(&win, &env.appearance, env.system.get());
+    apply_look(&win, &env.appearance.get(), env.system.get());
     shell.window.show()?;
     if index > 0 {
         cascade(&shell, index);
@@ -947,7 +1050,7 @@ fn attach_macos(
             // SAFETY: `ns_view` is the live content view of the Slint
             // window; this timer runs on the main thread.
             let content = unsafe { ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
-            let look = look_of(&env.appearance, env.system.get(), win.private);
+            let look = look_of(&env.appearance.get(), env.system.get(), win.private);
             let installed = chrome_native::install(
                 content,
                 &look,
@@ -961,13 +1064,13 @@ fn attach_macos(
                     window,
                     &win.shell,
                     key,
-                    look_of(&env.appearance, env.system.get(), win.private),
+                    look_of(&env.appearance.get(), env.system.get(), win.private),
                     first,
                 );
                 start_pop_host(
                     &win.shell,
                     key,
-                    look_of(&env.appearance, env.system.get(), win.private),
+                    look_of(&env.appearance.get(), env.system.get(), win.private),
                 );
                 // The navigation pill sits right of the real window buttons
                 // (and of the "Private" marker in a private window).
@@ -1077,8 +1180,9 @@ fn run_loop(
             env.system.set(now);
             let all: Vec<Rc<WindowUi>> = WINDOWS.with(|w| w.borrow().values().cloned().collect());
             for win in all {
-                apply_look(&win, &env.appearance, now);
+                apply_look(&win, &env.appearance.get(), now);
             }
+            apply_settings_look(&env);
         }
     });
 

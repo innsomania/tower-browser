@@ -45,14 +45,18 @@ const BAND_HEIGHT: f64 = 58.0;
 pub use imp::{
     Look, PanelEvents, PopEvents, WindowKey, add_page_view, apply, begin_window_drag,
     disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_install,
-    panel_set, pick_csv_file, pop_install, pop_set, reduce_motion, reduce_transparency, set_island,
-    set_page_fullscreen, system_is_dark, toggle_window_fullscreen, utc_offset_ms,
-    window_is_fullscreen,
+    panel_set, pick_csv_file, pick_folder, pop_install, pop_set, reduce_motion,
+    reduce_transparency, set_island, set_page_fullscreen, system_is_dark, toggle_window_fullscreen,
+    utc_offset_ms, window_is_fullscreen,
 };
+
+#[cfg(target_os = "macos")]
+pub use default_browser::{bundle_path, current_default_browser, set_default_browser};
 
 #[cfg(not(target_os = "macos"))]
 pub use fallback::{
-    disable_window_tabbing, pick_csv_file, reduce_motion, system_is_dark, utc_offset_ms,
+    bundle_path, current_default_browser, disable_window_tabbing, pick_csv_file, pick_folder,
+    reduce_motion, set_default_browser, system_is_dark, utc_offset_ms,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -72,6 +76,26 @@ mod fallback {
     /// No file chooser off macOS.
     pub fn pick_csv_file() -> Option<std::path::PathBuf> {
         None
+    }
+
+    /// No folder chooser off macOS.
+    pub fn pick_folder() -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// Not an app bundle off macOS.
+    pub fn bundle_path() -> Option<String> {
+        None
+    }
+
+    /// Unknown off macOS.
+    pub fn current_default_browser() -> Option<String> {
+        None
+    }
+
+    /// Cannot be done off macOS.
+    pub fn set_default_browser(done: impl Fn(Result<(), String>) + Send + Sync + 'static) {
+        done(Err("only available on macOS".to_owned()));
     }
 
     /// No time zone is read here: UTC.
@@ -1065,6 +1089,25 @@ mod imp {
         Some(std::path::PathBuf::from(path.to_string()))
     }
 
+    /// A native chooser for one folder (the downloads folder); `None` when cancelled. Main thread only.
+    pub fn pick_folder() -> Option<std::path::PathBuf> {
+        let mtm = MainThreadMarker::new()?;
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(false);
+        panel.setCanChooseDirectories(true);
+        panel.setCanCreateDirectories(true);
+        panel.setAllowsMultipleSelection(false);
+        panel.setMessage(Some(&NSString::from_str(
+            "Choose the folder downloads are saved in",
+        )));
+        panel.setPrompt(Some(&NSString::from_str("Choose")));
+        if panel.runModal() != NSModalResponseOK {
+            return None;
+        }
+        let path = panel.URL()?.path()?;
+        Some(std::path::PathBuf::from(path.to_string()))
+    }
+
     /// The local time zone's offset from UTC in milliseconds (east is positive).
     pub fn utc_offset_ms() -> i64 {
         i64::try_from(NSTimeZone::localTimeZone().secondsFromGMT()).unwrap_or(0) * 1000
@@ -1506,5 +1549,82 @@ mod imp {
         let size = frame.size;
         #[allow(clippy::cast_possible_truncation)]
         Some((child, size.width as i32, size.height as i32))
+    }
+}
+
+/// The default browser (macOS): which app opens `https` links, which app this is, and the call that
+/// makes this app the default. Main thread only.
+#[cfg(target_os = "macos")]
+mod default_browser {
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSBundle, NSError, NSString, NSURL};
+
+    /// The path of this app's bundle (`.../Oxira.app`), or `None` when the program does not run
+    /// from an app bundle (a development run).
+    pub fn bundle_path() -> Option<String> {
+        let path = NSBundle::mainBundle().bundlePath().to_string();
+        path.ends_with(".app").then_some(path)
+    }
+
+    /// The path of the app that opens `https` links now, or `None` when none is known.
+    pub fn current_default_browser() -> Option<String> {
+        MainThreadMarker::new()?;
+        let probe = NSURL::URLWithString(&NSString::from_str("https://example.com"))?;
+        let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&probe)?;
+        Some(app.path()?.to_string())
+    }
+
+    /// Asks macOS to make this app the handler of `http` and then `https` (macOS shows its own
+    /// confirmation dialog for each). `done` gets the result of the last step, possibly from
+    /// another thread.
+    pub fn set_default_browser(done: impl Fn(Result<(), String>) + Send + Sync + 'static) {
+        let Some(path) = bundle_path() else {
+            done(Err("not running from an app bundle".to_owned()));
+            return;
+        };
+        if MainThreadMarker::new().is_none() {
+            done(Err("must run on the main thread".to_owned()));
+            return;
+        }
+        let app: Retained<NSURL> = NSURL::fileURLWithPath(&NSString::from_str(&path));
+        let workspace = NSWorkspace::sharedWorkspace();
+        let done = std::sync::Arc::new(done);
+        // `http` first; its answer starts `https`; the answer of `https` is the result.
+        let https_app = app.clone();
+        let https_done = std::sync::Arc::clone(&done);
+        let after_http = RcBlock::new(move |error: *mut NSError| {
+            if let Some(error) = NonNull::new(error) {
+                // SAFETY: AppKit passes a valid NSError, alive for the call.
+                let text = unsafe { error.as_ref() }.localizedDescription().to_string();
+                https_done(Err(text));
+                return;
+            }
+            let done = std::sync::Arc::clone(&https_done);
+            let after_https = RcBlock::new(move |error: *mut NSError| {
+                if let Some(error) = NonNull::new(error) {
+                    // SAFETY: as above.
+                    let text = unsafe { error.as_ref() }.localizedDescription().to_string();
+                    done(Err(text));
+                } else {
+                    done(Ok(()));
+                }
+            });
+            NSWorkspace::sharedWorkspace()
+                .setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(
+                    &https_app,
+                    &NSString::from_str("https"),
+                    Some(&after_https),
+                );
+        });
+        workspace.setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(
+            &app,
+            &NSString::from_str("http"),
+            Some(&after_http),
+        );
     }
 }
