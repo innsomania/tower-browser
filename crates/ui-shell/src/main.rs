@@ -65,6 +65,16 @@
 //! on the same worker). ↑/↓ select, Enter or a click switches to an open tab or opens the row in a NEW tab after
 //! the active one. Like the address field it needs a tab and is otherwise the same in private and protected windows.
 //!
+//! The round new-tab button, ⌘T and the dots menu's "New tab" no longer create a blank tab: they open the Launchpad
+//! (`PopMode::Launchpad`, `launchpad`) in that same overlay window, ON TOP of the current tab (the page stays loaded
+//! and visible, dimmed, and is never navigated). Its card is opaque (no blur) with a search field, a round "···"
+//! button (the sponsored switch and "Ayarlar…") and sections of icon tiles: most visited sites, bookmarks, open tabs
+//! and (a normal window, `newtab.show_sponsored` on, a non-empty list) sponsored tiles; empty sections are hidden and
+//! "Daha fazla" grows one to three rows. Typed text shows the search panel's result list. An open tab is switched to,
+//! every other tile or result opens in a NEW tab. A second press of the button or ⌘T, Esc or a click outside closes it.
+//! It works without a tab; private and protected windows only show the field, the open tabs and typed results. The old
+//! new tab page (`newtab`) still exists for a blank tab.
+//!
 //! A blank tab (`about:blank`, an empty address) shows the new tab page (`newtab`, `ui/newtab.slint`) in the page area
 //! instead of an empty page: a dusk (dark) or daylight (light) dunes wallpaper with glass cards, following the app's
 //! look. From top to bottom: the date, a big local clock (24 h, updated every few seconds), the greeting for the local

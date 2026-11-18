@@ -1403,7 +1403,11 @@ mod imp {
             let frame = pop_frame(shared, mode, rows);
             shared.child.setFrame_display(frame, true);
             shared.child.invalidateShadow();
-            if mode == PopMode::Search {
+            // The Launchpad's card is opaque (drawn by Slint): no blur under it at all.
+            shared.glass.setHidden(mode == PopMode::Launchpad);
+            if mode == PopMode::Launchpad {
+                // Nothing to size: the glass stays hidden.
+            } else if mode == PopMode::Search {
                 // The blur only under the card (`panels::layout::search_card`).
                 let card = panels::layout::search_card(frame.size.width, frame.size.height, rows);
                 shared

@@ -53,6 +53,13 @@
 //!   a second instance next to the address field's); [`search_action`](crate::suggest::search_action)
 //!   decides what a row does (an open tab is switched to, everything else opens in a new tab).
 //!   [`search_available`], [`SEARCH_HINT`] and [`layout::search_card`] are its window-free rules;
+//! * the Launchpad (the new-tab button, ⌘T and the dots menu's "New tab", [`PopMode::Launchpad`]): an
+//!   OPAQUE centered card over the dimmed current page (which stays loaded; nothing is navigated)
+//!   with a search field and sections of icon tiles (most visited, bookmarks, open tabs,
+//!   sponsored). It opens in every window, also without a tab, a second press of the button or
+//!   ⌘T closes it, and typed text shows the search panel's result list. The sections, privacy
+//!   rules and tile actions are `launchpad`'s; its data is read on the worker
+//!   ([`Request::Launchpad`] / [`Reply::Launchpad`]) and [`layout::launchpad_card`] is its geometry;
 //! * the panel sizes ([`layout`]) the native host and the tests share;
 //! * the worker ([`spawn_worker`]) that talks to app-core on the core thread,
 //!   never on the UI thread. It polls the downloads about every 500 ms while
@@ -116,6 +123,9 @@ pub enum PopMode {
     /// The search panel (⌘K, the round search pill): the whole page area is the
     /// overlay (a dimmed scrim that closes it when clicked) with a centered card.
     Search,
+    /// The Launchpad (the new-tab button, ⌘T): like [`PopMode::Search`] the whole page area is
+    /// the overlay (a dimmed scrim that closes it when clicked), with an opaque centered card.
+    Launchpad,
 }
 
 /// The open group list: which list, and the row the keyboard selected.
@@ -642,6 +652,26 @@ pub mod layout {
     pub const SEARCH_HINT_ROW: f64 = 44.0;
     /// Padding under the card's rows.
     pub const SEARCH_PAD_BOTTOM: f64 = 8.0;
+    /// Widest the Launchpad's card gets (mirrored by `launchpad-card` in `ui/shell.slint`).
+    pub const LAUNCHPAD_WIDTH: f64 = 600.0;
+    /// The Launchpad card's top edge, as a share of the page area's height.
+    pub const LAUNCHPAD_TOP_FRACTION: f64 = 0.10;
+    /// See [`LAUNCHPAD_TOP_FRACTION`]: at least this far from the area's top.
+    pub const LAUNCHPAD_TOP_MIN: f64 = 24.0;
+    /// The card's header (search field and the dots button).
+    pub const LAUNCHPAD_HEADER: f64 = 60.0;
+    /// A section's title line.
+    pub const LAUNCHPAD_SECTION_TITLE: f64 = 36.0;
+    /// One row of tiles (icon, name, and the sponsored label).
+    pub const LAUNCHPAD_TILE_ROW: f64 = 104.0;
+    /// Space under a section.
+    pub const LAUNCHPAD_SECTION_GAP: f64 = 8.0;
+    /// One typed-result row.
+    pub const LAUNCHPAD_RESULT_ROW: f64 = 48.0;
+    /// The hint line shown while the typed text has no result.
+    pub const LAUNCHPAD_HINT_ROW: f64 = 44.0;
+    /// Padding under the card's body.
+    pub const LAUNCHPAD_PAD_BOTTOM: f64 = 16.0;
     /// History panel's widest width.
     pub const HISTORY_MAX_WIDTH: f64 = 640.0;
     /// Distance of the history panel from the window's top edge.
@@ -741,6 +771,12 @@ pub mod layout {
                 width: win_w.max(0.0),
                 height: (win_h - crate::CHROME_HEIGHT).max(0.0),
             },
+            PopMode::Launchpad => Frame {
+                left: 0.0,
+                top: crate::CHROME_HEIGHT,
+                width: win_w.max(0.0),
+                height: (win_h - crate::CHROME_HEIGHT).max(0.0),
+            },
             PopMode::Permission => Frame {
                 left: ((win_w - LOGIN_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0))) / 2.0).max(0.0),
                 top: LOGIN_TOP,
@@ -797,6 +833,26 @@ pub mod layout {
         };
         let wanted = SEARCH_FIELD + body + SEARCH_PAD_BOTTOM;
         let room = (page_h - top - MARGIN).max(SEARCH_FIELD + SEARCH_ROW + SEARCH_PAD_BOTTOM);
+        Frame {
+            left: ((page_w - width) / 2.0).max(0.0),
+            top,
+            width,
+            height: wanted.min(room),
+        }
+    }
+
+    /// The Launchpad card inside the overlay (the page area, `page_w` x `page_h`) for a body
+    /// of `content_h` px (the sections, or the typed results; see `crate::launchpad`):
+    /// centered, at most [`LAUNCHPAD_WIDTH`] wide with [`MARGIN`] kept free at the sides, its
+    /// top edge in the upper part of the area, never taller than the area leaves room for
+    /// (the body scrolls then). `ui/shell.slint` (`launchpad-card`) uses the same formula.
+    #[must_use]
+    pub fn launchpad_card(page_w: f64, page_h: f64, content_h: f64) -> Frame {
+        let width = LAUNCHPAD_WIDTH.min((page_w - 2.0 * MARGIN).max(0.0));
+        let top = (page_h * LAUNCHPAD_TOP_FRACTION).max(LAUNCHPAD_TOP_MIN);
+        let wanted = LAUNCHPAD_HEADER + content_h.max(0.0) + LAUNCHPAD_PAD_BOTTOM;
+        let room = (page_h - top - MARGIN)
+            .max(LAUNCHPAD_HEADER + LAUNCHPAD_SECTION_TITLE + LAUNCHPAD_PAD_BOTTOM);
         Frame {
             left: ((page_w - width) / 2.0).max(0.0),
             top,
@@ -1840,6 +1896,13 @@ pub enum Request {
         /// Whether to read everything (a normal window).
         full: bool,
     },
+    /// The data of the Launchpad (`crate::launchpad`), answered with [`Reply::Launchpad`] to
+    /// the asking window: the most visited sites and the newest bookmarks (only when `full`,
+    /// a normal window; otherwise empty). It only reads; nothing is stored.
+    Launchpad {
+        /// Whether to read the sites and bookmarks (a normal window).
+        full: bool,
+    },
     /// Which browsers can be imported from (the dots menu opened); answered
     /// with [`Reply::ImportSources`] to the asking window.
     ImportSources,
@@ -1890,6 +1953,8 @@ pub enum Reply {
     },
     /// The new tab page's data (only to the window that asked).
     NewTab(crate::newtab::NewTabData),
+    /// The Launchpad's data (only to the window that asked).
+    Launchpad(crate::launchpad::LaunchpadData),
     /// The browsers found on this Mac (only to the window that asked).
     ImportSources(Vec<ImportSource>),
     /// An import ended (only to the window that asked).
@@ -2017,6 +2082,20 @@ pub fn spawn_worker(
                             &top, &bookmarks, &closed, blocked,
                         );
                         sink(Some(window), Reply::NewTab(data));
+                        continue;
+                    }
+                    Request::Launchpad { full } => {
+                        let data = if full {
+                            let top = handle
+                                .top_sites(crate::launchpad::SECTION_MAX)
+                                .await
+                                .unwrap_or_default();
+                            let bookmarks = handle.bookmarks().await.unwrap_or_default();
+                            crate::launchpad::LaunchpadData::from_core(&top, &bookmarks)
+                        } else {
+                            crate::launchpad::LaunchpadData::default()
+                        };
+                        sink(Some(window), Reply::Launchpad(data));
                         continue;
                     }
                     Request::ImportSources => {

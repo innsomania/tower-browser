@@ -9,6 +9,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use app_core::ZoomAction;
 use engine_api::Favicon;
 
+use crate::launchpad::{self, Expanded, Section as LpSection};
 use crate::newtab::{self, NewTabData, Prefs, Seen, Shelf, Show, Wallpaper, WindowKind};
 use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
 use crate::settings_logic::Section;
@@ -121,8 +122,20 @@ struct PopState {
     /// The shield popover: the tab it shows and what the worker last said.
     /// Set while `mode` is [`PopMode::Shield`].
     shield: Option<ShieldState>,
-    /// What the search panel's field holds (empty while it is closed or untouched).
+    /// What the search panel's field holds (empty while it is closed or untouched). The
+    /// Launchpad's field uses the same text and rows.
     search_text: String,
+    /// What the Launchpad shows (see `launchpad`).
+    launchpad: LaunchpadState,
+}
+
+/// The Launchpad's state: what the worker read, the sections as drawn now (a tile's index
+/// resolves here), which sections are grown, and the `newtab.show_sponsored` setting.
+struct LaunchpadState {
+    data: launchpad::LaunchpadData,
+    sections: Vec<LpSection>,
+    expanded: Expanded,
+    sponsored: bool,
 }
 
 /// What the shield popover knows.
@@ -156,6 +169,8 @@ struct Pop {
     /// address field's), so `suggest` ranks, merges and drops stale answers for both.
     search: Rc<RefCell<Panel>>,
     search_rows: Rc<VecModel<SuggestRow>>,
+    /// The Launchpad's sections.
+    launchpad_rows: Rc<VecModel<LaunchpadSection>>,
     /// Asks the suggestion worker for answers about the search text (the same worker
     /// the address field uses).
     search_ask: Rc<dyn Fn(Request)>,
@@ -221,6 +236,15 @@ impl Pop {
                     st.menu.reset();
                     Some(panels::Request::ImportSources)
                 }
+                PopMode::Launchpad => {
+                    st.launchpad.data = launchpad::LaunchpadData::default();
+                    st.launchpad.sections.clear();
+                    st.launchpad.expanded = [false; 4];
+                    let kind = WindowKind::of(st.private, st.protected);
+                    Some(panels::Request::Launchpad {
+                        full: launchpad::wants_data(kind),
+                    })
+                }
                 _ => None,
             }
         };
@@ -247,6 +271,8 @@ impl Pop {
                 window.invoke_focus_search();
             } else if mode == PopMode::Search {
                 window.invoke_focus_spotlight();
+            } else if mode == PopMode::Launchpad {
+                window.invoke_focus_launchpad();
             } else {
                 window.invoke_focus_panel();
             }
@@ -269,7 +295,7 @@ impl Pop {
     /// The search field changed: the panel rebuilds its rows at once from the open tabs
     /// (history, bookmarks and the web follow from the worker). Empty text shows the hint.
     fn search_edited(&self, text: &str, vm: &ViewModel) {
-        if self.state.borrow().mode != Some(PopMode::Search) {
+        if !self.search_active() {
             return;
         }
         self.state.borrow_mut().search_text = text.to_owned();
@@ -285,7 +311,11 @@ impl Pop {
 
     /// The tabs changed (titles, icons, closed tabs): the open search panel's rows follow them.
     fn sync_search(&self, vm: &ViewModel) {
-        if self.state.borrow().mode != Some(PopMode::Search) {
+        if !self.search_active() {
+            // The Launchpad's tiles (open tabs) follow the tabs too.
+            if self.state.borrow().mode == Some(PopMode::Launchpad) {
+                self.render(vm.tabs());
+            }
             return;
         }
         self.search
@@ -321,10 +351,49 @@ impl Pop {
                     .on_web(seq, items, tabs, active, now_ms())
             }
         };
-        if changed && self.state.borrow().mode == Some(PopMode::Search) {
+        if changed && self.search_active() {
             self.render(tabs);
         }
         changed
+    }
+
+    /// Whether the open panel is one with the search field and result list: the search panel
+    /// or the Launchpad.
+    fn search_active(&self) -> bool {
+        matches!(
+            self.state.borrow().mode,
+            Some(PopMode::Search | PopMode::Launchpad)
+        )
+    }
+
+    /// The Launchpad button or ⌘T: opens it (the caller checked [`launchpad::launchpad_toggle`]
+    /// and closed the address field). It works without a tab.
+    fn open_launchpad(&self, tabs: &[TabView]) {
+        self.open(PopMode::Launchpad, tabs);
+    }
+
+    /// The worker's data for the Launchpad (ignored when it is not open).
+    fn on_launchpad(&self, data: launchpad::LaunchpadData, tabs: &[TabView]) {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.mode != Some(PopMode::Launchpad) {
+                return;
+            }
+            st.launchpad.data = data;
+        }
+        self.render(tabs);
+    }
+
+    /// The `newtab.show_sponsored` setting changed: the Launchpad's "Sponsorlu" section follows.
+    fn set_sponsored(&self, on: bool, tabs: &[TabView]) {
+        let open = {
+            let mut st = self.state.borrow_mut();
+            st.launchpad.sponsored = on;
+            st.mode == Some(PopMode::Launchpad)
+        };
+        if open {
+            self.render(tabs);
+        }
     }
 
     /// Hides the panel (also when it is already closed: harmless).
@@ -334,6 +403,8 @@ impl Pop {
             let mut st = self.state.borrow_mut();
             st.groups = None;
             st.group_rows.clear();
+            st.launchpad.data = launchpad::LaunchpadData::default();
+            st.launchpad.sections.clear();
             if st.shield.take().is_some() {
                 (self.ask)(panels::Request::Shield(None));
             }
@@ -613,6 +684,26 @@ impl Pop {
             st.protected = tabs.iter().any(|t| t.protected);
             st.has_tab = !tabs.is_empty();
         }
+        {
+            let mut st = self.state.borrow_mut();
+            if st.mode == Some(PopMode::Launchpad) {
+                let kind = WindowKind::of(st.private, st.protected);
+                let sections = launchpad::sections(
+                    kind,
+                    &st.launchpad.data,
+                    tabs,
+                    st.launchpad.sponsored,
+                    crate::sponsored::shipped(),
+                );
+                // A section that is gone (or has no more than a row) is not "grown" any more.
+                for s in &sections {
+                    if !s.can_expand() {
+                        st.launchpad.expanded[s.kind.index()] = false;
+                    }
+                }
+                st.launchpad.sections = sections;
+            }
+        }
         let st = self.state.borrow();
         let Some(mode) = st.mode else {
             return;
@@ -812,6 +903,78 @@ impl Pop {
                 drop(cache);
                 rows_for_host = rows.len();
                 set_model(&self.search_rows, rows);
+            }
+            PopMode::Launchpad => {
+                window.set_mode(9);
+                window.set_note(SharedString::default());
+                let typed = !panels::search_shows_hint(&st.search_text);
+                let search = self.search.borrow();
+                window.set_launchpad_placeholder(SharedString::from(launchpad::PLACEHOLDER));
+                window.set_launchpad_dark(self.main.upgrade().is_some_and(|m| m.get_newtab_dark()));
+                window.set_launchpad_sponsored(st.launchpad.sponsored);
+                window.set_search_hint(SharedString::from(panels::SEARCH_HINT));
+                window.set_search_selected(i32::try_from(search.selected()).unwrap_or(0));
+                let mut cache = self.icons.borrow_mut();
+                let mut used = Vec::new();
+                let rows: Vec<SuggestRow> = if typed {
+                    search
+                        .rows()
+                        .iter()
+                        .map(|r| suggest_row(r, &mut cache, &mut used))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let sections: Vec<LaunchpadSection> = st
+                    .launchpad
+                    .sections
+                    .iter()
+                    .map(|s| {
+                        let expanded = st.launchpad.expanded[s.kind.index()];
+                        let tiles: Vec<LaunchpadTile> = s
+                            .shown(expanded)
+                            .iter()
+                            .map(|t| LaunchpadTile {
+                                label: SharedString::from(t.label.as_str()),
+                                sub: SharedString::from(t.sub),
+                                letter: SharedString::from(t.letter.as_str()),
+                                fill: slint::Color::from_rgb_u8(t.color[0], t.color[1], t.color[2]),
+                                icon: t.favicon.as_ref().map_or_else(slint::Image::default, |f| {
+                                    used.push(f.rgba.as_ptr() as usize);
+                                    cache.image(f)
+                                }),
+                                has_icon: t.favicon.is_some(),
+                            })
+                            .collect();
+                        LaunchpadSection {
+                            title: SharedString::from(s.kind.title()),
+                            tiles: ModelRc::new(VecModel::from(tiles)),
+                            can_more: s.can_expand(),
+                            expanded,
+                            link: SharedString::from(if expanded {
+                                launchpad::LESS
+                            } else {
+                                launchpad::MORE
+                            }),
+                        }
+                    })
+                    .collect();
+                cache.images.retain(|k, _| used.contains(k));
+                drop(cache);
+                let content = if typed {
+                    launchpad::results_height(rows.len())
+                } else {
+                    launchpad::sections_height(&st.launchpad.sections, &st.launchpad.expanded)
+                };
+                #[allow(clippy::cast_possible_truncation)]
+                window.set_launchpad_content_h(content as f32);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                {
+                    rows_for_host = content.max(0.0).round() as usize;
+                }
+                set_model(&self.search_rows, rows);
+                // Replacing the sections' rows always (their tiles are models of their own).
+                self.launchpad_rows.set_vec(sections);
             }
             PopMode::Menu => {
                 window.set_mode(4);
@@ -1592,7 +1755,7 @@ impl Ctx {
         let choice = {
             let panel = self.pop.search.borrow();
             let text = self.pop.state.borrow().search_text.clone();
-            if self.pop.state.borrow().mode != Some(PopMode::Search) {
+            if !self.pop.search_active() {
                 return;
             }
             panel.choose_row(index.unwrap_or_else(|| panel.selected()), &text)
@@ -1613,11 +1776,95 @@ impl Ctx {
 
     /// ↑ (`-1`) / ↓ (`1`) in the search panel: the suggestion panel's own step (wraps).
     fn search_step(&self, delta: i32) {
-        if self.pop.state.borrow().mode != Some(PopMode::Search) {
+        if !self.pop.search_active() {
             return;
         }
         let _ = self.pop.search.borrow_mut().step(delta);
         self.pop.render(self.vm.borrow().tabs());
+    }
+
+    /// The new-tab button or ⌘T: opens the Launchpad over the current page, or closes it when
+    /// it is the open one ([`launchpad::launchpad_toggle`]). Opening ends address editing and
+    /// replaces any other panel: one at a time. It needs no tab and writes nothing.
+    fn toggle_launchpad(&self) {
+        let open = self.pop.state.borrow().mode;
+        match launchpad::launchpad_toggle(open) {
+            launchpad::LaunchpadToggle::Close => self.pop.close(),
+            launchpad::LaunchpadToggle::Open => {
+                self.leave_editing();
+                self.pop.open_launchpad(self.vm.borrow().tabs());
+            }
+        }
+    }
+
+    /// A click on tile `tile` of section `section` of the Launchpad: the panel closes, then an
+    /// open tab is switched to and every other tile opens in a new tab after the active one
+    /// ([`launchpad::tile_action`]); the page under the panel is never navigated.
+    fn launchpad_tile(&self, section: i32, tile: i32) {
+        let action = {
+            let st = self.pop.state.borrow();
+            if st.mode != Some(PopMode::Launchpad) {
+                return;
+            }
+            let (Ok(si), Ok(ti)) = (usize::try_from(section), usize::try_from(tile)) else {
+                return;
+            };
+            let Some(s) = st.launchpad.sections.get(si) else {
+                return;
+            };
+            let Some(t) = s.shown(st.launchpad.expanded[s.kind.index()]).get(ti) else {
+                return;
+            };
+            launchpad::tile_action(t)
+        };
+        match action {
+            SearchAction::Nothing => {}
+            SearchAction::Switch(id) => {
+                self.pop.close();
+                self.act(|m| m.activate_tab(id));
+            }
+            SearchAction::NewTab(text) => {
+                self.pop.close();
+                self.act(|m| m.open_in_new_tab(&text));
+            }
+        }
+    }
+
+    /// "Daha fazla" / "Daha az" of section `section`: grows or shrinks it in place.
+    fn launchpad_more(&self, section: i32) {
+        {
+            let mut st = self.pop.state.borrow_mut();
+            if st.mode != Some(PopMode::Launchpad) {
+                return;
+            }
+            let Some(kind) = usize::try_from(section)
+                .ok()
+                .and_then(|i| st.launchpad.sections.get(i))
+                .filter(|s| s.can_expand())
+                .map(|s| s.kind.index())
+            else {
+                return;
+            };
+            st.launchpad.expanded[kind] = !st.launchpad.expanded[kind];
+        }
+        self.pop.render(self.vm.borrow().tabs());
+    }
+
+    /// The dots menu's "Sponsorlu kısayollar" switch: the same `newtab.show_sponsored` setting
+    /// as the Customize sheet, stored through the settings worker.
+    fn launchpad_toggle_sponsored(&self) {
+        if self.pop.state.borrow().mode != Some(PopMode::Launchpad) {
+            return;
+        }
+        self.newtab.toggle(5);
+        let on = self.newtab.state.borrow().prefs.sponsored;
+        self.pop.set_sponsored(on, self.vm.borrow().tabs());
+    }
+
+    /// The dots menu's "Ayarlar…": closes the panel and opens the settings window (⌘,).
+    fn launchpad_settings(&self) {
+        self.pop.close();
+        (self.sink)(Command::ShowSettings(None));
     }
 
     /// A click on a group tile (`group` is its index, -1 for the "+N" tile):
@@ -1861,8 +2108,8 @@ impl Ctx {
         match row.action {
             panels::MenuAction::Separator => return,
             panels::MenuAction::NewTab => {
-                self.pop.close();
-                self.act(ViewModel::new_tab);
+                // "New tab" opens the Launchpad (replacing the menu), like the button and ⌘T.
+                self.toggle_launchpad();
                 return;
             }
             panels::MenuAction::NewWindow => {
@@ -2160,6 +2407,16 @@ fn wire_pop(window: &PopWindow, ctx: &Ctx) {
     let c = ctx.clone();
     window.on_toggle_search(move || c.toggle_search());
     let c = ctx.clone();
+    window.on_launchpad_tile(move |section, tile| c.launchpad_tile(section, tile));
+    let c = ctx.clone();
+    window.on_launchpad_more(move |section| c.launchpad_more(section));
+    let c = ctx.clone();
+    window.on_launchpad_toggle_sponsored(move || c.launchpad_toggle_sponsored());
+    let c = ctx.clone();
+    window.on_launchpad_settings(move || c.launchpad_settings());
+    let c = ctx.clone();
+    window.on_toggle_launchpad(move || c.toggle_launchpad());
+    let c = ctx.clone();
     window.on_toggle_history(move || {
         let vm = c.vm.borrow();
         c.pop.toggle(PopMode::History, vm.tabs());
@@ -2255,6 +2512,8 @@ impl Shell {
         let shield_modes = Rc::new(VecModel::<ShieldModeItem>::default());
         let search_rows = Rc::new(VecModel::<SuggestRow>::default());
         pop_window.set_search_rows(ModelRc::from(search_rows.clone()));
+        let launchpad_rows = Rc::new(VecModel::<LaunchpadSection>::default());
+        pop_window.set_launchpad_sections(ModelRc::from(launchpad_rows.clone()));
         let ask_suggest: Rc<dyn Fn(Request)> = Rc::new(on_suggest);
         pop_window.set_shield_domains(ModelRc::from(shield_domains.clone()));
         pop_window.set_shield_modes(ModelRc::from(shield_modes.clone()));
@@ -2284,6 +2543,12 @@ impl Shell {
                 group_rows: Vec::new(),
                 shield: None,
                 search_text: String::new(),
+                launchpad: LaunchpadState {
+                    data: launchpad::LaunchpadData::default(),
+                    sections: Vec::new(),
+                    expanded: [false; 4],
+                    sponsored: Prefs::default().sponsored,
+                },
             })),
             history_rows,
             download_rows,
@@ -2296,6 +2561,7 @@ impl Shell {
                 seq_base + SEARCH_SEQ_OFFSET,
             ))),
             search_rows,
+            launchpad_rows,
             search_ask: ask_suggest.clone(),
             picker: Rc::new(RefCell::new(None)),
             icons: Rc::new(RefCell::new(IconCache::default())),
@@ -2395,7 +2661,7 @@ impl Shell {
         window.on_newtab_image_refused(move |note| nt.image_refused(&note));
 
         let c = ctx.clone();
-        window.on_new_tab(move || c.act(ViewModel::new_tab));
+        window.on_new_tab(move || c.toggle_launchpad());
         let c = ctx.clone();
         window.on_back(move || c.act(ViewModel::back));
         let c = ctx.clone();
@@ -2655,7 +2921,9 @@ impl Shell {
     /// The Customize sheet's settings changed (the `newtab.*` settings and `appearance.mode`):
     /// the page and the sheet show them.
     pub fn set_newtab_prefs(&self, prefs: Prefs) {
+        let sponsored = prefs.sponsored;
         self.newtab.set_prefs(prefs);
+        self.pop.set_sponsored(sponsored, self.vm.borrow().tabs());
     }
 
     /// How the Customize sheet stores a setting (`write(key, value)`, called on the UI thread)
@@ -2737,6 +3005,7 @@ impl Shell {
             }
             panels::Reply::Shield { tab, info } => self.pop.on_shield(tab, info, vm.tabs()),
             panels::Reply::NewTab(data) => self.newtab.on_reply(data),
+            panels::Reply::Launchpad(data) => self.pop.on_launchpad(data, vm.tabs()),
             panels::Reply::ImportSources(sources) => {
                 self.pop.on_import_sources(sources, vm.tabs());
             }

@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 and task 25 at the final build; M3 24 done; M5 approved, M5a, M5b, M5c, M5d, M5e1, M5e2 and M5e3 done (M5 local work done; Dokploy hosting later), release build done 2026-11-18, now N (38a and 38b done; 39a, 39b, 39c next), M6 37d measurement with the user (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
+Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 and task 25 at the final build; M3 24 done; M5 approved, M5a, M5b, M5c, M5d, M5e1, M5e2 and M5e3 done (M5 local work done; Dokploy hosting later), release build done 2026-11-18, now N (38a, 38b and 39a done; 39b, 39c next), M6 37d measurement with the user (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -197,6 +197,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-18: D3d ticked (all D3d sub-steps were done). One release build made (`scripts/run-cef.sh --release --build-only`, bundle at `target/cef-app/Oxira.app`). Next: M6 37d measurement in the running app; the user does the clicks.
 - 2026-11-18: N 38a done: `menu_mac.rs` installs Oxira, Edit and Window menus from inside the running loop (replacing winit's default); Cmd+Q calls `quit_app` instead of `terminate:`. 7 checks passed, 819 tests. Not tried in the running app yet. Next: 38b.
 - 2026-11-18: N 38b done: a fourth navigation pill button (`icons/fit.svg`, force-added because `.gitignore` `Icon?` matches `icons/` on macOS) zooms the window with the standard macOS `performZoom`; pill width 103 -> 132 in shell.slint, chrome_native.rs and groups.rs. 7 checks passed, 920 tests. Not clicked in the running app yet. Next: 39a.
+- 2026-11-18: N 39a done: new-tab button, Cmd+T and the dots-menu New tab toggle a Launchpad panel (`launchpad.rs`, PopMode::Launchpad, overlay mode 9) over the current tab: search, open tabs, frequent sites, reading list, sponsored tiles behind a switch. 7 checks passed, 931 tests. Not seen on screen yet. Next: 39b.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -296,7 +297,7 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 ## N: macOS fixes and new-tab panel (opened by the user on 2026-11-18; task ids match `.apex/tasks/` files, not M4 38/39)
 - [x] 38a. macOS main menu so Cmd+Q, Cmd+H, Cmd+M and edit shortcuts work (user: "macOS turslari calismiyor") (check: 7 checks) — worker: heavy
 - [x] 38b. Fit-to-screen button in the navigation pill (user: "Sadece buton") (check: 7 checks + layout tests) — worker: focused
-- [ ] 39a. New-tab button and Cmd+T open a Tahoe-style panel over the current tab (mockup `.apex/tasks/39/mockup.html`, approved; user: "arkada yotuube gorunmeye devam edecek bu sekmenin ustune gelecek") (check: 7 checks + panel tests) — worker: heavy
+- [x] 39a. New-tab button and Cmd+T open a Tahoe-style panel over the current tab (mockup `.apex/tasks/39/mockup.html`, approved; user: "arkada yotuube gorunmeye devam edecek bu sekmenin ustune gelecek") (check: 7 checks + panel tests) — worker: heavy
 - [ ] 39b. Remove the old new tab page; startup with no tabs opens the panel (user: "Kaldırılsın") (check: 7 checks) — worker: heavy
 - [ ] 39c. Remove the round search pill from the top bar; Cmd+K opens the new-tab panel; merge the search panel into it (user: "evet", 2026-11-18) (check: 7 checks + layout tests) — worker: heavy
 
