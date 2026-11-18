@@ -3,6 +3,15 @@
 //!
 //! Nothing here touches the network or sends data anywhere. Filter lists come
 //! in as text, counters live in memory on this device only.
+//!
+//! Cosmetic filtering (hiding the gaps blocked ads leave) is part of the
+//! request policy: [`PrivacyEngine`] answers with CSS selectors from the same
+//! lists, per page host, and for the class and id names a page reports. It
+//! is as local as the rest: no network, nothing stored. Only element-hiding
+//! selectors are used: no scriptlets (`injected_script`), no procedural
+//! filters. A site whose privacy mode is `off` gets no hiding, like no
+//! blocking. Selectors are checked before they leave ([`safe_selector`]) and
+//! their number is capped ([`MAX_HIDE_SELECTORS`], [`MAX_GENERIC_SELECTORS`]).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -13,7 +22,9 @@ use std::sync::{Mutex, RwLock};
 use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
-use engine_api::{RequestDecision, RequestPolicy, ResourceRequest, ResourceType, ViewId};
+use engine_api::{
+    CosmeticHiding, RequestDecision, RequestPolicy, ResourceRequest, ResourceType, ViewId,
+};
 use thiserror::Error;
 use url::Url;
 
@@ -126,6 +137,68 @@ pub struct PrivacyEngine {
 /// and the map is full, the host with the fewest blocks makes room, so heavy
 /// hitters stay while the memory stays bounded.
 pub const MAX_HOSTS_PER_VIEW: usize = 50;
+
+/// Most host-specific selectors returned for one page.
+pub const MAX_HIDE_SELECTORS: usize = 5000;
+
+/// Most generic selectors returned for one report of class and id names.
+pub const MAX_GENERIC_SELECTORS: usize = 2000;
+
+/// Longest selector accepted, in bytes.
+const MAX_SELECTOR_LEN: usize = 1000;
+
+/// Whether a selector from a list is safe to put in front of `{` in a style
+/// rule of a page: no `{`, `}`, `;`, `<`, comment markers or control
+/// characters (so no backslash-newline either), and no open string, bracket
+/// or trailing backslash that could swallow the rest of the rule or the
+/// next one. Procedural and scriptlet syntax never reaches here (the lists
+/// keep those apart).
+#[must_use]
+pub fn safe_selector(selector: &str) -> bool {
+    if selector.trim().is_empty()
+        || selector.len() > MAX_SELECTOR_LEN
+        || selector.contains("/*")
+        || selector.contains("*/")
+        || selector
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '{' | '}' | '<' | ';'))
+    {
+        return false;
+    }
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut depth: i32 = 0;
+    for c in selector.chars() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else {
+            match c {
+                '"' | '\'' => quote = Some(c),
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                _ => {}
+            }
+            if depth < 0 {
+                return false;
+            }
+        }
+    }
+    !escaped && quote.is_none() && depth == 0
+}
+
+/// Keeps the safe selectors, sorted, at most `cap`.
+fn clean_selectors(selectors: impl IntoIterator<Item = String>, cap: usize) -> Vec<String> {
+    let mut out: Vec<String> = selectors.into_iter().filter(|s| safe_selector(s)).collect();
+    out.sort_unstable();
+    out.truncate(cap);
+    out
+}
 
 fn normalize_host(host: &str) -> String {
     host.trim().trim_end_matches('.').to_ascii_lowercase()
@@ -334,8 +407,8 @@ impl PrivacyEngine {
     }
 }
 
-impl RequestPolicy for PrivacyEngine {
-    fn decide(&self, request: &ResourceRequest) -> RequestDecision {
+impl PrivacyEngine {
+    fn decide_counted(&self, request: &ResourceRequest) -> RequestDecision {
         let verdict = self.check(request);
         if verdict.decision == RequestDecision::Block {
             self.total.fetch_add(1, Ordering::Relaxed);
@@ -347,6 +420,52 @@ impl RequestPolicy for PrivacyEngine {
             }
         }
         verdict.decision
+    }
+}
+
+impl PrivacyEngine {
+    /// Whether the page at `page` gets cosmetic filtering: an `http` or
+    /// `https` URL with a host whose mode is not `off`.
+    fn cosmetic_allowed(&self, page: &url::Url) -> bool {
+        matches!(page.scheme(), "http" | "https")
+            && page
+                .host_str()
+                .is_some_and(|h| self.site_mode(h) != PrivacyMode::Off)
+    }
+}
+
+impl RequestPolicy for PrivacyEngine {
+    fn decide(&self, request: &ResourceRequest) -> RequestDecision {
+        self.decide_counted(request)
+    }
+
+    fn cosmetic_hiding(&self, page: &url::Url) -> Option<CosmeticHiding> {
+        if !self.cosmetic_allowed(page) {
+            return None;
+        }
+        let res = self.engine_read().url_cosmetic_resources(page.as_str());
+        let mut exceptions: Vec<String> = res.exceptions.into_iter().collect();
+        exceptions.sort_unstable();
+        Some(CosmeticHiding {
+            hide_selectors: clean_selectors(res.hide_selectors, MAX_HIDE_SELECTORS),
+            exceptions,
+            generichide: res.generichide,
+        })
+    }
+
+    fn generic_hiding(&self, page: &url::Url, classes: &[String], ids: &[String]) -> Vec<String> {
+        if !self.cosmetic_allowed(page) {
+            return Vec::new();
+        }
+        let engine = self.engine_read();
+        let res = engine.url_cosmetic_resources(page.as_str());
+        if res.generichide {
+            return Vec::new();
+        }
+        clean_selectors(
+            engine.hidden_class_id_selectors(classes, ids, &res.exceptions),
+            MAX_GENERIC_SELECTORS,
+        )
     }
 }
 
@@ -727,6 +846,143 @@ mod tests {
         }
         assert_eq!(e.blocked_total(), 4000);
         assert_eq!(e.blocked_for(ViewId(1)), 4000);
+    }
+
+    const COSMETIC: &str = "example.com##.ad-slot\n##.banner-ad\n###top-ad\n\
+example.com#@#.banner-ad\nexample.com##div[data-ad]\n";
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn host_rules_apply_to_their_host_only() {
+        let e = PrivacyEngine::from_lists(&[COSMETIC]);
+        let hit = e.cosmetic_hiding(&u("https://example.com/page")).unwrap();
+        assert!(hit.hide_selectors.contains(&".ad-slot".to_owned()));
+        assert!(hit.hide_selectors.contains(&"div[data-ad]".to_owned()));
+        assert!(hit.exceptions.contains(&".banner-ad".to_owned()));
+        assert!(!hit.generichide);
+        let other = e.cosmetic_hiding(&u("https://other.test/")).unwrap();
+        assert!(!other.hide_selectors.contains(&".ad-slot".to_owned()));
+    }
+
+    #[test]
+    fn generic_selectors_follow_reported_names_and_exceptions() {
+        let e = PrivacyEngine::from_lists(&[COSMETIC]);
+        let other = u("https://other.test/");
+        assert_eq!(
+            e.generic_hiding(&other, &names(&["banner-ad", "x"]), &names(&["top-ad"])),
+            vec!["#top-ad".to_owned(), ".banner-ad".to_owned()]
+        );
+        assert!(
+            e.generic_hiding(&other, &names(&["unknown"]), &[])
+                .is_empty()
+        );
+        // `example.com#@#.banner-ad` excepts the generic rule there.
+        let ex = u("https://example.com/");
+        assert_eq!(
+            e.generic_hiding(&ex, &names(&["banner-ad"]), &names(&["top-ad"])),
+            vec!["#top-ad".to_owned()]
+        );
+    }
+
+    #[test]
+    fn generichide_stops_generic_selectors() {
+        let e = PrivacyEngine::from_lists(&["##.banner-ad\n@@||quiet.test^$generichide\n"]);
+        let quiet = u("https://quiet.test/");
+        assert!(e.cosmetic_hiding(&quiet).unwrap().generichide);
+        assert!(
+            e.generic_hiding(&quiet, &names(&["banner-ad"]), &[])
+                .is_empty()
+        );
+        assert_eq!(
+            e.generic_hiding(&u("https://loud.test/"), &names(&["banner-ad"]), &[]),
+            vec![".banner-ad".to_owned()]
+        );
+    }
+
+    #[test]
+    fn mode_off_hides_nothing() {
+        let e = PrivacyEngine::from_lists(&[COSMETIC]);
+        e.set_site_mode("example.com", PrivacyMode::Off);
+        let page = u("https://example.com/");
+        assert!(e.cosmetic_hiding(&page).is_none());
+        assert!(
+            e.generic_hiding(&page, &names(&["banner-ad"]), &[])
+                .is_empty()
+        );
+        e.clear_site_mode("example.com");
+        e.set_default_mode(PrivacyMode::Off);
+        let other = u("https://other.test/");
+        assert!(e.cosmetic_hiding(&other).is_none());
+        assert!(
+            e.generic_hiding(&other, &names(&["banner-ad"]), &[])
+                .is_empty()
+        );
+        // A site override beats the default.
+        e.set_site_mode("other.test", PrivacyMode::Balanced);
+        assert!(e.cosmetic_hiding(&other).is_some());
+    }
+
+    #[test]
+    fn non_web_pages_get_nothing() {
+        let e = PrivacyEngine::from_lists(&[COSMETIC]);
+        assert!(e.cosmetic_hiding(&u("file:///tmp/a.html")).is_none());
+        assert!(e.cosmetic_hiding(&u("data:text/html,hi")).is_none());
+    }
+
+    #[test]
+    fn unsafe_selectors_are_dropped() {
+        for bad in [
+            "a{color:red}",
+            "a}b",
+            "</style><script>",
+            "a/*x",
+            "a\\\nb",
+            "a\\",
+            "a[href=\"x]",
+            "a)",
+            "a[b",
+            "a;b",
+            "",
+            "   ",
+        ] {
+            assert!(!safe_selector(bad), "{bad:?}");
+        }
+        for good in [
+            ".ad-slot",
+            "div[data-ad=\"x y\"]",
+            "a[href*=\"/ads/\"]",
+            ".w-1\\/2",
+            "#a > .b:not(.c)",
+        ] {
+            assert!(safe_selector(good), "{good:?}");
+        }
+        let e = PrivacyEngine::from_lists(&["example.com##.ok\nexample.com##a[href=\"x\"]\n"]);
+        let hit = e.cosmetic_hiding(&u("https://example.com/")).unwrap();
+        assert!(hit.hide_selectors.iter().all(|s| safe_selector(s)));
+        assert!(hit.hide_selectors.contains(&".ok".to_owned()));
+    }
+
+    #[test]
+    fn selector_counts_are_capped() {
+        let mut list = String::new();
+        for i in 0..(MAX_HIDE_SELECTORS + 50) {
+            list.push_str(&format!("example.com##.s{i}\n"));
+        }
+        let e = PrivacyEngine::from_lists(&[&list]);
+        let hit = e.cosmetic_hiding(&u("https://example.com/")).unwrap();
+        assert_eq!(hit.hide_selectors.len(), MAX_HIDE_SELECTORS);
+        let mut generic = String::new();
+        let mut classes = Vec::new();
+        for i in 0..(MAX_GENERIC_SELECTORS + 50) {
+            generic.push_str(&format!("##.g{i}\n"));
+            classes.push(format!("g{i}"));
+        }
+        let e = PrivacyEngine::from_lists(&[&generic]);
+        let out = e.generic_hiding(&u("https://example.com/"), &classes, &[]);
+        assert_eq!(out.len(), MAX_GENERIC_SELECTORS);
     }
 
     #[test]

@@ -14,9 +14,39 @@ use cef::{
 };
 use engine_api::{EngineEvent, Url, ViewId};
 
+use crate::cosmetic::{self, Report};
 use crate::favicon::{self, FaviconDownload};
 use crate::login_bridge::{self, Message};
 use crate::{Inner, lock};
+
+impl OxiraDisplayHandler {
+    /// A console message that is not the login bridge's: swallowed (1) when it
+    /// is a report of the cosmetic collector, otherwise normal handling (0).
+    /// A report is answered only when its nonce is the one of the view's
+    /// current load; the page address is read from the main frame here.
+    fn on_cosmetic_report(&self, browser: Option<&mut Browser>, text: &str) -> i32 {
+        let nonce = lock(&self.inner.cosmetic_nonces).get(&self.view).cloned();
+        match cosmetic::parse_message(text, nonce.as_deref()) {
+            Report::NotOurs => 0,
+            Report::Ignored => 1,
+            Report::Names { classes, ids } => {
+                let Some(frame) = browser.and_then(|b| b.main_frame()) else {
+                    return 1;
+                };
+                let policy = lock(&self.inner.policy).clone();
+                if let (Some(policy), Some(url)) = (policy, login_bridge::frame_url(&frame))
+                    && cosmetic::should_inject(&url)
+                {
+                    let selectors = policy.generic_hiding(&url, &classes, &ids);
+                    if let Some(script) = cosmetic::append_script(&cosmetic::rules(&selectors)) {
+                        frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+                    }
+                }
+                1
+            }
+        }
+    }
+}
 
 wrap_display_handler! {
     pub struct OxiraDisplayHandler {
@@ -74,10 +104,10 @@ wrap_display_handler! {
             let mut text = message.to_string();
             let nonce = lock(&self.inner.login_nonces).get(&self.view).cloned();
             let parsed = login_bridge::parse_message(&text, nonce.as_deref());
-            zeroize::Zeroize::zeroize(&mut text);
             if parsed == Message::NotOurs {
-                return 0;
+                return self.on_cosmetic_report(browser, &text);
             }
+            zeroize::Zeroize::zeroize(&mut text);
             // The origin comes from the main frame, read here, never from the page.
             let url = browser
                 .and_then(|b| b.main_frame())

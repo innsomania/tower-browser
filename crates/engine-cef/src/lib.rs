@@ -37,6 +37,12 @@
 //! the policy installed with `set_request_policy` (see `request_handler`);
 //! blocked requests are cancelled and reported as `ResourceBlocked`.
 //!
+//! Cosmetic hiding: with a policy installed, the main frame of web pages (also
+//! in private and protected views) gets one style element that hides what
+//! the policy names (the gaps blocked ads leave), see `cosmetic`. The page
+//! reports its class and id names through the console for the generic rules;
+//! those reports are swallowed like the login bridge's.
+//!
 //! Dangerous sites: every main-frame navigation goes through the guard
 //! installed with `set_navigation_guard` (`RequestHandler::on_before_browse`,
 //! see `request_handler`). A dangerous one is cancelled before any request and
@@ -77,6 +83,7 @@ mod client;
 mod command_handler;
 mod context_menu;
 mod context_menu_handler;
+mod cosmetic;
 mod dev_tools;
 mod display_handler;
 mod download_handler;
@@ -151,6 +158,9 @@ pub(crate) struct Inner {
     /// Nonce of the login bridge script in each view's current page (see
     /// `login_bridge`); a view without an entry has no script.
     pub(crate) login_nonces: Mutex<HashMap<ViewId, String>>,
+    /// Nonce of the cosmetic collector script in each view's current page
+    /// (see `cosmetic`); a view without an entry has no collector.
+    pub(crate) cosmetic_nonces: Mutex<HashMap<ViewId, String>>,
     downloads: Mutex<download_handler::Downloads>,
     pub(crate) slots: Mutex<resource::Slots>,
     pub(crate) policy: Mutex<Option<Arc<dyn RequestPolicy>>>,
@@ -190,6 +200,7 @@ impl Inner {
             lock(&self.known).remove(view);
             lock(&self.error_pages).remove(view);
             lock(&self.login_nonces).remove(view);
+            lock(&self.cosmetic_nonces).remove(view);
             lock(&self.gate).forget(*view);
             lock(&self.slots).remove(*view);
         }
@@ -223,6 +234,7 @@ impl CefShared {
             windows: Mutex::new(windows::Registry::default()),
             permissions: Mutex::new(permissions::Requests::default()),
             login_nonces: Mutex::new(HashMap::new()),
+            cosmetic_nonces: Mutex::new(HashMap::new()),
             downloads: Mutex::new(download_handler::Downloads::default()),
             slots: Mutex::new(resource::Slots::default()),
             policy: Mutex::new(None),

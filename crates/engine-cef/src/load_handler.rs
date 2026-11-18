@@ -5,7 +5,7 @@ use std::sync::Arc;
 use cef::{Browser, CefString, Errorcode, Frame, ImplFrame, LoadHandler, TransitionType, *};
 use engine_api::{EngineEvent, Url, ViewId};
 
-use crate::{Inner, error_page, lock, login_bridge};
+use crate::{Inner, cosmetic, error_page, lock, login_bridge};
 
 fn main_frame_url(frame: &Frame) -> Option<Url> {
     Url::parse(&CefString::from(&frame.url()).to_string()).ok()
@@ -24,6 +24,40 @@ impl OxiraLoadHandler {
         let script = login_bridge::bridge_script(&nonce);
         lock(&self.inner.login_nonces).insert(self.view, nonce);
         frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+    }
+}
+
+impl OxiraLoadHandler {
+    /// Cosmetic hiding for a main frame at `url`: puts the host rules into the
+    /// page (once; a style element that exists is kept) and, at the end of
+    /// the load (`finished`), starts the collector of class and id names with
+    /// a new nonce. At the start of a load the old nonce is dropped first, so
+    /// reports of the previous page are ignored. Nothing is injected without
+    /// a policy or for a page that gets no hiding.
+    fn inject_cosmetic(&self, frame: &Frame, url: &Url, finished: bool) {
+        if !finished {
+            lock(&self.inner.cosmetic_nonces).remove(&self.view);
+        }
+        let policy = lock(&self.inner.policy).clone();
+        let Some(policy) = policy.filter(|_| cosmetic::should_inject(url)) else {
+            lock(&self.inner.cosmetic_nonces).remove(&self.view);
+            return;
+        };
+        let Some(hiding) = policy.cosmetic_hiding(url) else {
+            lock(&self.inner.cosmetic_nonces).remove(&self.view);
+            return;
+        };
+        if let Some(script) = cosmetic::host_script(&cosmetic::rules(&hiding.hide_selectors)) {
+            frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+        }
+        if finished && !hiding.generichide {
+            let nonce = login_bridge::new_nonce();
+            let script = cosmetic::collector_script(&nonce);
+            lock(&self.inner.cosmetic_nonces).insert(self.view, nonce);
+            frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+        } else if finished {
+            lock(&self.inner.cosmetic_nonces).remove(&self.view);
+        }
     }
 }
 
@@ -70,6 +104,7 @@ wrap_load_handler! {
                     pages.remove(&self.view);
                 }
                 drop(pages);
+                self.inject_cosmetic(frame, &url, false);
                 self.inner.emit(EngineEvent::LoadStarted { view: self.view, url });
             }
         }
@@ -91,6 +126,7 @@ wrap_load_handler! {
                     .is_some_and(|failed| url.scheme() == "data" || url == *failed);
                 if !hidden {
                     self.inject_login_bridge(frame, &url);
+                    self.inject_cosmetic(frame, &url, true);
                     self.inner.emit(EngineEvent::LoadFinished { view: self.view, url });
                 }
             }

@@ -689,6 +689,34 @@ pub enum RequestDecision {
 pub trait RequestPolicy: Send + Sync {
     /// Called synchronously for every subresource; must be fast.
     fn decide(&self, request: &ResourceRequest) -> RequestDecision;
+
+    /// CSS selectors to hide on the page at `page` (the gaps blocked ads
+    /// leave). `None` (the default) means nothing is hidden. Must be fast,
+    /// must not use the network and must not store anything about the page.
+    fn cosmetic_hiding(&self, _page: &Url) -> Option<CosmeticHiding> {
+        None
+    }
+
+    /// Selectors for the generic rules that match the class and id names a
+    /// page at `page` uses. `classes` and `ids` are names without `.` / `#`.
+    /// The default returns nothing. Same limits as [`Self::cosmetic_hiding`]:
+    /// fast, no network, nothing stored.
+    fn generic_hiding(&self, _page: &Url, _classes: &[String], _ids: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// What to hide on one page, from [`RequestPolicy::cosmetic_hiding`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CosmeticHiding {
+    /// CSS selectors specific to the page's host, each to be hidden with
+    /// `display: none !important`. Already checked to be safe inside a rule.
+    pub hide_selectors: Vec<String>,
+    /// Class and id selectors the page's host excepts from generic rules;
+    /// kept by the engine only to ask for generic selectors again.
+    pub exceptions: Vec<String>,
+    /// The page opted out of generic hiding: do not report class/id names.
+    pub generichide: bool,
 }
 
 /// Decides whether opening a page in a view's main frame must be stopped and
