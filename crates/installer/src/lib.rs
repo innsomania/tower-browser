@@ -43,7 +43,8 @@
 //!   CLI has no default destination.
 //! * [`install`], [`prepare`] and [`apply`] run their unpack/swap steps on the calling thread;
 //!   callers (the in-app update in `ui-shell`) run them off the UI thread.
-//! * The installer window with a progress bar (M5e3) is not built.
+//! * The installer window (progress, error with retry, opens the app; crate `installer-app`) is
+//!   built, but it has not been run for real yet; that happens at the final build.
 
 mod cli;
 mod swap;

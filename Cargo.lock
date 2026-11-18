@@ -3215,6 +3215,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "installer-app"
+version = "0.1.0"
+dependencies = [
+ "core-update",
+ "installer",
+ "slint",
+ "slint-build",
+ "tokio",
+]
+
+[[package]]
 name = "io-lifetimes"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

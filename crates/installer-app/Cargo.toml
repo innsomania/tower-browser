@@ -1,0 +1,33 @@
+[package]
+name = "installer-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Not `[lints] workspace = true`: the code Slint generates for the window uses `unsafe`, so the
+# package-wide `forbid` cannot hold. The hand-written code keeps the ban: `src/lib.rs` forbids it
+# and `src/main.rs` denies it except for the generated module.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[[bin]]
+name = "installer-app"
+path = "src/main.rs"
+
+[dependencies]
+core-update.workspace = true
+installer = { path = "../installer" }
+slint = { version = "1.18.1" }
+tokio.workspace = true
+
+[dev-dependencies]
+installer = { path = "../installer", features = ["test-support"] }
+tokio = { workspace = true, features = ["net", "io-util"] }
+
+[build-dependencies]
+slint-build = "1.18.1"

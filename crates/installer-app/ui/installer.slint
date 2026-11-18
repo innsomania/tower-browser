@@ -1,0 +1,99 @@
+import { Palette } from "std-widgets.slint";
+
+// Phase of the installer window; set from Rust (`display` in src/lib.rs).
+export enum Phase { working, failed, finished }
+
+// Colors copied from the shell theme (ui-shell/ui/theme.slint), light and dark from the system.
+global Look {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> page: dark ? #141417 : #f5f5f7;
+    out property <color> text: dark ? #f5f5f7 : #1d1d1f;
+    out property <color> text-secondary: dark ? #f5f5f799 : #1d1d1f99;
+    out property <color> track: dark ? #ffffff29 : #0000001a;
+    out property <color> accent: dark ? #ffffff : #1d1d1f;
+    out property <color> accent-on: dark ? #000000 : #ffffff;
+    out property <color> error: dark ? #ff6b60 : #c0392b;
+}
+
+component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    callback clicked();
+    width: 104px;
+    height: 32px;
+    border-radius: 16px;
+    background: root.primary ? Look.accent : Look.track;
+    Text {
+        text: root.label;
+        color: root.primary ? Look.accent-on : Look.text;
+        font-size: 13px;
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component InstallerWindow inherits Window {
+    in property <string> product;
+    in property <Phase> phase: Phase.working;
+    in property <string> status;
+    in property <float> fraction;
+    callback retry();
+    callback open-app();
+    callback quit();
+
+    title: root.product;
+    width: 380px;
+    height: 170px;
+    background: Look.page;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+        alignment: center;
+
+        Text {
+            text: root.product;
+            color: Look.text;
+            font-size: 17px;
+            font-weight: 600;
+        }
+        Text {
+            text: root.status;
+            color: root.phase == Phase.failed ? Look.error : Look.text-secondary;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            height: 6px;
+            border-radius: 3px;
+            background: Look.track;
+            Rectangle {
+                x: 0;
+                width: parent.width * Math.clamp(root.fraction, 0, 1);
+                height: parent.height;
+                border-radius: 3px;
+                background: root.phase == Phase.failed ? Look.error : Look.accent;
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: end;
+            height: 32px;
+            if root.phase == Phase.failed: PillButton {
+                label: "Try again";
+                primary: true;
+                clicked => { root.retry(); }
+            }
+            if root.phase == Phase.finished: PillButton {
+                label: "Open";
+                primary: true;
+                clicked => { root.open-app(); }
+            }
+            if root.phase != Phase.working: PillButton {
+                label: "Quit";
+                clicked => { root.quit(); }
+            }
+        }
+    }
+}
