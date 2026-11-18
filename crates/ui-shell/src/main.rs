@@ -50,6 +50,13 @@
 //! interactive (mouse and keyboard). Its worker (`panels::spawn_worker`, on the core thread) reads
 //! the history and polls the downloads; private and protected windows only show a note there.
 //!
+//! The round search pill and ⌘K (⌘L still edits the address) open the search panel (`PopMode::Search`) in that same
+//! overlay window: the page area is dimmed (a click on it, Esc or ⌘K again closes) and a Spotlight-style card lists
+//! open tabs, bookmarks, history, the engine's suggestions and a "go to / search" row in one list, with the rows,
+//! limits, debounce and stale-answer dropping of the address suggestions (`suggest::Panel`, a second instance
+//! on the same worker). ↑/↓ select, Enter or a click switches to an open tab or opens the row in a NEW tab after
+//! the active one. Like the address field it needs a tab and is otherwise the same in private and protected windows.
+//!
 //! The settings window (`settings_ui`, `settings_worker`, `ui/settings.slint`, rules in `settings_logic`) is its own
 //! normal window, one for the whole app: Cmd+, or the dots menu's "Settings…" opens it, a second time brings it
 //! forward; Esc does not close it, the red button does. It has a sidebar (General, Privacy, Site permissions,

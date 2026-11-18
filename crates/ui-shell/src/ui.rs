@@ -11,7 +11,7 @@ use engine_api::Favicon;
 
 use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
 use crate::settings_logic::Section;
-use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind};
+use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind, SearchAction};
 use crate::theme::{Palette, Rgba};
 use crate::view_model::{
     Command, GroupListKind, GroupListRow, LoginOfferView, PermissionPromptView, TabId, TabView,
@@ -25,6 +25,12 @@ slint::include_modules!();
 /// `ui/shell.slint`. A private window's navigation pill starts this much
 /// further right.
 pub const PRIVATE_MARKER_SPACE: f64 = 76.0;
+
+/// The search panel's sequence numbers start this far above the window's base
+/// (see [`Panel::with_seq_base`]): the address field's panel counts up from the
+/// base and never gets near it, so the worker's answers are never taken by the
+/// wrong panel.
+const SEARCH_SEQ_OFFSET: u64 = 1 << 31;
 
 /// Handle to the shell: owns the window, the suggestion panel's window, the
 /// history / downloads panel's window and the view-model.
@@ -101,6 +107,8 @@ struct PopState {
     /// The shield popover: the tab it shows and what the worker last said.
     /// Set while `mode` is [`PopMode::Shield`].
     shield: Option<ShieldState>,
+    /// What the search panel's field holds (empty while it is closed or untouched).
+    search_text: String,
 }
 
 /// What the shield popover knows.
@@ -130,6 +138,13 @@ struct Pop {
     group_rows: Rc<VecModel<GroupRowItem>>,
     shield_domains: Rc<VecModel<ShieldDomainItem>>,
     shield_modes: Rc<VecModel<ShieldModeItem>>,
+    /// The search panel's rows: a second [`Panel`] (its sequence numbers differ from the
+    /// address field's), so `suggest` ranks, merges and drops stale answers for both.
+    search: Rc<RefCell<Panel>>,
+    search_rows: Rc<VecModel<SuggestRow>>,
+    /// Asks the suggestion worker for answers about the search text (the same worker
+    /// the address field uses).
+    search_ask: Rc<dyn Fn(Request)>,
     /// The native CSV file chooser.
     picker: Rc<RefCell<Option<FilePicker>>>,
     icons: Rc<RefCell<IconCache>>,
@@ -191,9 +206,13 @@ impl Pop {
                 _ => None,
             }
         };
+        // Any panel starts with a fresh search panel (nothing typed, no rows, answers
+        // still on their way dropped).
+        self.reset_search();
         if let Some(window) = self.window.upgrade() {
             window.set_query(SharedString::default());
             window.set_clear_step(0);
+            window.set_search_query(SharedString::default());
         }
         if stop_shield {
             (self.ask)(panels::Request::Shield(None));
@@ -208,6 +227,8 @@ impl Pop {
         if let Some(window) = self.window.upgrade() {
             if mode == PopMode::History && panels::history_available(self.state.borrow().private) {
                 window.invoke_focus_search();
+            } else if mode == PopMode::Search {
+                window.invoke_focus_spotlight();
             } else {
                 window.invoke_focus_panel();
             }
@@ -215,8 +236,82 @@ impl Pop {
         self.set_main_open(true);
     }
 
+    /// Forgets the search panel's text and rows; answers for the old text are dropped.
+    fn reset_search(&self) {
+        self.search.borrow_mut().close();
+        self.state.borrow_mut().search_text.clear();
+    }
+
+    /// ⌘K or the search pill: opens the search panel (the caller checked
+    /// [`panels::search_toggle`] and closed the address field).
+    fn open_search(&self, tabs: &[TabView]) {
+        self.open(PopMode::Search, tabs);
+    }
+
+    /// The search field changed: the panel rebuilds its rows at once from the open tabs
+    /// (history, bookmarks and the web follow from the worker). Empty text shows the hint.
+    fn search_edited(&self, text: &str, vm: &ViewModel) {
+        if self.state.borrow().mode != Some(PopMode::Search) {
+            return;
+        }
+        self.state.borrow_mut().search_text = text.to_owned();
+        let request = self
+            .search
+            .borrow_mut()
+            .type_text(text, vm.tabs(), vm.active_id(), now_ms());
+        if let Some(request) = request {
+            (self.search_ask)(request);
+        }
+        self.render(vm.tabs());
+    }
+
+    /// The tabs changed (titles, icons, closed tabs): the open search panel's rows follow them.
+    fn sync_search(&self, vm: &ViewModel) {
+        if self.state.borrow().mode != Some(PopMode::Search) {
+            return;
+        }
+        self.search
+            .borrow_mut()
+            .refresh(vm.tabs(), vm.active_id(), now_ms());
+        self.render(vm.tabs());
+    }
+
+    /// An answer of the suggestion worker for the search panel; false when it is for
+    /// older text or not for this panel.
+    fn search_reply(&self, reply: Reply, vm: &ViewModel) -> bool {
+        let (tabs, active) = (vm.tabs(), vm.active_id());
+        let changed = match reply {
+            Reply::History {
+                seq,
+                entries,
+                bookmarks,
+                engine,
+            } => self.search.borrow_mut().on_history(
+                seq,
+                Local {
+                    entries,
+                    bookmarks,
+                    engine,
+                },
+                tabs,
+                active,
+                now_ms(),
+            ),
+            Reply::Web { seq, items } => {
+                self.search
+                    .borrow_mut()
+                    .on_web(seq, items, tabs, active, now_ms())
+            }
+        };
+        if changed && self.state.borrow().mode == Some(PopMode::Search) {
+            self.render(tabs);
+        }
+        changed
+    }
+
     /// Hides the panel (also when it is already closed: harmless).
     fn close(&self) {
+        self.reset_search();
         let was_open = {
             let mut st = self.state.borrow_mut();
             st.groups = None;
@@ -675,6 +770,31 @@ impl Pop {
                     .collect();
                 set_model(&self.shield_modes, modes);
             }
+            PopMode::Search => {
+                window.set_mode(8);
+                window.set_note(SharedString::default());
+                let search = self.search.borrow();
+                window.set_search_hint(SharedString::from(
+                    if panels::search_shows_hint(&st.search_text) {
+                        panels::SEARCH_HINT
+                    } else {
+                        ""
+                    },
+                ));
+                window.set_search_placeholder(SharedString::from(panels::SEARCH_PLACEHOLDER));
+                window.set_search_selected(i32::try_from(search.selected()).unwrap_or(0));
+                let mut cache = self.icons.borrow_mut();
+                let mut used = Vec::new();
+                let rows: Vec<SuggestRow> = search
+                    .rows()
+                    .iter()
+                    .map(|r| suggest_row(r, &mut cache, &mut used))
+                    .collect();
+                cache.images.retain(|k, _| used.contains(k));
+                drop(cache);
+                rows_for_host = rows.len();
+                set_model(&self.search_rows, rows);
+            }
             PopMode::Menu => {
                 window.set_mode(4);
                 window.set_note(SharedString::default());
@@ -946,6 +1066,60 @@ impl Ctx {
         self.pop.sync_permission_prompt(&self.vm.borrow());
         self.pop.sync_login_prompt(&self.vm.borrow());
         self.pop.sync_groups(&self.vm.borrow());
+        self.pop.sync_search(&self.vm.borrow());
+    }
+
+    /// ⌘K or the round search pill: opens the search panel, or closes it when it is the
+    /// open one ([`panels::search_toggle`]). Opening ends address editing (and so hides
+    /// the address suggestion window) and replaces any other panel: one at a time.
+    fn toggle_search(&self) {
+        let (open, has_tab) = {
+            let vm = self.vm.borrow();
+            (self.pop.state.borrow().mode, vm.active_id().is_some())
+        };
+        match panels::search_toggle(open, has_tab) {
+            panels::SearchToggle::Close => self.pop.close(),
+            panels::SearchToggle::Open => {
+                self.leave_editing();
+                self.pop.open_search(self.vm.borrow().tabs());
+            }
+            panels::SearchToggle::Nothing => {}
+        }
+    }
+
+    /// Enter or a click on a row of the search panel (`index`, or the selected row for
+    /// `None`): the panel closes, then an open tab is switched to and every other row
+    /// opens in a new tab after the active one ([`crate::suggest::search_action`]).
+    fn search_choose(&self, index: Option<usize>) {
+        let choice = {
+            let panel = self.pop.search.borrow();
+            let text = self.pop.state.borrow().search_text.clone();
+            if self.pop.state.borrow().mode != Some(PopMode::Search) {
+                return;
+            }
+            panel.choose_row(index.unwrap_or_else(|| panel.selected()), &text)
+        };
+        let action = crate::suggest::search_action(choice);
+        match action {
+            SearchAction::Nothing => {}
+            SearchAction::Switch(id) => {
+                self.pop.close();
+                self.act(|m| m.activate_tab(id));
+            }
+            SearchAction::NewTab(text) => {
+                self.pop.close();
+                self.act(|m| m.open_in_new_tab(&text));
+            }
+        }
+    }
+
+    /// ↑ (`-1`) / ↓ (`1`) in the search panel: the suggestion panel's own step (wraps).
+    fn search_step(&self, delta: i32) {
+        if self.pop.state.borrow().mode != Some(PopMode::Search) {
+            return;
+        }
+        let _ = self.pop.search.borrow_mut().step(delta);
+        self.pop.render(self.vm.borrow().tabs());
     }
 
     /// A click on a group tile (`group` is its index, -1 for the "+N" tile):
@@ -1478,6 +1652,16 @@ fn wire_pop(window: &PopWindow, ctx: &Ctx) {
     let c = ctx.clone();
     window.on_shield_settings(move || c.shield_settings());
     let c = ctx.clone();
+    window.on_search_edited(move |text| c.pop.search_edited(&text, &c.vm.borrow()));
+    let c = ctx.clone();
+    window.on_search_pick(move |index| c.search_choose(usize::try_from(index).ok()));
+    let c = ctx.clone();
+    window.on_search_step(move |delta| c.search_step(delta));
+    let c = ctx.clone();
+    window.on_search_enter(move || c.search_choose(None));
+    let c = ctx.clone();
+    window.on_toggle_search(move || c.toggle_search());
+    let c = ctx.clone();
     window.on_toggle_history(move || {
         let vm = c.vm.borrow();
         c.pop.toggle(PopMode::History, vm.tabs());
@@ -1562,6 +1746,9 @@ impl Shell {
         pop_window.set_group_rows(ModelRc::from(group_rows.clone()));
         let shield_domains = Rc::new(VecModel::<ShieldDomainItem>::default());
         let shield_modes = Rc::new(VecModel::<ShieldModeItem>::default());
+        let search_rows = Rc::new(VecModel::<SuggestRow>::default());
+        pop_window.set_search_rows(ModelRc::from(search_rows.clone()));
+        let ask_suggest: Rc<dyn Fn(Request)> = Rc::new(on_suggest);
         pop_window.set_shield_domains(ModelRc::from(shield_domains.clone()));
         pop_window.set_shield_modes(ModelRc::from(shield_modes.clone()));
         pop_window.set_login_rows(ModelRc::from(login_rows.clone()));
@@ -1589,6 +1776,7 @@ impl Shell {
                 groups: None,
                 group_rows: Vec::new(),
                 shield: None,
+                search_text: String::new(),
             })),
             history_rows,
             download_rows,
@@ -1597,6 +1785,11 @@ impl Shell {
             group_rows,
             shield_domains,
             shield_modes,
+            search: Rc::new(RefCell::new(Panel::with_seq_base(
+                seq_base + SEARCH_SEQ_OFFSET,
+            ))),
+            search_rows,
+            search_ask: ask_suggest.clone(),
             picker: Rc::new(RefCell::new(None)),
             icons: Rc::new(RefCell::new(IconCache::default())),
             ask: Rc::new(on_panels),
@@ -1611,7 +1804,7 @@ impl Shell {
             panel: panel.clone(),
             rows: suggest_rows,
             icons: Rc::new(RefCell::new(IconCache::default())),
-            ask: Rc::new(on_suggest),
+            ask: ask_suggest,
             host: Rc::new(RefCell::new(None)),
         };
         let vm = Rc::new(RefCell::new(ViewModel::new()));
@@ -1780,6 +1973,8 @@ impl Shell {
         let c = ctx.clone();
         window.on_show_logins(move || c.open_logins());
         let c = ctx.clone();
+        window.on_show_search(move || c.toggle_search());
+        let c = ctx.clone();
         window.on_show_import_menu(move || c.toggle_menu());
         let c = ctx.clone();
         window.on_show_shield(move || c.toggle_shield());
@@ -1909,6 +2104,11 @@ impl Shell {
     pub fn suggest_reply(&self, reply: Reply) {
         let vm = self.vm.borrow();
         let (tabs, active) = (vm.tabs(), vm.active_id());
+        // The search panel's answers carry its own sequence numbers: the address
+        // field's panel drops them, and this one takes them.
+        if self.pop.search_reply(reply.clone(), &vm) {
+            return;
+        }
         let changed = match reply {
             Reply::History {
                 seq,
@@ -2052,6 +2252,7 @@ impl Shell {
         t.set_accent_ring(color(p.accent_ring));
         t.set_pop(color(p.pop));
         t.set_pop_border(color(p.pop_border));
+        t.set_dim(color(p.dim));
     }
 
     /// Whether native views draw the band and the glass under this surface
@@ -2127,6 +2328,7 @@ impl Shell {
         self.pop.sync_permission_prompt(&self.vm.borrow());
         self.pop.sync_login_prompt(&self.vm.borrow());
         self.pop.sync_groups(&self.vm.borrow());
+        self.pop.sync_search(&self.vm.borrow());
     }
 
     /// Tells the native host when the active page entered or left full screen.

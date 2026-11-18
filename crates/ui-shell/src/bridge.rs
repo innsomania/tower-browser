@@ -350,6 +350,12 @@ async fn execute(
             Some(window) => handle.open_tab_in(window, "", true).await.map(|_| ()),
             None => handle.open_tab("", true).await.map(|_| ()),
         },
+        // After the active tab (the strip puts a new tab there); `clean` and the search
+        // engine rules of `open_tab` are the same ones `navigate` uses.
+        Command::OpenInNewTab(input) => match window {
+            Some(window) => handle.open_tab_in(window, &input, true).await.map(|_| ()),
+            None => handle.open_tab(&input, true).await.map(|_| ()),
+        },
         Command::NewWindow { private } => handle.new_window(private).await.map(|_| ()),
         Command::CloseWindow => match window {
             Some(window) => handle.close_window(window).await,

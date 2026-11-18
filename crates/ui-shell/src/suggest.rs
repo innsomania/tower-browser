@@ -1,4 +1,5 @@
-//! The address-bar suggestion panel, without Slint: which rows it shows and in
+//! The suggestion rows of the address bar's panel and of the search panel (⌘K,
+//! `PopMode::Search`), without Slint: which rows they show and in
 //! what order, how rows from different sources are merged and de-duplicated,
 //! what ↑/↓ and Enter do, and the background worker that fetches history and
 //! web suggestions.
@@ -21,6 +22,16 @@
 //! panel drops an answer whose number is not the latest ([`Panel::on_history`],
 //! [`Panel::on_web`]). The worker ([`spawn_worker`]) keeps at most one web
 //! request in flight and cancels it when newer text arrives.
+//!
+//! Two panels use all of this: the address field's (a [`Panel`] whose rows
+//! decide what Enter does in the current tab) and the search panel's (a second
+//! [`Panel`] with its own sequence numbers, so an answer meant for one is never
+//! taken by the other). The ranking, merging, limits, debounce and the
+//! `search.suggestions` setting are the same code for both. They differ only in
+//! what a chosen row does: [`search_action`] switches to an open tab, and opens
+//! everything else in a NEW tab, so the search panel never replaces the page the
+//! user is on. The worker only reads history and bookmarks and asks the engine's
+//! suggestions, the same in every kind of window; nothing here writes anything.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -92,6 +103,31 @@ pub enum Choice {
     Open(String),
     /// Switch to this open tab.
     Switch(TabId),
+}
+
+/// What choosing a row of the search panel does ([`search_action`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchAction {
+    /// Switch to this open tab.
+    Switch(TabId),
+    /// Open this address or search text in a new tab after the active one.
+    NewTab(String),
+    /// Nothing to do (a row without text).
+    Nothing,
+}
+
+/// What Enter or a click on a row of the search panel does: an open tab row
+/// switches to that tab; every other row (go to the address, search the web, a
+/// bookmark, a history page, a web suggestion) opens in a NEW tab after the
+/// active one, because the search panel opens from any page and must not
+/// replace it. Blank text does nothing.
+#[must_use]
+pub fn search_action(choice: Choice) -> SearchAction {
+    match choice {
+        Choice::Switch(id) => SearchAction::Switch(id),
+        Choice::Open(text) if text.trim().is_empty() => SearchAction::Nothing,
+        Choice::Open(text) => SearchAction::NewTab(text.trim().to_owned()),
+    }
 }
 
 /// A request for the worker: answers for `text`, tagged with `seq`.
@@ -1312,6 +1348,56 @@ mod tests {
         );
         p.step(1);
         assert_eq!(p.choose("ignored"), Choice::Open("wikipedia".into()));
+    }
+
+    #[test]
+    fn the_search_panel_switches_to_tabs_and_opens_the_rest_in_a_new_tab() {
+        let (p, _) = panel_with("wiki", &["wikipedia"]);
+        // Row 0 is the first row (search), 1 an open tab, 2 history, 3 a web suggestion.
+        assert_eq!(
+            search_action(p.choose_row(0, "wiki")),
+            SearchAction::NewTab("wiki".into())
+        );
+        assert_eq!(
+            search_action(p.choose_row(1, "wiki")),
+            SearchAction::Switch(2)
+        );
+        assert_eq!(
+            search_action(p.choose_row(2, "wiki")),
+            SearchAction::NewTab("https://wikimedia.org/".into())
+        );
+        assert_eq!(
+            search_action(p.choose_row(3, "wiki")),
+            SearchAction::NewTab("wikipedia".into())
+        );
+        // Blank text never opens anything.
+        assert_eq!(
+            search_action(Choice::Open("  ".into())),
+            SearchAction::Nothing
+        );
+        assert_eq!(
+            search_action(Choice::Open(" rust ".into())),
+            SearchAction::NewTab("rust".into())
+        );
+    }
+
+    #[test]
+    fn the_search_panel_shows_no_rows_for_empty_text_and_drops_old_answers() {
+        let tabs = [tab(2, "Wikipedia", "https://en.wikipedia.org/")];
+        let mut p = Panel::with_seq_base(1 << 31);
+        // Empty text: no rows, no request.
+        assert!(p.type_text("  ", &tabs, Some(1), NOW).is_none());
+        assert!(p.rows().is_empty());
+        assert!(!p.is_open());
+        // An answer for the first text is dropped once more text was typed.
+        let first = p.type_text("wi", &tabs, Some(1), NOW).unwrap();
+        let second = p.type_text("wiki", &tabs, Some(1), NOW).unwrap();
+        assert!(second.seq > first.seq);
+        assert!(!p.on_web(first.seq, vec!["old".into()], &tabs, Some(1), NOW));
+        assert!(p.on_web(second.seq, vec!["wikipedia".into()], &tabs, Some(1), NOW));
+        // Emptying the text clears the rows again (the hint shows).
+        assert!(p.type_text("", &tabs, Some(1), NOW).is_none());
+        assert!(p.rows().is_empty());
     }
 
     #[test]

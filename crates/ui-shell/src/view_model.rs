@@ -311,6 +311,10 @@ fn color_of(key: &str) -> [u8; 3] {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     NewTab,
+    /// Open `input` (an address or search words, the same rules as Enter in the
+    /// address field) in a NEW tab right after the active one, and show it. The
+    /// search panel's rows use it, so Spotlight never replaces the page you are on.
+    OpenInNewTab(String),
     CloseTab(TabId),
     ActivateTab(TabId),
     Navigate {
@@ -759,6 +763,17 @@ impl ViewModel {
 
     pub fn new_tab(&mut self) -> Vec<Command> {
         vec![Command::NewTab]
+    }
+
+    /// A row of the search panel (a page, a bookmark, a history entry, the
+    /// "go to / search" row or a web suggestion): opens `text` in a new tab after
+    /// the active one. Empty text, or a window without a tab, does nothing.
+    pub fn open_in_new_tab(&mut self, text: &str) -> Vec<Command> {
+        let input = text.trim();
+        if input.is_empty() || self.active.is_none() {
+            return Vec::new();
+        }
+        vec![Command::OpenInNewTab(input.to_owned())]
     }
 
     /// ⌘N (`private` false) or ⌘⇧N: a new window.
@@ -1290,6 +1305,21 @@ mod tests {
         assert_eq!(vm.active_id(), Some(3));
         assert_eq!(vm.address(), "https://c.test/");
         assert_eq!(vm.tabs().len(), 3);
+    }
+
+    #[test]
+    fn open_in_new_tab_needs_text_and_a_tab() {
+        let mut vm = ViewModel::new();
+        assert!(vm.open_in_new_tab("rust").is_empty(), "no tab: nothing");
+        open(&mut vm, 1, "https://a.test/", true);
+        assert!(vm.open_in_new_tab("  ").is_empty());
+        assert_eq!(
+            vm.open_in_new_tab("  rust lang "),
+            vec![Command::OpenInNewTab("rust lang".to_owned())]
+        );
+        // The current tab and its address are left alone.
+        assert_eq!(vm.active_id(), Some(1));
+        assert_eq!(vm.address(), "https://a.test/");
     }
 
     #[test]

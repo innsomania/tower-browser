@@ -671,6 +671,17 @@ export component PopWindow inherits Window {
     in property <string> shield-note;
     in property <[ShieldDomainItem]> shield-domains;
     in property <[ShieldModeItem]> shield-modes;
+    // Search panel (mode 8, ⌘K): the overlay is the whole page area, dimmed by `Theme.dim`
+    // (a click on it closes the panel), with a card in the upper part. The rows are the
+    // suggestion rows (src/suggest.rs), the hint line shows while nothing is typed, the card's
+    // geometry is `layout::search_card` in src/panels.rs (width 600 capped by the window
+    // minus 20 px each side, top 14 % of the area but at least 24 px, rows 48 px, at most 8,
+    // field 52 px, hint 44 px, 8 px under the rows, never taller than the area leaves room for).
+    in property <[SuggestRow]> search-rows;
+    in property <int> search-selected: 0;
+    in property <string> search-hint;
+    in property <string> search-placeholder;
+    in-out property <string> search-query;
     in-out property <string> query;
     // 0 nothing, 1 choosing the range, 2 asking to confirm it.
     in-out property <int> clear-step: 0;
@@ -709,6 +720,13 @@ export component PopWindow inherits Window {
     callback shield-pick(int);
     callback shield-settings();
     callback open-settings();
+    // Search panel: the field's text changed; a click on a row (its index); ↑ (-1) / ↓ (1)
+    // and Enter (the selected row); ⌘K again closes it.
+    callback search-edited(string);
+    callback search-pick(int);
+    callback search-step(int);
+    callback search-enter();
+    callback toggle-search();
     // Esc or a click outside (the save prompt then counts as "Not now").
     callback dismiss();
     // The same shortcut again (⌘Y or ⌘⌥L) closes it.
@@ -722,6 +740,20 @@ export component PopWindow inherits Window {
     }
     public function focus-panel() {
         keys.focus();
+    }
+    public function focus-spotlight() {
+        spotlight.focus();
+        spotlight.select-all();
+    }
+    // The keyboard selection of the search panel scrolls into view (rows are 48 px).
+    changed search-selected => {
+        if (root.search-selected >= 0) {
+            if (root.search-selected * 48px < -search-flick.content-y) {
+                search-flick.content-y = -(root.search-selected * 48px);
+            } else if ((root.search-selected + 1) * 48px > -search-flick.content-y + search-flick.height) {
+                search-flick.content-y = -((root.search-selected + 1) * 48px - search-flick.height);
+            }
+        }
     }
     // The dots menu's keyboard selection scrolls into view when the menu is taller than the window.
     changed menu-selected-y => {
@@ -737,10 +769,12 @@ export component PopWindow inherits Window {
     // One rounded surface, like the suggestion panel's: the theme's solid glass
     // color underneath, the `pop` tint over it and the `pop-border` edge.
     Rectangle {
+        visible: root.mode != 8;
         background: (Theme.native && !Theme.reduce-transparency) ? Theme.glass-solid.with-alpha(0.6) : Theme.glass-solid;
         border-radius: 20px;
     }
     Rectangle {
+        visible: root.mode != 8;
         background: Theme.reduce-transparency ? transparent : Theme.pop;
         border-radius: 20px;
         border-width: 1px;
@@ -763,6 +797,22 @@ export component PopWindow inherits Window {
             }
             if (root.mode == 6 && (event.text == Key.Return || event.text == "\n")) {
                 root.groups-enter();
+                return accept;
+            }
+            if (root.mode == 8 && event.text == Key.UpArrow) {
+                root.search-step(-1);
+                return accept;
+            }
+            if (root.mode == 8 && event.text == Key.DownArrow) {
+                root.search-step(1);
+                return accept;
+            }
+            if (root.mode == 8 && (event.text == Key.Return || event.text == "\n")) {
+                root.search-enter();
+                return accept;
+            }
+            if (root.mode == 8 && event.modifiers.meta && (event.text == "k" || event.text == "K")) {
+                root.toggle-search();
                 return accept;
             }
             if (root.mode == 4 && event.text == Key.UpArrow) {
@@ -1658,6 +1708,133 @@ export component PopWindow inherits Window {
             }
         }
 
+        // ---------------------------------------------------- search panel
+        Rectangle {
+            visible: root.mode == 8;
+            // The dimmed page area: a click anywhere outside the card closes the panel.
+            Rectangle {
+                background: Theme.dim;
+                TouchArea { clicked => { root.dismiss(); } }
+            }
+            card := Rectangle {
+                property <int> shown: min(root.search-rows.length, 8);
+                property <length> top-y: max(parent.height * 14%, 24px);
+                property <length> wanted: 52px + (self.shown == 0 ? 44px : self.shown * 48px) + 8px;
+                width: min(600px, max(parent.width - 40px, 0px));
+                x: max((parent.width - self.width) / 2, 0px);
+                y: self.top-y;
+                height: min(self.wanted, max(parent.height - self.top-y - 20px, 52px + 48px + 8px));
+                // A TouchArea under the content keeps clicks on the card from closing the panel.
+                TouchArea { }
+                Rectangle {
+                    background: (Theme.native && !Theme.reduce-transparency) ? Theme.glass-solid.with-alpha(0.6) : Theme.glass-solid;
+                    border-radius: 22px;
+                }
+                Rectangle {
+                    background: Theme.reduce-transparency ? transparent : Theme.pop;
+                    border-radius: 22px;
+                    border-width: 1px;
+                    border-color: Theme.pop-border;
+                }
+                VerticalLayout {
+                    padding: 8px;
+                    padding-top: 0px;
+                    Rectangle {
+                        height: 52px;
+                        Image {
+                            source: @image-url("icons/search.svg");
+                            colorize: Theme.text-secondary;
+                            image-fit: contain;
+                            width: 16px;
+                            height: 16px;
+                            x: 14px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        spotlight := TextInput {
+                            x: 40px;
+                            width: parent.width - 40px - 14px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            font-size: 16px;
+                            color: Theme.text;
+                            selection-background-color: Theme.accent;
+                            selection-foreground-color: Theme.accent-on;
+                            single-line: true;
+                            text <=> root.search-query;
+                            edited => { root.search-edited(self.text); }
+                        }
+                        if root.search-query == "" : Text {
+                            text: root.search-placeholder;
+                            color: Theme.text-secondary;
+                            font-size: 16px;
+                            x: 40px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.search-rows.length == 0 : Rectangle {
+                        height: 44px;
+                        Text {
+                            text: root.search-hint;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            x: 14px;
+                            width: parent.width - 28px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    search-flick := Flickable {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: start;
+                            for entry[i] in root.search-rows : Rectangle {
+                                height: 48px;
+                                border-radius: 12px;
+                                background: i == root.search-selected ? Theme.accent : (search-area.has-hover ? Theme.accent-soft : transparent);
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 12px;
+                                    spacing: 12px;
+                                    SuggestIcon {
+                                        item: entry;
+                                        on: i == root.search-selected;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 1px;
+                                        Text {
+                                            text: entry.title;
+                                            color: i == root.search-selected ? Theme.accent-on : Theme.text;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            overflow: elide;
+                                        }
+                                        if entry.subtitle != "" : Text {
+                                            text: entry.subtitle;
+                                            color: i == root.search-selected ? Theme.accent-on.with-alpha(0.75) : Theme.text-secondary;
+                                            font-size: 11px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    Text {
+                                        text: entry.hint;
+                                        color: i == root.search-selected ? Theme.accent-on.with-alpha(0.75) : Theme.text-secondary;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: right;
+                                    }
+                                }
+                                search-area := TouchArea { clicked => { root.search-pick(i); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // ------------------------------------------------------- dots menu
         VerticalLayout {
             visible: root.mode == 4;
@@ -1905,6 +2082,8 @@ export component ShellWindow inherits Window {
     callback show-import-menu();
     // The right pill's shield: opens (or closes) the shield popover.
     callback show-shield();
+    // The round search pill or ⌘K: the search panel (src/panels.rs `PopMode::Search`).
+    callback show-search();
     // Esc while the history / downloads panel is open (and the main window has the keyboard).
     callback dismiss-pop();
     // The key button: list the saved logins of the page.
@@ -2007,7 +2186,9 @@ export component ShellWindow inherits Window {
                     return accept;
                 }
                 if (event.text == "y" || event.text == "Y") { root.show-history(); return accept; }
-                if (event.text == "l" || event.text == "k") { root.start-edit(); return accept; }
+                // ⌘L starts address editing; ⌘K opens the search panel (a second one closes it).
+                if (event.text == "l") { root.start-edit(); return accept; }
+                if (event.text == "k" || event.text == "K") { root.show-search(); return accept; }
                 if (event.modifiers.alt && (event.text == "b" || event.text == "B" || event.text == "∫")) {
                     root.start-bookmarks();
                     return accept;
@@ -2325,12 +2506,13 @@ export component ShellWindow inherits Window {
             }
         }
 
-        // Round search pill (left of the island) and new-tab pill (right).
+        // Round search pill (left of the island: opens the search panel, like ⌘K) and
+        // new-tab pill (right).
         RoundPill {
             x: root.island-x - 44px;
             y: 10px;
             glyph: @image-url("icons/search.svg");
-            clicked => { root.start-edit(); }
+            clicked => { root.show-search(); }
         }
         RoundPill {
             x: root.island-x + root.island-w + 6px;

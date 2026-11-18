@@ -1126,6 +1126,9 @@ mod imp {
         parent: Retained<NSWindow>,
         content: Retained<NSView>,
         child: Retained<NSWindow>,
+        /// The blur under the panel: the whole window, except for the search panel, whose
+        /// window is the dimmed page area and whose blur sits under its card only.
+        glass: Retained<NSVisualEffectView>,
         /// The panel showing and how many downloads it lists; `None` means hidden.
         shown: Cell<Option<(PopMode, usize)>>,
         events: PopEvents,
@@ -1155,10 +1158,28 @@ mod imp {
 
     fn pop_reposition(shared: &PopShared) {
         if let Some((mode, rows)) = shared.shown.get() {
-            shared
-                .child
-                .setFrame_display(pop_frame(shared, mode, rows), true);
+            let frame = pop_frame(shared, mode, rows);
+            shared.child.setFrame_display(frame, true);
             shared.child.invalidateShadow();
+            if mode == PopMode::Search {
+                // The blur only under the card (`panels::layout::search_card`).
+                let card = panels::layout::search_card(frame.size.width, frame.size.height, rows);
+                shared
+                    .glass
+                    .setAutoresizingMask(NSAutoresizingMaskOptions::empty());
+                shared.glass.setFrame(NSRect::new(
+                    NSPoint::new(card.left, frame.size.height - card.top - card.height),
+                    NSSize::new(card.width, card.height),
+                ));
+            } else {
+                shared.glass.setAutoresizingMask(
+                    NSAutoresizingMaskOptions::ViewWidthSizable
+                        | NSAutoresizingMaskOptions::ViewHeightSizable,
+                );
+                shared
+                    .glass
+                    .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), frame.size));
+            }
         }
     }
 
@@ -1261,6 +1282,7 @@ mod imp {
             parent: parent.clone(),
             content,
             child,
+            glass: g.view.clone(),
             shown: Cell::new(None),
             events,
         });
