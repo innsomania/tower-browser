@@ -1,4 +1,4 @@
-//! The Launchpad panel (the new-tab button and ⌘T, [`PopMode::Launchpad`]): the rules behind
+//! The Launchpad panel (the new-tab button, ⌘T and ⌘K, [`PopMode::Launchpad`]): the rules behind
 //! it without any window.
 //!
 //! The panel opens ON TOP of the current tab (the page below stays loaded and visible, dimmed)
@@ -15,7 +15,8 @@
 //! A section without items is not shown. Private and protected windows never show "Öneriler",
 //! "Yer imleri" or "Sponsorlu" (nothing from the history or the bookmarks, no sponsors); they keep the field, the open tabs and the typed results.
 //! "Sponsorlu" also needs the `newtab.show_sponsored` setting on. Typed text replaces the
-//! sections with the search panel's result list (`suggest::Panel`).
+//! sections with the search result list (`suggest::Panel`: open tabs, bookmarks, history, the
+//! engine's suggestions and a first "go to / search the web" row).
 //!
 //! What a tile does ([`tile_action`]): an open tab is switched to; every other tile opens in a
 //! NEW tab after the active one, so the page under the panel is never navigated. Opening the
@@ -26,7 +27,7 @@
 //! ([`auto_open`]): at startup with a blank tab, after the last tab was closed (the core
 //! opens a blank one), and when switching to an existing blank tab. Esc or a click outside
 //! closes it and it stays closed until the next change. It never opens by itself in page
-//! full screen, nor without a tab (a window without a tab only gets it from the button or ⌘T).
+//! full screen, nor without a tab (a window without a tab only gets it from the button, ⌘T or ⌘K).
 
 use app_core::{Bookmark, HistoryEntry};
 use engine_api::Favicon;
@@ -44,6 +45,14 @@ pub const MAX_ROWS: usize = 3;
 pub const SECTION_MAX: usize = COLS * MAX_ROWS;
 /// The field's placeholder.
 pub const PLACEHOLDER: &str = "Ara ya da adres yaz";
+/// The dim line shown while a search finds no row.
+pub const HINT: &str = "Search tabs, bookmarks, history and the web";
+
+/// Whether the field holds text to search for (else the sections show).
+#[must_use]
+pub fn is_typed(text: &str) -> bool {
+    !text.trim().is_empty()
+}
 /// The small label under a sponsored tile.
 pub const SPONSORED_LABEL: &str = "Sponsorlu";
 /// The link that grows a section.
@@ -612,16 +621,28 @@ mod tests {
     }
 
     #[test]
-    fn the_button_and_cmd_t_open_close_and_replace() {
+    fn the_button_cmd_t_and_cmd_k_open_close_and_replace() {
         assert_eq!(launchpad_toggle(None), LaunchpadToggle::Open);
         assert_eq!(
             launchpad_toggle(Some(PopMode::Launchpad)),
             LaunchpadToggle::Close
         );
-        for other in [PopMode::Search, PopMode::Menu, PopMode::History] {
+        for other in [
+            PopMode::Shield,
+            PopMode::Menu,
+            PopMode::History,
+            PopMode::Groups,
+        ] {
             assert_eq!(launchpad_toggle(Some(other)), LaunchpadToggle::Open);
         }
         // No tab is needed: the rule takes no tab argument at all.
+    }
+
+    #[test]
+    fn typed_text_switches_to_the_results() {
+        assert!(!is_typed("") && !is_typed("   "));
+        assert!(is_typed("rust"));
+        assert!(!HINT.is_empty());
     }
 
     #[test]

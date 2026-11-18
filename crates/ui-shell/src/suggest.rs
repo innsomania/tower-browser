@@ -1,5 +1,5 @@
-//! The suggestion rows of the address bar's panel and of the search panel (⌘K,
-//! `PopMode::Search`), without Slint: which rows they show and in
+//! The suggestion rows of the address bar's panel and of the Launchpad's typed results (⌘K,
+//! `PopMode::Launchpad`), without Slint: which rows they show and in
 //! what order, how rows from different sources are merged and de-duplicated,
 //! what ↑/↓ and Enter do, and the background worker that fetches history and
 //! web suggestions.
@@ -24,12 +24,12 @@
 //! request in flight and cancels it when newer text arrives.
 //!
 //! Two panels use all of this: the address field's (a [`Panel`] whose rows
-//! decide what Enter does in the current tab) and the search panel's (a second
+//! decide what Enter does in the current tab) and the Launchpad's (a second
 //! [`Panel`] with its own sequence numbers, so an answer meant for one is never
 //! taken by the other). The ranking, merging, limits, debounce and the
 //! `search.suggestions` setting are the same code for both. They differ only in
 //! what a chosen row does: [`search_action`] switches to an open tab, and opens
-//! everything else in a NEW tab, so the search panel never replaces the page the
+//! everything else in a NEW tab, so the Launchpad never replaces the page the
 //! user is on. The worker only reads history and bookmarks and asks the engine's
 //! suggestions, the same in every kind of window; nothing here writes anything.
 
@@ -105,7 +105,7 @@ pub enum Choice {
     Switch(TabId),
 }
 
-/// What choosing a row of the search panel does ([`search_action`]).
+/// What choosing a typed result row of the Launchpad does ([`search_action`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchAction {
     /// Switch to this open tab.
@@ -116,10 +116,10 @@ pub enum SearchAction {
     Nothing,
 }
 
-/// What Enter or a click on a row of the search panel does: an open tab row
+/// What Enter or a click on a typed result row of the Launchpad does: an open tab row
 /// switches to that tab; every other row (go to the address, search the web, a
 /// bookmark, a history page, a web suggestion) opens in a NEW tab after the
-/// active one, because the search panel opens from any page and must not
+/// active one, because the Launchpad opens from any page and must not
 /// replace it. Blank text does nothing.
 #[must_use]
 pub fn search_action(choice: Choice) -> SearchAction {
@@ -163,7 +163,7 @@ pub enum Reply {
 }
 
 /// Where the panel sits in the window, in logical pixels (`design/tokens.md`
-/// search panel; the row height and paddings are mirrored in `ui/shell.slint`).
+/// Launchpad's results; the row height and paddings are mirrored in `ui/shell.slint`).
 pub mod layout {
     /// Distance of the panel's top edge from the window's top edge.
     pub const TOP: f64 = 84.0;

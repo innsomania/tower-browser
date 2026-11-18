@@ -313,7 +313,7 @@ pub enum Command {
     NewTab,
     /// Open `input` (an address or search words, the same rules as Enter in the
     /// address field) in a NEW tab right after the active one, and show it. The
-    /// search panel's rows use it, so Spotlight never replaces the page you are on.
+    /// Launchpad's rows use it, so it never replaces the page you are on.
     OpenInNewTab(String),
     CloseTab(TabId),
     ActivateTab(TabId),
@@ -438,8 +438,8 @@ pub struct ViewModel {
     /// True while the user has typed in the address bar and not yet submitted
     /// or switched tab; updates then do not overwrite the text.
     address_edited: bool,
-    /// The island shows the address field (click on the title, Cmd+L, search
-    /// pill, Cmd+K). While it does, updates never replace the text.
+    /// The island shows the address field (click on the title, Cmd+L,
+    /// bookmarks shortcut). While it does, updates never replace the text.
     editing: bool,
     /// Fixed order of the site groups (see `groups::sync_order`).
     group_order: Vec<String>,

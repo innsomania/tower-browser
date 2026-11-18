@@ -27,7 +27,7 @@
 //! or macOS Low Power Mode is on or the window is not visible (minimized, covered, on another Space; per window,
 //! from `NSWindow.occlusionState`), and starts again when they end (`chrome_native`). Shortcuts: Cmd+, settings window (also the dots menu's "Settings…"; one window for the app, app-wide, see below), Cmd+T new tab, Cmd+W close,
 //! Cmd+N new window, Cmd+Shift+N private window, Cmd+Shift+W close the window (the last one quits; the
-//! window you press it in is the one that acts), Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
+//! window you press it in is the one that acts), Cmd+L address field, Cmd+K Launchpad (like Cmd+T), Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
 //! find bar replaces the island; Enter / Cmd+G next, Shift+Enter / Shift+Cmd+G previous, Esc or ✕
 //! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset, Cmd+P print (system print dialog), Cmd+Option+I or Cmd+Option+J developer tools of the active tab (also the dots menu's "Developer tools" row; disabled in protected windows; right click → Inspect), Cmd+Shift+T reopen the last closed tab, Cmd+D bookmark the page (again: remove the bookmark; the star at the left end of the right pill shows and does the same, dimmed on pages that cannot be bookmarked and in protected windows), Cmd+Option+B address field with the list of all bookmarks (the field emptied shows it too), Cmd+Y history panel (search field, list by day, ✕ per row, "Clear history…"; again closes it), Cmd+Option+L or the download button in the right pill: downloads panel (a ring on the button shows the progress of live downloads; again closes it; Esc, a click on the page or opening the address field closes either panel) (zoom is per site; a badge in the
 //! right pill shows a level other than 100 % and a click on it resets).
@@ -58,19 +58,12 @@
 //! interactive (mouse and keyboard). Its worker (`panels::spawn_worker`, on the core thread) reads
 //! the history and polls the downloads; private and protected windows only show a note there.
 //!
-//! The round search pill and ⌘K (⌘L still edits the address) open the search panel (`PopMode::Search`) in that same
-//! overlay window: the page area is dimmed (a click on it, Esc or ⌘K again closes) and a Spotlight-style card lists
-//! open tabs, bookmarks, history, the engine's suggestions and a "go to / search" row in one list, with the rows,
-//! limits, debounce and stale-answer dropping of the address suggestions (`suggest::Panel`, a second instance
-//! on the same worker). ↑/↓ select, Enter or a click switches to an open tab or opens the row in a NEW tab after
-//! the active one. Like the address field it needs a tab and is otherwise the same in private and protected windows.
-//!
-//! The round new-tab button, ⌘T and the dots menu's "New tab" no longer create a blank tab: they open the Launchpad
+//! The round new-tab button, ⌘T, ⌘K (⌘L still edits the address) and the dots menu's "New tab" no longer create a blank tab: they open the Launchpad
 //! (`PopMode::Launchpad`, `launchpad`) in that same overlay window, ON TOP of the current tab (the page stays loaded
 //! and visible, dimmed, and is never navigated). Its card is opaque (no blur) with a search field, a round "···"
 //! button (the sponsored switch and "Ayarlar…") and sections of icon tiles: most visited sites, bookmarks, open tabs
 //! and (a normal window, `newtab.show_sponsored` on, a non-empty list) sponsored tiles; empty sections are hidden and
-//! "Daha fazla" grows one to three rows. Typed text shows the search panel's result list. An open tab is switched to,
+//! "Daha fazla" grows one to three rows. Typed text shows the search result list. An open tab is switched to,
 //! every other tile or result opens in a NEW tab. A second press of the button or ⌘T, Esc or a click outside closes it.
 //! It works without a tab; private and protected windows only show the field, the open tabs and typed results.
 //!

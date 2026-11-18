@@ -28,7 +28,7 @@ slint::include_modules!();
 /// further right.
 pub const PRIVATE_MARKER_SPACE: f64 = 76.0;
 
-/// The search panel's sequence numbers start this far above the window's base
+/// The Launchpad's search sequence numbers start this far above the window's base
 /// (see [`Panel::with_seq_base`]): the address field's panel counts up from the
 /// base and never gets near it, so the worker's answers are never taken by the
 /// wrong panel.
@@ -119,7 +119,7 @@ struct PopState {
     /// The shield popover: the tab it shows and what the worker last said.
     /// Set while `mode` is [`PopMode::Shield`].
     shield: Option<ShieldState>,
-    /// What the search panel's field holds (empty while it is closed or untouched). The
+    /// What the Launchpad's search field holds (empty while it is closed or untouched). The
     /// Launchpad's field uses the same text and rows.
     search_text: String,
     /// What the Launchpad shows (see `launchpad`).
@@ -162,7 +162,7 @@ struct Pop {
     group_rows: Rc<VecModel<GroupRowItem>>,
     shield_domains: Rc<VecModel<ShieldDomainItem>>,
     shield_modes: Rc<VecModel<ShieldModeItem>>,
-    /// The search panel's rows: a second [`Panel`] (its sequence numbers differ from the
+    /// The Launchpad's search rows: a second [`Panel`] (its sequence numbers differ from the
     /// address field's), so `suggest` ranks, merges and drops stale answers for both.
     search: Rc<RefCell<Panel>>,
     search_rows: Rc<VecModel<SuggestRow>>,
@@ -241,7 +241,7 @@ impl Pop {
                 _ => None,
             }
         };
-        // Any panel starts with a fresh search panel (nothing typed, no rows, answers
+        // Any panel starts with a fresh search (nothing typed, no rows, answers
         // still on their way dropped).
         self.reset_search();
         if let Some(window) = self.window.upgrade() {
@@ -262,8 +262,6 @@ impl Pop {
         if let Some(window) = self.window.upgrade() {
             if mode == PopMode::History && panels::history_available(self.state.borrow().private) {
                 window.invoke_focus_search();
-            } else if mode == PopMode::Search {
-                window.invoke_focus_spotlight();
             } else if mode == PopMode::Launchpad {
                 window.invoke_focus_launchpad();
             } else {
@@ -273,16 +271,10 @@ impl Pop {
         self.set_main_open(true);
     }
 
-    /// Forgets the search panel's text and rows; answers for the old text are dropped.
+    /// Forgets the Launchpad's search text and rows; answers for the old text are dropped.
     fn reset_search(&self) {
         self.search.borrow_mut().close();
         self.state.borrow_mut().search_text.clear();
-    }
-
-    /// ⌘K or the search pill: opens the search panel (the caller checked
-    /// [`panels::search_toggle`] and closed the address field).
-    fn open_search(&self, tabs: &[TabView]) {
-        self.open(PopMode::Search, tabs);
     }
 
     /// The search field changed: the panel rebuilds its rows at once from the open tabs
@@ -302,7 +294,7 @@ impl Pop {
         self.render(vm.tabs());
     }
 
-    /// The tabs changed (titles, icons, closed tabs): the open search panel's rows follow them.
+    /// The tabs changed (titles, icons, closed tabs): the open Launchpad's search rows follow them.
     fn sync_search(&self, vm: &ViewModel) {
         if !self.search_active() {
             // The Launchpad's tiles (open tabs) follow the tabs too.
@@ -317,7 +309,7 @@ impl Pop {
         self.render(vm.tabs());
     }
 
-    /// An answer of the suggestion worker for the search panel; false when it is for
+    /// An answer of the suggestion worker for the Launchpad's search; false when it is for
     /// older text or not for this panel.
     fn search_reply(&self, reply: Reply, vm: &ViewModel) -> bool {
         let (tabs, active) = (vm.tabs(), vm.active_id());
@@ -350,13 +342,9 @@ impl Pop {
         changed
     }
 
-    /// Whether the open panel is one with the search field and result list: the search panel
-    /// or the Launchpad.
+    /// Whether the open panel is the one with the search field and result list: the Launchpad.
     fn search_active(&self) -> bool {
-        matches!(
-            self.state.borrow().mode,
-            Some(PopMode::Search | PopMode::Launchpad)
-        )
+        matches!(self.state.borrow().mode, Some(PopMode::Launchpad))
     }
 
     /// The Launchpad button or ⌘T: opens it (the caller checked [`launchpad::launchpad_toggle`]
@@ -872,40 +860,15 @@ impl Pop {
                     .collect();
                 set_model(&self.shield_modes, modes);
             }
-            PopMode::Search => {
-                window.set_mode(8);
-                window.set_note(SharedString::default());
-                let search = self.search.borrow();
-                window.set_search_hint(SharedString::from(
-                    if panels::search_shows_hint(&st.search_text) {
-                        panels::SEARCH_HINT
-                    } else {
-                        ""
-                    },
-                ));
-                window.set_search_placeholder(SharedString::from(panels::SEARCH_PLACEHOLDER));
-                window.set_search_selected(i32::try_from(search.selected()).unwrap_or(0));
-                let mut cache = self.icons.borrow_mut();
-                let mut used = Vec::new();
-                let rows: Vec<SuggestRow> = search
-                    .rows()
-                    .iter()
-                    .map(|r| suggest_row(r, &mut cache, &mut used))
-                    .collect();
-                cache.images.retain(|k, _| used.contains(k));
-                drop(cache);
-                rows_for_host = rows.len();
-                set_model(&self.search_rows, rows);
-            }
             PopMode::Launchpad => {
                 window.set_mode(9);
                 window.set_note(SharedString::default());
-                let typed = !panels::search_shows_hint(&st.search_text);
+                let typed = launchpad::is_typed(&st.search_text);
                 let search = self.search.borrow();
                 window.set_launchpad_placeholder(SharedString::from(launchpad::PLACEHOLDER));
                 window.set_launchpad_dark(self.main.upgrade().is_some_and(|m| m.get_app_dark()));
                 window.set_launchpad_sponsored(st.launchpad.sponsored);
-                window.set_search_hint(SharedString::from(panels::SEARCH_HINT));
+                window.set_search_hint(SharedString::from(launchpad::HINT));
                 window.set_search_selected(i32::try_from(search.selected()).unwrap_or(0));
                 let mut cache = self.icons.borrow_mut();
                 let mut used = Vec::new();
@@ -1293,25 +1256,7 @@ impl Ctx {
         self.pop.sync_search(&self.vm.borrow());
     }
 
-    /// ⌘K or the round search pill: opens the search panel, or closes it when it is the
-    /// open one ([`panels::search_toggle`]). Opening ends address editing (and so hides
-    /// the address suggestion window) and replaces any other panel: one at a time.
-    fn toggle_search(&self) {
-        let (open, has_tab) = {
-            let vm = self.vm.borrow();
-            (self.pop.state.borrow().mode, vm.active_id().is_some())
-        };
-        match panels::search_toggle(open, has_tab) {
-            panels::SearchToggle::Close => self.pop.close(),
-            panels::SearchToggle::Open => {
-                self.leave_editing();
-                self.pop.open_search(self.vm.borrow().tabs());
-            }
-            panels::SearchToggle::Nothing => {}
-        }
-    }
-
-    /// Enter or a click on a row of the search panel (`index`, or the selected row for
+    /// Enter or a click on a typed result row of the Launchpad (`index`, or the selected row for
     /// `None`): the panel closes, then an open tab is switched to and every other row
     /// opens in a new tab after the active one ([`crate::suggest::search_action`]).
     fn search_choose(&self, index: Option<usize>) {
@@ -1337,7 +1282,7 @@ impl Ctx {
         }
     }
 
-    /// ↑ (`-1`) / ↓ (`1`) in the search panel: the suggestion panel's own step (wraps).
+    /// ↑ (`-1`) / ↓ (`1`) in the Launchpad's results: the suggestion panel's own step (wraps).
     fn search_step(&self, delta: i32) {
         if !self.pop.search_active() {
             return;
@@ -1346,7 +1291,7 @@ impl Ctx {
         self.pop.render(self.vm.borrow().tabs());
     }
 
-    /// The new-tab button or ⌘T: opens the Launchpad over the current page, or closes it when
+    /// The new-tab button, ⌘T or ⌘K: opens the Launchpad over the current page, or closes it when
     /// it is the open one ([`launchpad::launchpad_toggle`]). Opening ends address editing and
     /// replaces any other panel: one at a time. It needs no tab and writes nothing.
     fn toggle_launchpad(&self) {
@@ -1971,8 +1916,6 @@ fn wire_pop(window: &PopWindow, ctx: &Ctx) {
     let c = ctx.clone();
     window.on_search_enter(move || c.search_choose(None));
     let c = ctx.clone();
-    window.on_toggle_search(move || c.toggle_search());
-    let c = ctx.clone();
     window.on_launchpad_tile(move |section, tile| c.launchpad_tile(section, tile));
     let c = ctx.clone();
     window.on_launchpad_more(move |section| c.launchpad_more(section));
@@ -2319,7 +2262,7 @@ impl Shell {
         let c = ctx.clone();
         window.on_show_logins(move || c.open_logins());
         let c = ctx.clone();
-        window.on_show_search(move || c.toggle_search());
+        window.on_show_launchpad(move || c.toggle_launchpad());
         let c = ctx.clone();
         window.on_show_import_menu(move || c.toggle_menu());
         let c = ctx.clone();
@@ -2522,7 +2465,7 @@ impl Shell {
     pub fn suggest_reply(&self, reply: Reply) {
         let vm = self.vm.borrow();
         let (tabs, active) = (vm.tabs(), vm.active_id());
-        // The search panel's answers carry its own sequence numbers: the address
+        // The Launchpad's search answers carry its own sequence numbers: the address
         // field's panel drops them, and this one takes them.
         if self.pop.search_reply(reply.clone(), &vm) {
             return;

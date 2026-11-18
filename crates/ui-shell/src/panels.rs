@@ -45,19 +45,19 @@
 //!   ([`Request::Shield`] / [`Reply::Shield`]) when it opens and again about
 //!   every 500 ms while it is open, and a mode pick runs there too
 //!   ([`Request::SetSiteMode`]: store, then reload the tab);
-//! * the search panel (⌘K or the round search pill, [`PopMode::Search`]): the
-//!   page area is dimmed and a Spotlight-style card in the upper part of the
-//!   window lists open tabs, bookmarks, history, the search engine's suggestions
-//!   and a first "go to / search the web" row in one list. The rows, their
-//!   order, limits, debounce and stale-answer dropping are `suggest`'s ([`crate::suggest::Panel`],
-//!   a second instance next to the address field's); [`search_action`](crate::suggest::search_action)
-//!   decides what a row does (an open tab is switched to, everything else opens in a new tab).
-//!   [`search_available`], [`SEARCH_HINT`] and [`layout::search_card`] are its window-free rules;
-//! * the Launchpad (the new-tab button, ⌘T and the dots menu's "New tab", [`PopMode::Launchpad`]): an
+//! * the Launchpad (the new-tab button, ⌘T, ⌘K and the dots menu's "New tab", [`PopMode::Launchpad`]): an
 //!   OPAQUE centered card over the dimmed current page (which stays loaded; nothing is navigated)
 //!   with a search field and sections of icon tiles (most visited, bookmarks, open tabs,
-//!   sponsored). It opens in every window, also without a tab, a second press of the button or
-//!   ⌘T closes it, and typed text shows the search panel's result list. The sections, privacy
+//!   sponsored). It opens in every window, also without a tab, and a second press of the button,
+//!   ⌘T or ⌘K closes it. Typed text shows the search results: open tabs, bookmarks, history, the
+//!   search engine's suggestions and a first "go to / search the web" row in one list. The rows,
+//!   their order, limits, debounce and stale-answer dropping are `suggest`'s ([`crate::suggest::Panel`]);
+//!   [`search_action`](crate::suggest::search_action) decides what a row does (an open tab is
+//!   switched to, everything else opens in a new tab). The search worker reads history and
+//!   bookmarks and asks the engine's suggestions in normal, private and protected windows alike
+//!   and writes nothing; the row's new tab goes through the same core rules as Enter in the
+//!   address field (`open_tab` cleans the address for a protected window), so a protected window
+//!   gains no new way out. The sections, privacy
 //!   rules and tile actions are `launchpad`'s; its data is read on the worker
 //!   ([`Request::Launchpad`] / [`Reply::Launchpad`]) and [`layout::launchpad_card`] is its geometry;
 //! * the panel sizes ([`layout`]) the native host and the tests share;
@@ -120,11 +120,8 @@ pub enum PopMode {
     /// The shield in the right pill: blocked counts, top blocked domains and
     /// this site's privacy mode, under the shield.
     Shield,
-    /// The search panel (⌘K, the round search pill): the whole page area is the
-    /// overlay (a dimmed scrim that closes it when clicked) with a centered card.
-    Search,
-    /// The Launchpad (the new-tab button, ⌘T): like [`PopMode::Search`] the whole page area is
-    /// the overlay (a dimmed scrim that closes it when clicked), with an opaque centered card.
+    /// The Launchpad (the new-tab button, ⌘T, ⌘K): the whole page area is the overlay (a dimmed
+    /// scrim that closes it when clicked), with an opaque centered card.
     Launchpad,
 }
 
@@ -379,55 +376,6 @@ pub fn downloads_available(private: bool) -> bool {
     !private
 }
 
-/// The dim line the search panel shows while nothing is typed.
-pub const SEARCH_HINT: &str = "Search tabs, bookmarks, history and the web";
-/// The search field's placeholder.
-pub const SEARCH_PLACEHOLDER: &str = "Search or enter address";
-
-/// Whether the search panel (⌘K, the round search pill) may open in a window.
-///
-/// The address field's own rule: it needs a tab (`ViewModel::begin_edit` does
-/// nothing without one). Nothing else is gated: the address field's suggestion
-/// worker reads history and bookmarks and asks the engine's suggestions in
-/// normal, private and protected windows alike, writes nothing, and the search
-/// panel shares that worker; the row's new tab goes through the same core
-/// rules as Enter in the address field (`open_tab` cleans the address for a
-/// protected window), so a protected window gains no new way out.
-#[must_use]
-pub fn search_available(has_tab: bool) -> bool {
-    has_tab
-}
-
-/// Whether the search panel shows its hint line instead of rows: no text typed.
-#[must_use]
-pub fn search_shows_hint(text: &str) -> bool {
-    text.trim().is_empty()
-}
-
-/// What a press of ⌘K or the search pill does, given the open panel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SearchToggle {
-    /// The search panel is open: close it.
-    Close,
-    /// Open it (any other open panel is replaced: one panel at a time).
-    Open,
-    /// The window cannot open it ([`search_available`]).
-    Nothing,
-}
-
-/// The rule for ⌘K and the pill: a second press closes the search panel, a
-/// press with another panel open replaces that panel.
-#[must_use]
-pub fn search_toggle(open: Option<PopMode>, has_tab: bool) -> SearchToggle {
-    if open == Some(PopMode::Search) {
-        SearchToggle::Close
-    } else if search_available(has_tab) {
-        SearchToggle::Open
-    } else {
-        SearchToggle::Nothing
-    }
-}
-
 // ----------------------------------------------------------- saved logins
 
 /// The password in the save prompt: always the same dots, whatever the
@@ -636,22 +584,6 @@ pub mod layout {
     pub const SHIELD_LINK: f64 = 40.0;
     /// Padding under the shield popover.
     pub const SHIELD_PAD_BOTTOM: f64 = 8.0;
-    /// Widest the search panel's card gets (`design/tokens.md`: the suggestion
-    /// panel's 600; mirrored by `search-card` in `ui/shell.slint`).
-    pub const SEARCH_WIDTH: f64 = 600.0;
-    /// The card's top edge is this share of the page area's height below the
-    /// page area's top edge (the upper part of the window), at least [`SEARCH_TOP_MIN`].
-    pub const SEARCH_TOP_FRACTION: f64 = 0.14;
-    /// See [`SEARCH_TOP_FRACTION`].
-    pub const SEARCH_TOP_MIN: f64 = 24.0;
-    /// The card's search field row.
-    pub const SEARCH_FIELD: f64 = 52.0;
-    /// One row of the card (title and short address).
-    pub const SEARCH_ROW: f64 = 48.0;
-    /// The dim hint line shown while no text is typed.
-    pub const SEARCH_HINT_ROW: f64 = 44.0;
-    /// Padding under the card's rows.
-    pub const SEARCH_PAD_BOTTOM: f64 = 8.0;
     /// Widest the Launchpad's card gets (mirrored by `launchpad-card` in `ui/shell.slint`).
     pub const LAUNCHPAD_WIDTH: f64 = 600.0;
     /// The Launchpad card's top edge, as a share of the page area's height.
@@ -764,13 +696,7 @@ pub mod layout {
             }
             // The overlay covers the page area (everything below the band), so the dimmed
             // scrim and the click outside the card work; the card is placed inside it
-            // ([`search_card`]).
-            PopMode::Search => Frame {
-                left: 0.0,
-                top: crate::CHROME_HEIGHT,
-                width: win_w.max(0.0),
-                height: (win_h - crate::CHROME_HEIGHT).max(0.0),
-            },
+            // ([`launchpad_card`]).
             PopMode::Launchpad => Frame {
                 left: 0.0,
                 top: crate::CHROME_HEIGHT,
@@ -812,32 +738,6 @@ pub mod layout {
                     height: room.clamp(HISTORY_MIN_HEIGHT, HISTORY_MAX_HEIGHT),
                 }
             }
-        }
-    }
-
-    /// The search card inside the overlay (the page area, `page_w` x `page_h`),
-    /// for `rows` listed rows (0: the hint line): centered, at most
-    /// [`SEARCH_WIDTH`] wide with [`MARGIN`] kept free at the sides, its top edge in
-    /// the upper part of the area, never taller than the area leaves room for
-    /// (the rows scroll then). `left` and `top` are from the overlay's top-left corner.
-    /// `ui/shell.slint` (`search-card`) uses the same formula.
-    #[must_use]
-    #[allow(clippy::cast_precision_loss)]
-    pub fn search_card(page_w: f64, page_h: f64, rows: usize) -> Frame {
-        let width = SEARCH_WIDTH.min((page_w - 2.0 * MARGIN).max(0.0));
-        let top = (page_h * SEARCH_TOP_FRACTION).max(SEARCH_TOP_MIN);
-        let body = if rows == 0 {
-            SEARCH_HINT_ROW
-        } else {
-            rows.min(crate::suggest::MAX_ROWS) as f64 * SEARCH_ROW
-        };
-        let wanted = SEARCH_FIELD + body + SEARCH_PAD_BOTTOM;
-        let room = (page_h - top - MARGIN).max(SEARCH_FIELD + SEARCH_ROW + SEARCH_PAD_BOTTOM);
-        Frame {
-            left: ((page_w - width) / 2.0).max(0.0),
-            top,
-            width,
-            height: wanted.min(room),
         }
     }
 
@@ -3429,96 +3329,5 @@ mod group_list_tests {
         assert_eq!(one.top, layout::SHIELD_TOP);
         let narrow = layout::frame(PopMode::Shield, 3, 300.0, 400.0);
         assert!(narrow.left >= 0.0 && narrow.left + narrow.width <= 300.0);
-    }
-
-    #[test]
-    fn search_frame_covers_the_page_area() {
-        let f = layout::frame(PopMode::Search, 0, 1100.0, 760.0);
-        assert_eq!(f.left, 0.0);
-        assert_eq!(f.top, crate::CHROME_HEIGHT);
-        assert_eq!(f.width, 1100.0);
-        assert_eq!(f.height, 760.0 - crate::CHROME_HEIGHT);
-        // The row count does not change it.
-        assert_eq!(layout::frame(PopMode::Search, 8, 1100.0, 760.0), f);
-        // A window shorter than the band has no area, never a negative one.
-        assert_eq!(layout::frame(PopMode::Search, 0, 480.0, 40.0).height, 0.0);
-    }
-
-    #[test]
-    fn search_card_is_centered_capped_and_in_the_upper_part() {
-        use layout::{SEARCH_FIELD, SEARCH_HINT_ROW, SEARCH_PAD_BOTTOM, SEARCH_ROW, SEARCH_WIDTH};
-        let (w, h) = (1100.0, 702.0);
-        let hint = layout::search_card(w, h, 0);
-        assert_eq!(hint.width, SEARCH_WIDTH);
-        assert!((hint.left - (w - SEARCH_WIDTH) / 2.0).abs() < 1e-9);
-        assert!((hint.top - h * layout::SEARCH_TOP_FRACTION).abs() < 1e-9);
-        assert!(hint.top < h / 3.0, "upper third");
-        assert_eq!(
-            hint.height,
-            SEARCH_FIELD + SEARCH_HINT_ROW + SEARCH_PAD_BOTTOM
-        );
-        let three = layout::search_card(w, h, 3);
-        assert_eq!(
-            three.height,
-            SEARCH_FIELD + 3.0 * SEARCH_ROW + SEARCH_PAD_BOTTOM
-        );
-        let full = layout::search_card(w, h, crate::suggest::MAX_ROWS);
-        assert_eq!(layout::search_card(w, h, 50), full, "at most MAX_ROWS rows");
-        assert!(full.top + full.height <= h);
-    }
-
-    #[test]
-    fn search_card_in_a_narrow_or_short_window() {
-        // The smallest window is 480 px wide: the card keeps 20 px at each side.
-        let narrow = layout::search_card(480.0, 342.0, 8);
-        assert_eq!(narrow.width, 440.0);
-        assert_eq!(narrow.left, 20.0);
-        assert!(narrow.left + narrow.width <= 480.0);
-        // Short area: the card shrinks (the rows scroll) but keeps one row, and
-        // the top never goes under the minimum.
-        assert!(narrow.top >= layout::SEARCH_TOP_MIN);
-        assert!(narrow.height <= 342.0 - narrow.top - layout::MARGIN + 1e-9);
-        assert!(narrow.height >= layout::SEARCH_FIELD + layout::SEARCH_ROW);
-        // Absurdly narrow: width 0, never negative.
-        let tiny = layout::search_card(30.0, 300.0, 1);
-        assert_eq!(tiny.width, 0.0);
-        assert_eq!(tiny.left, 15.0);
-    }
-
-    #[test]
-    fn search_toggle_rules() {
-        assert_eq!(search_toggle(None, true), SearchToggle::Open);
-        assert_eq!(
-            search_toggle(Some(PopMode::Search), true),
-            SearchToggle::Close
-        );
-        // Another panel is replaced, never stacked.
-        for other in [
-            PopMode::History,
-            PopMode::Downloads,
-            PopMode::SaveLogin,
-            PopMode::Logins,
-            PopMode::Menu,
-            PopMode::Permission,
-            PopMode::Groups,
-            PopMode::Shield,
-        ] {
-            assert_eq!(search_toggle(Some(other), true), SearchToggle::Open);
-        }
-        // Like the address field, no tab, no panel (also to close: nothing to close).
-        assert_eq!(search_toggle(None, false), SearchToggle::Nothing);
-        assert_eq!(
-            search_toggle(Some(PopMode::Menu), false),
-            SearchToggle::Nothing
-        );
-        assert!(search_available(true) && !search_available(false));
-    }
-
-    #[test]
-    fn search_hint_shows_only_without_text() {
-        assert!(search_shows_hint(""));
-        assert!(search_shows_hint("   "));
-        assert!(!search_shows_hint("rust"));
-        assert!(!SEARCH_HINT.is_empty());
     }
 }

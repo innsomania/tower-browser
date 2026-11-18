@@ -30,10 +30,6 @@ pub const ISLAND_PAD: f32 = 17.0;
 /// 15 px icons with 14 px between them and 15 px at both ends (its 1 px
 /// border included); mirrored by `ui/shell.slint`.
 pub const NAV_W: f32 = 132.0;
-/// Gap between the navigation pill and the round search pill, plus that
-/// pill's width (`tokens.md` section 4: the search pill sits 44 px left of
-/// the island).
-pub const SEARCH_OFFSET: f32 = 44.0;
 /// Gap between the left pill and the navigation pill.
 pub const NAV_GAP: f32 = 6.0;
 /// The island's longest width (`tokens.md` section 4).
@@ -82,21 +78,21 @@ fn left_room(nav_x: f32, pinned_w: f32) -> f32 {
 /// The island's longest width in a window `window_w` wide when the
 /// navigation pill starts at `nav_x` and the pinned pill is `pinned_w` wide
 /// (0: none): the island stays centred, so it must leave the navigation pill,
-/// the pinned pill, the search pill and the growth of the open address field
-/// free on BOTH sides. Mirrored by `island-max` in `ui/shell.slint`.
+/// the pinned pill and the growth of the open address field free on BOTH sides
+/// (no round pill left of it; only the new-tab pill sits right of the island). Mirrored by `island-max` in `ui/shell.slint`.
 #[must_use]
 pub fn island_max(window_w: f32, nav_x: f32, pinned_w: f32) -> f32 {
-    let each_side = left_room(nav_x, pinned_w) + NAV_GAP + SEARCH_OFFSET + EDIT_GROW / 2.0;
+    let each_side = left_room(nav_x, pinned_w) + NAV_GAP + EDIT_GROW / 2.0;
     (window_w - 2.0 * each_side).clamp(ISLAND_MIN, ISLAND_MAX)
 }
 
 /// Left edge of the island: centred in the window, but never closer to the
-/// navigation pill (and the pinned pill) than its search pill needs (in a
+/// navigation pill (and the pinned pill) than the gap [`NAV_GAP`] (in a
 /// window too narrow for both, the island moves right instead of
 /// overlapping). Mirrored by `island-x` in `ui/shell.slint`.
 #[must_use]
 pub fn island_x(window_w: f32, island_w: f32, nav_x: f32, pinned_w: f32) -> f32 {
-    ((window_w - island_w) / 2.0).max(left_room(nav_x, pinned_w) + NAV_GAP + SEARCH_OFFSET)
+    ((window_w - island_w) / 2.0).max(left_room(nav_x, pinned_w) + NAV_GAP)
 }
 
 /// The site key of an address: the registrable domain, the host itself for IP
@@ -238,8 +234,8 @@ mod tests {
             if max > ISLAND_MIN {
                 assert!((x - (w - edit_w) / 2.0).abs() < 0.01, "{w}: centred");
             }
-            // ... and its search pill does not touch the navigation pill.
-            assert!(x - SEARCH_OFFSET >= nav + NAV_W + NAV_GAP - 0.01, "{w}");
+            // ... and it does not touch the navigation pill.
+            assert!(x >= nav + NAV_W + NAV_GAP - 0.01, "{w}");
         }
         // Wide windows keep the full 460 px.
         assert!((island_max(1600.0, nav, 0.0) - ISLAND_MAX).abs() < f32::EPSILON);
@@ -252,18 +248,16 @@ mod tests {
         assert!((pinned_w(0)).abs() < f32::EPSILON);
         for w in [700.0_f32, 1000.0, 1600.0] {
             let max = island_max(w, nav, 0.0);
-            let each_side = nav + NAV_W + NAV_GAP + SEARCH_OFFSET + EDIT_GROW / 2.0;
+            let each_side = nav + NAV_W + NAV_GAP + EDIT_GROW / 2.0;
             assert!((max - (w - 2.0 * each_side).clamp(ISLAND_MIN, ISLAND_MAX)).abs() < 0.01);
             let x = island_x(w, max, nav, 0.0);
-            assert!(
-                (x - ((w - max) / 2.0).max(nav + NAV_W + NAV_GAP + SEARCH_OFFSET)).abs() < 0.01
-            );
+            assert!((x - ((w - max) / 2.0).max(nav + NAV_W + NAV_GAP)).abs() < 0.01);
         }
         // One pinned tab: round pill; each more adds a step; capped.
         assert!((pinned_w(1) - 38.0).abs() < f32::EPSILON);
         assert!((pinned_w(2) - 68.0).abs() < f32::EPSILON);
         assert!((pinned_w(PINNED_CAP + 3) - pinned_w(PINNED_CAP)).abs() < f32::EPSILON);
-        // With the pill the island starts right of the pill and its search pill.
+        // With the pill the island starts right of the pill.
         for count in 1..=PINNED_CAP {
             let pw = pinned_w(count);
             for w in [480.0_f32, 900.0, 1100.0, 1600.0] {
@@ -273,10 +267,7 @@ mod tests {
                 for iw in [max, max + EDIT_GROW] {
                     let x = island_x(w, iw, nav, pw);
                     let pill_end = nav + NAV_W + NAV_GAP + pw;
-                    assert!(
-                        x - SEARCH_OFFSET >= pill_end + NAV_GAP - 0.01,
-                        "{w} {count}"
-                    );
+                    assert!(x >= pill_end + NAV_GAP - 0.01, "{w} {count}");
                 }
             }
         }
@@ -293,7 +284,7 @@ mod tests {
         let w = island_max(480.0, nav, 0.0);
         let x = island_x(480.0, w, nav, 0.0);
         assert!(x > (480.0 - w) / 2.0);
-        assert!(x - SEARCH_OFFSET >= nav + NAV_W + NAV_GAP - 0.01);
+        assert!(x >= nav + NAV_W + NAV_GAP - 0.01);
     }
 
     #[test]

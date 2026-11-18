@@ -5,7 +5,7 @@
 //!
 //! * BELOW the Slint surface: the band background (base color and two light
 //!   blobs) and the glass (`NSVisualEffectView`) of the navigation pill, the
-//!   pinned-tabs pill (hidden without pinned tabs), the island, the search pill, the new-tab pill and the right pill (star, shield or zoom badge, private-window button, download, menu). Slint draws icons, tiles and
+//!   pinned-tabs pill (hidden without pinned tabs), the island, the new-tab pill and the right pill (star, shield or zoom badge, private-window button, download, menu). Slint draws icons, tiles and
 //!   text above them; the glass blurs the band under it.
 //!   The two blobs drift slowly (the mockup's `drift`: 14 s, ease-in-out, endless, back and
 //!   forth, centred on their resting place) with a Core Animation group on their layers, so
@@ -165,8 +165,7 @@ mod imp {
     const BUTTON_GAP: f64 = 8.0;
     /// Right pill: 30 (star button) + 14 + 15 (shield) + 14 + 15 (private window) + 14 + 19 (download) + 14 + 15 (menu) + 14 plus its 1 px border (mirrored in `ui/shell.slint`).
     const RIGHT_WIDTH: f64 = 166.0;
-    /// Gap between the island and the round pills, plus their width.
-    const ROUND_OFFSET: f64 = 44.0;
+    /// Gap between the island and the round new-tab pill.
     const ROUND_GAP: f64 = 6.0;
     /// Navigation pill (back, forward, reload, fit to screen): 132 px wide,
     /// 6 px right of the left pill (mirrored by `NAV_W` and `NAV_GAP` in
@@ -211,7 +210,6 @@ mod imp {
         nav: Glass,
         pinned: Glass,
         island: Glass,
-        search: Glass,
         new_tab: Glass,
         right: Glass,
         left: Glass,
@@ -706,7 +704,6 @@ mod imp {
         );
         pinned.view.setHidden(true);
         let island = make_below(island_x, island_w, false);
-        let search = make_below(island_x - ROUND_OFFSET, PILL_HEIGHT, false);
         let new_tab = make_below(island_x + island_w + ROUND_GAP, PILL_HEIGHT, false);
         let right = make_below(width - WINDOW_EDGE - RIGHT_WIDTH, RIGHT_WIDTH, true);
 
@@ -801,7 +798,6 @@ mod imp {
             nav,
             pinned,
             island,
-            search,
             new_tab,
             right,
             left,
@@ -819,9 +815,7 @@ mod imp {
         c.blob_2.setImage(Some(&blob_image(p.band_blob_2)));
         c.motion.setting.set(look.band_motion);
         c.motion.sync();
-        for g in [
-            &c.nav, &c.pinned, &c.island, &c.search, &c.new_tab, &c.right, &c.left,
-        ] {
+        for g in [&c.nav, &c.pinned, &c.island, &c.new_tab, &c.right, &c.left] {
             paint_glass(g, look);
         }
         // The window's look: light/dark forced by the setting, else the system's.
@@ -884,7 +878,6 @@ mod imp {
                         .setFrame(frame_from_top(fv, x, PILL_TOP, w, PILL_HEIGHT));
                 };
                 set(&chrome.island, x, w);
-                set(&chrome.search, x - ROUND_OFFSET, PILL_HEIGHT);
                 set(&chrome.new_tab, x + w + ROUND_GAP, PILL_HEIGHT);
                 if !page_is_fullscreen(key) {
                     chrome.pinned.view.setHidden(pinned_w <= 0.0);
@@ -946,7 +939,7 @@ mod imp {
             && NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
     }
 
-    /// Corner radius of the suggestion panel (`tokens.md` section 3, search panel).
+    /// Corner radius of the suggestion panel (`tokens.md` section 3).
     const PANEL_RADIUS: f64 = 22.0;
 
     /// What the suggestion panel's native host reports (all on the main thread).
@@ -1333,8 +1326,8 @@ mod imp {
         parent: Retained<NSWindow>,
         content: Retained<NSView>,
         child: Retained<NSWindow>,
-        /// The blur under the panel: the whole window, except for the search panel, whose
-        /// window is the dimmed page area and whose blur sits under its card only.
+        /// The blur under the panel: the whole window (hidden for the Launchpad, whose
+        /// window is the dimmed page area and whose card is opaque).
         glass: Retained<NSVisualEffectView>,
         /// The panel showing and how many downloads it lists; `None` means hidden.
         shown: Cell<Option<(PopMode, usize)>>,
@@ -1372,16 +1365,6 @@ mod imp {
             shared.glass.setHidden(mode == PopMode::Launchpad);
             if mode == PopMode::Launchpad {
                 // Nothing to size: the glass stays hidden.
-            } else if mode == PopMode::Search {
-                // The blur only under the card (`panels::layout::search_card`).
-                let card = panels::layout::search_card(frame.size.width, frame.size.height, rows);
-                shared
-                    .glass
-                    .setAutoresizingMask(NSAutoresizingMaskOptions::empty());
-                shared.glass.setFrame(NSRect::new(
-                    NSPoint::new(card.left, frame.size.height - card.top - card.height),
-                    NSSize::new(card.width, card.height),
-                ));
             } else {
                 shared.glass.setAutoresizingMask(
                     NSAutoresizingMaskOptions::ViewWidthSizable
@@ -1621,7 +1604,6 @@ mod imp {
             &chrome.nav,
             &chrome.pinned,
             &chrome.island,
-            &chrome.search,
             &chrome.new_tab,
             &chrome.right,
             &chrome.left,

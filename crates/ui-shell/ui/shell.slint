@@ -1,6 +1,6 @@
 // Browser top bar (design/tokens.md): a 58 px band with a left pill (the real
 // window buttons, native), a navigation pill (back, forward, reload / stop),
-// a pill of pinned tabs' favicons (only while a tab is pinned), the island in the middle, a round search pill and a round new-tab pill
+// a pill of pinned tabs' favicons (only while a tab is pinned), the island in the middle, a round new-tab pill
 // beside it, and a right pill (star, shield or zoom badge, private-window button, download, dots menu). The native page view starts
 // below CHROME_HEIGHT (58 px, mirrored in src/lib.rs).
 //
@@ -692,32 +692,22 @@ export component PopWindow inherits Window {
     in property <string> shield-note;
     in property <[ShieldDomainItem]> shield-domains;
     in property <[ShieldModeItem]> shield-modes;
-    // Search panel (mode 8, ⌘K): the overlay is the whole page area, dimmed by `Theme.dim`
-    // (a click on it closes the panel), with a card in the upper part. The rows are the
-    // suggestion rows (src/suggest.rs), the hint line shows while nothing is typed, the card's
-    // geometry is `layout::search_card` in src/panels.rs (width 600 capped by the window
-    // minus 20 px each side, top 14 % of the area but at least 24 px, rows 48 px, at most 8,
-    // field 52 px, hint 44 px, 8 px under the rows, never taller than the area leaves room for).
+    // Typed results of the Launchpad (mode 9): the rows are the suggestion rows
+    // (src/suggest.rs), the hint line shows when there are none.
     in property <[SuggestRow]> search-rows;
     in property <int> search-selected: 0;
     in property <string> search-hint;
-    in property <string> search-placeholder;
     in-out property <string> search-query;
     // Opening animations (tokens section 6): 0 while the panel is not shown, 1 once it is.
     // The window itself is shown and hidden natively at once, so the closing side is not seen.
-    property <float> search-t: root.mode == 8 ? 1.0 : 0.0;
-    animate search-t {
-        duration: Theme.search-ms;
-        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
-    }
     property <float> groups-t: root.mode == 6 ? 1.0 : 0.0;
     animate groups-t {
         duration: Theme.groups-ms;
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
     }
-    // Launchpad (mode 9, the new-tab button and ⌘T): like the search panel the overlay is the
+    // Launchpad (mode 9, the new-tab button and ⌘T): the overlay is the
     // dimmed page area with an OPAQUE card (no blur; gray, a darker gray in the dark look).
-    // While `search-query` is empty it shows the sections, else the search panel's rows
+    // While `search-query` is empty it shows the sections, else the typed results' rows
     // (`search-rows`). `launchpad-content-h` is the body's height in px (src/launchpad.rs
     // `sections_height` / `results_height`); the geometry is `layout::launchpad_card` in
     // src/panels.rs (width 600 capped by the window minus 20 px each side, top 10 % of the
@@ -778,9 +768,8 @@ export component PopWindow inherits Window {
     callback search-pick(int);
     callback search-step(int);
     callback search-enter();
-    callback toggle-search();
     // The Launchpad: a tile (section index, tile index), the "Daha fazla" link (section index),
-    // the dots menu's switch and "Ayarlar…", and ⌘T again (closes it).
+    // the dots menu's switch and "Ayarlar…", and ⌘T or ⌘K again (closes it).
     callback launchpad-tile(int, int);
     callback launchpad-more(int);
     callback launchpad-toggle-sponsored();
@@ -805,18 +794,9 @@ export component PopWindow inherits Window {
         launchpad-input.focus();
         launchpad-input.select-all();
     }
-    public function focus-spotlight() {
-        spotlight.focus();
-        spotlight.select-all();
-    }
-    // The keyboard selection of the search panel scrolls into view (rows are 48 px).
+    // The keyboard selection of the typed results scrolls into view (rows are 48 px).
     changed search-selected => {
         if (root.search-selected >= 0) {
-            if (root.search-selected * 48px < -search-flick.content-y) {
-                search-flick.content-y = -(root.search-selected * 48px);
-            } else if ((root.search-selected + 1) * 48px > -search-flick.content-y + search-flick.height) {
-                search-flick.content-y = -((root.search-selected + 1) * 48px - search-flick.height);
-            }
             if (root.search-selected * 48px < -launchpad-flick.content-y) {
                 launchpad-flick.content-y = -(root.search-selected * 48px);
             } else if ((root.search-selected + 1) * 48px > -launchpad-flick.content-y + launchpad-flick.height) {
@@ -868,23 +848,19 @@ export component PopWindow inherits Window {
                 root.groups-enter();
                 return accept;
             }
-            if ((root.mode == 8 || root.mode == 9) && event.text == Key.UpArrow) {
+            if (root.mode == 9 && event.text == Key.UpArrow) {
                 root.search-step(-1);
                 return accept;
             }
-            if ((root.mode == 8 || root.mode == 9) && event.text == Key.DownArrow) {
+            if (root.mode == 9 && event.text == Key.DownArrow) {
                 root.search-step(1);
                 return accept;
             }
-            if ((root.mode == 8 || root.mode == 9) && (event.text == Key.Return || event.text == "\n")) {
+            if (root.mode == 9 && (event.text == Key.Return || event.text == "\n")) {
                 root.search-enter();
                 return accept;
             }
-            if ((root.mode == 8 || root.mode == 9) && event.modifiers.meta && (event.text == "k" || event.text == "K")) {
-                root.toggle-search();
-                return accept;
-            }
-            if (root.mode == 9 && event.modifiers.meta && event.text == "t") {
+            if (root.mode == 9 && event.modifiers.meta && (event.text == "k" || event.text == "K" || event.text == "t")) {
                 root.toggle-launchpad();
                 return accept;
             }
@@ -1785,136 +1761,6 @@ export component PopWindow inherits Window {
             }
         }
 
-        // ---------------------------------------------------- search panel
-        Rectangle {
-            visible: root.mode == 8;
-            // The dimmed page area: a click anywhere outside the card closes the panel.
-            Rectangle {
-                background: Theme.dim;
-                opacity: root.search-t;
-                TouchArea { clicked => { root.dismiss(); } }
-            }
-            card := Rectangle {
-                opacity: root.search-t;
-                transform-scale: Theme.reduce-motion ? 1.0 : 0.96 + 0.04 * root.search-t;
-                property <int> shown: min(root.search-rows.length, 8);
-                property <length> top-y: max(parent.height * 14%, 24px);
-                property <length> wanted: 52px + (self.shown == 0 ? 44px : self.shown * 48px) + 8px;
-                width: min(600px, max(parent.width - 40px, 0px));
-                x: max((parent.width - self.width) / 2, 0px);
-                y: self.top-y;
-                height: min(self.wanted, max(parent.height - self.top-y - 20px, 52px + 48px + 8px));
-                // A TouchArea under the content keeps clicks on the card from closing the panel.
-                TouchArea { }
-                Rectangle {
-                    background: (Theme.native && !Theme.reduce-transparency) ? Theme.glass-solid.with-alpha(0.6) : Theme.glass-solid;
-                    border-radius: 22px;
-                }
-                Rectangle {
-                    background: Theme.reduce-transparency ? transparent : Theme.pop;
-                    border-radius: 22px;
-                    border-width: 1px;
-                    border-color: Theme.pop-border;
-                }
-                VerticalLayout {
-                    padding: 8px;
-                    padding-top: 0px;
-                    Rectangle {
-                        height: 52px;
-                        Image {
-                            source: @image-url("icons/search.svg");
-                            colorize: Theme.text-secondary;
-                            image-fit: contain;
-                            width: 16px;
-                            height: 16px;
-                            x: 14px;
-                            y: (parent.height - self.height) / 2;
-                        }
-                        spotlight := TextInput {
-                            x: 40px;
-                            width: parent.width - 40px - 14px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            font-size: 16px;
-                            color: Theme.text;
-                            selection-background-color: Theme.accent;
-                            selection-foreground-color: Theme.accent-on;
-                            single-line: true;
-                            text <=> root.search-query;
-                            edited => { root.search-edited(self.text); }
-                        }
-                        if root.search-query == "" : Text {
-                            text: root.search-placeholder;
-                            color: Theme.text-secondary;
-                            font-size: 16px;
-                            x: 40px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                        }
-                    }
-                    if root.search-rows.length == 0 : Rectangle {
-                        height: 44px;
-                        Text {
-                            text: root.search-hint;
-                            color: Theme.text-secondary;
-                            font-size: 12px;
-                            x: 14px;
-                            width: parent.width - 28px;
-                            height: parent.height;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
-                    search-flick := Flickable {
-                        vertical-stretch: 1;
-                        VerticalLayout {
-                            alignment: start;
-                            for entry[i] in root.search-rows : Rectangle {
-                                height: 48px;
-                                border-radius: 12px;
-                                background: i == root.search-selected ? Theme.accent : (search-area.has-hover ? Theme.accent-soft : transparent);
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 12px;
-                                    spacing: 12px;
-                                    SuggestIcon {
-                                        item: entry;
-                                        on: i == root.search-selected;
-                                        y: (parent.height - self.height) / 2;
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        spacing: 1px;
-                                        Text {
-                                            text: entry.title;
-                                            color: i == root.search-selected ? Theme.accent-on : Theme.text;
-                                            font-size: 13px;
-                                            font-weight: 500;
-                                            overflow: elide;
-                                        }
-                                        if entry.subtitle != "" : Text {
-                                            text: entry.subtitle;
-                                            color: i == root.search-selected ? Theme.accent-on.with-alpha(0.75) : Theme.text-secondary;
-                                            font-size: 11px;
-                                            overflow: elide;
-                                        }
-                                    }
-                                    Text {
-                                        text: entry.hint;
-                                        color: i == root.search-selected ? Theme.accent-on.with-alpha(0.75) : Theme.text-secondary;
-                                        font-size: 11px;
-                                        vertical-alignment: center;
-                                        horizontal-alignment: right;
-                                    }
-                                }
-                                search-area := TouchArea { clicked => { root.search-pick(i); } }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         // ------------------------------------------------------- launchpad
         Rectangle {
             visible: root.mode == 9;
@@ -2002,7 +1848,7 @@ export component PopWindow inherits Window {
                         dots-area := TouchArea { clicked => { root.launchpad-menu-open = !root.launchpad-menu-open; } }
                     }
                 }
-                // Typed text: the search panel's rows (or its hint while there are none).
+                // Typed text: the typed result rows (or the hint while there are none).
                 if root.search-query != "" && root.search-rows.length == 0 : Rectangle {
                     x: 20px;
                     y: 60px;
@@ -2395,8 +2241,8 @@ export component ShellWindow inherits Window {
     property <length> nav-end: root.nav-x + root.nav-w;
 
     // Island geometry (logical px), also read by the native glass views. The
-    // island stays centred, so it leaves the navigation pill, the search pill
-    // (44 px) and the open address field's growth (10 px) free on both sides;
+    // island stays centred, so it leaves the navigation pill and the open address
+    // field's growth (10 px) free on both sides (no round pill left of it);
     // with a pinned pill `left-end` is the pill's right edge; mirrored by `island_max` and `island_x` in src/groups.rs.
     // Pinned pill (right of the navigation pill; absent without pinned tabs):
     // round for one icon, 30 px more for each further one (mirrored by
@@ -2406,7 +2252,7 @@ export component ShellWindow inherits Window {
     property <length> left-end: root.pins.length == 0 ? root.nav-end : root.pinned-x + root.pinned-w;
     changed pinned-w => { root.layout-changed(); }
     changed pinned-x => { root.layout-changed(); }
-    property <length> island-max: max(80px, min(460px, root.width - 2 * (root.left-end + 6px + 44px + 10px)));
+    property <length> island-max: max(80px, min(460px, root.width - 2 * (root.left-end + 6px + 10px)));
     property <length> edit-w: root.island-max + 20px;
     property <length> normal-w: clamp(row.preferred-width + 17px, 38px, root.island-max);
     // The find bar takes the island's place and size, like the address field.
@@ -2491,8 +2337,8 @@ export component ShellWindow inherits Window {
     callback show-import-menu();
     // The right pill's shield: opens (or closes) the shield popover.
     callback show-shield();
-    // The round search pill or ⌘K: the search panel (src/panels.rs `PopMode::Search`).
-    callback show-search();
+    // ⌘K: toggles the Launchpad (src/panels.rs `PopMode::Launchpad`), like ⌘T.
+    callback show-launchpad();
     // Esc while the history / downloads panel is open (and the main window has the keyboard).
     callback dismiss-pop();
     // The key button: list the saved logins of the page.
@@ -2595,9 +2441,9 @@ export component ShellWindow inherits Window {
                     return accept;
                 }
                 if (event.text == "y" || event.text == "Y") { root.show-history(); return accept; }
-                // ⌘L starts address editing; ⌘K opens the search panel (a second one closes it).
+                // ⌘L starts address editing; ⌘K toggles the Launchpad (a second press closes it).
                 if (event.text == "l") { root.start-edit(); return accept; }
-                if (event.text == "k" || event.text == "K") { root.show-search(); return accept; }
+                if (event.text == "k" || event.text == "K") { root.show-launchpad(); return accept; }
                 if (event.modifiers.alt && (event.text == "b" || event.text == "B" || event.text == "∫")) {
                     root.start-bookmarks();
                     return accept;
@@ -2934,14 +2780,7 @@ export component ShellWindow inherits Window {
             }
         }
 
-        // Round search pill (left of the island: opens the search panel, like ⌘K) and
-        // new-tab pill (right).
-        RoundPill {
-            x: root.island-x - 44px;
-            y: 10px;
-            glyph: @image-url("icons/search.svg");
-            clicked => { root.show-search(); }
-        }
+        // New-tab pill (right of the island).
         RoundPill {
             x: root.island-x + root.island-w + 6px;
             y: 10px;
