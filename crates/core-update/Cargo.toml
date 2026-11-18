@@ -11,8 +11,11 @@ workspace = true
 
 [dependencies]
 ed25519-dalek.workspace = true
+reqwest.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }

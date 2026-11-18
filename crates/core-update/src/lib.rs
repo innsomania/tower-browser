@@ -14,7 +14,13 @@
 //! ([`TRUSTED_KEYS`]) live in this file only. The private signing key never
 //! enters the repository; tests sign with a fixed seed built inside the test.
 //!
-//! This crate is pure logic: no network and no file writes.
+//! The [`download`] module adds the network side: fetching the manifest and a
+//! safe, resumable file download that moves a file into place only after its
+//! SHA-256 matches. Everything else in this file is pure logic.
+
+mod download;
+
+pub use download::{build_client, download_file, fetch_manifest, fetch_manifest_from, final_name};
 
 use std::io::Read;
 
@@ -44,8 +50,9 @@ const HEADER: &str = "oxira-update 1";
 /// Everything that can go wrong while checking an update.
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
-    /// The manifest is larger than [`MAX_MANIFEST_BYTES`].
-    #[error("manifest is too large")]
+    /// The manifest is larger than [`MAX_MANIFEST_BYTES`], or a file is larger
+    /// than its manifest size or [`MAX_FILE_BYTES`].
+    #[error("too large")]
     TooLarge,
     /// The signature text is not 128 lower-case hex characters.
     #[error("signature is not 128 lower-case hex characters")]
@@ -59,9 +66,24 @@ pub enum UpdateError {
     /// A file's SHA-256 differs from the manifest.
     #[error("file hash does not match")]
     HashMismatch,
-    /// Reading a file failed.
-    #[error("read error: {0}")]
+    /// Reading or writing a file failed.
+    #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// The HTTP client could not be built.
+    #[error("http client error: {0}")]
+    Client(String),
+    /// The request failed or the connection broke.
+    #[error("network error: {0}")]
+    Network(String),
+    /// The server answered with an unusable status.
+    #[error("http status {0}")]
+    Http(u16),
+    /// The server's answer broke the rules (for example a wrong `Content-Range`).
+    #[error("bad server response: {0}")]
+    BadResponse(&'static str),
+    /// The body ended before the full size; a `.part` file is kept for resume.
+    #[error("download incomplete")]
+    Incomplete,
 }
 
 /// A version `major.minor.patch`; ordering is numeric.
