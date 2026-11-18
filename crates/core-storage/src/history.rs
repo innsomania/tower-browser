@@ -18,6 +18,9 @@ pub struct HistoryEntry {
     pub last_visit: i64,
 }
 
+/// How many history rows [`Storage::top_sites`] looks at (most visited first).
+const TOP_SITES_SCAN: i64 = 20_000;
+
 type Raw = (String, String, i64, i64);
 
 fn to_entries(raw: Vec<Raw>) -> Vec<HistoryEntry> {
@@ -196,6 +199,81 @@ impl Storage {
             .query_map(params![limit_param(limit), limit_param(offset)], row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(to_entries(raw))
+    }
+
+    /// The `limit` most visited sites, one [`HistoryEntry`] each: `url` is the site's home
+    /// page (scheme, host and port of its most visited page, path `/`), `title` the title
+    /// of that most visited page, `visit_count` the visits of all the site's pages added
+    /// up and `last_visit` the latest of them. Pages are grouped by host (a leading
+    /// `www.` and the letter case do not matter). The most visited site comes first
+    /// (ties: the more recently visited, then the host name). Only `http` and `https`
+    /// pages count; `about:`, `data:`, `file:` and every other scheme are skipped. Reads
+    /// only; the scan covers the 20 000 most visited pages.
+    pub fn top_sites(&self, limit: usize) -> Result<Vec<HistoryEntry>, StorageError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT url, title, visit_count, last_visit FROM urls
+             WHERE url LIKE 'http://%' OR url LIKE 'https://%'
+             ORDER BY visit_count DESC, last_visit DESC, id DESC LIMIT ?1",
+        )?;
+        let raw = stmt
+            .query_map(params![TOP_SITES_SCAN], row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        // (host, entry, visits so far); rows come most visited first, so the first page of
+        // a host is its best page.
+        let mut sites: Vec<(String, HistoryEntry, u64)> = Vec::new();
+        let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for entry in to_entries(raw) {
+            if !matches!(entry.url.scheme(), "http" | "https") {
+                continue;
+            }
+            let Some(host) = entry.url.host_str() else {
+                continue;
+            };
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
+            if host.is_empty() {
+                continue;
+            }
+            let visits = u64::from(entry.visit_count);
+            if let Some(&i) = at.get(&host) {
+                sites[i].2 += visits;
+                sites[i].1.last_visit = sites[i].1.last_visit.max(entry.last_visit);
+                continue;
+            }
+            let mut home = entry.url.clone();
+            home.set_path("/");
+            home.set_query(None);
+            home.set_fragment(None);
+            let _ = home.set_username("");
+            let _ = home.set_password(None);
+            at.insert(host.clone(), sites.len());
+            sites.push((
+                host,
+                HistoryEntry {
+                    url: home,
+                    title: entry.title,
+                    visit_count: 0,
+                    last_visit: entry.last_visit,
+                },
+                visits,
+            ));
+        }
+        sites.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then(b.1.last_visit.cmp(&a.1.last_visit))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        Ok(sites
+            .into_iter()
+            .take(limit)
+            .map(|(_, mut entry, visits)| {
+                entry.visit_count = u32::try_from(visits).unwrap_or(u32::MAX);
+                entry
+            })
+            .collect())
     }
 
     /// Removes a page and all its visits. Unknown urls are ignored.
@@ -451,6 +529,65 @@ mod tests {
         assert!(s.recent_history(10, None).unwrap().is_empty());
         assert!(s.search_history("alpha", 10).unwrap().is_empty());
         assert_eq!(s.visit_rows(&a), 0);
+    }
+
+    #[test]
+    fn top_sites_group_by_host_and_order_by_visits() {
+        let mut s = Storage::open_in_memory().unwrap();
+        // a.example: 3 visits over two pages (and www), b.example: 4 visits, c.example: 1.
+        for _ in 0..2 {
+            s.record_visit(&u("https://a.example/x?q=1"), "A page", 10)
+                .unwrap();
+        }
+        s.record_visit(&u("https://www.a.example/y"), "A other", 50)
+            .unwrap();
+        for t in 0..4 {
+            s.record_visit(&u("http://b.example:8080/p"), "B", 20 + t)
+                .unwrap();
+        }
+        s.record_visit(&u("https://c.example/"), "C", 99).unwrap();
+        let top = s.top_sites(10).unwrap();
+        let hosts: Vec<&str> = top.iter().map(|t| t.url.host_str().unwrap()).collect();
+        assert_eq!(hosts, ["b.example", "a.example", "c.example"]);
+        assert_eq!(top[0].visit_count, 4);
+        assert_eq!(top[1].visit_count, 3);
+        assert_eq!(top[1].last_visit, 50);
+        // The site opens at its home page, with the port kept and no path or query.
+        assert_eq!(top[0].url.as_str(), "http://b.example:8080/");
+        assert_eq!(top[1].url.as_str(), "https://a.example/");
+        assert_eq!(top[1].title, "A page");
+        assert_eq!(s.top_sites(2).unwrap().len(), 2);
+        assert!(s.top_sites(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn top_sites_skip_pages_that_are_not_web_pages_and_break_ties_by_recency() {
+        let mut s = Storage::open_in_memory().unwrap();
+        for url in [
+            "about:blank",
+            "data:text/plain,hi",
+            "file:///tmp/a.html",
+            "ftp://old.example/",
+            "chrome://settings/",
+        ] {
+            for _ in 0..5 {
+                s.record_visit(&u(url), "", 1).unwrap();
+            }
+        }
+        s.record_visit(&u("https://old.example/"), "Old", 100)
+            .unwrap();
+        s.record_visit(&u("https://new.example/"), "New", 200)
+            .unwrap();
+        let top = s.top_sites(10).unwrap();
+        let hosts: Vec<&str> = top.iter().map(|t| t.url.host_str().unwrap()).collect();
+        assert_eq!(hosts, ["new.example", "old.example"]);
+        assert!(
+            Storage::open_in_memory()
+                .unwrap()
+                .top_sites(5)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

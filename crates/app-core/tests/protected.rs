@@ -193,6 +193,8 @@ async fn a_protected_window_is_never_saved_recorded_or_downloaded_from() {
             .unwrap()
             .is_none()
     );
+    // The new tab page asks too: a protected window lists no closed tabs.
+    assert!(handle.closed_tabs(window.id, 4).await.unwrap().is_empty());
     handle.shutdown().await.unwrap();
 
     // The saved session knows nothing of it.

@@ -10,7 +10,11 @@
 //! * ABOVE the Slint surface: the left pill, which holds the real window
 //!   buttons (they cannot be drawn by Slint).
 //! * The native page view (added by [`add_page_view`]) in the content view,
-//!   below the band.
+//!   below the band. It sits ABOVE the Slint surface, so it is hidden
+//!   ([`set_page_blank`]) while the window's active tab is blank: the Slint new tab page
+//!   (`ui/newtab.slint`) shows in the page area then. That is separate from full screen
+//!   ([`set_page_fullscreen`]): a page in full screen always shows the page view, and
+//!   leaving full screen puts back whatever the blank state says.
 //! * The overlay host ([`panel_install`]): the suggestion panel's own Slint
 //!   window, borderless and transparent, attached to the main window as a
 //!   child window, so it is drawn above the live page (the page is a native
@@ -46,8 +50,8 @@ pub use imp::{
     Look, PanelEvents, PopEvents, WindowKey, add_page_view, apply, begin_window_drag,
     disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_install,
     panel_set, pick_csv_file, pick_folder, pop_install, pop_set, reduce_motion,
-    reduce_transparency, set_island, set_page_fullscreen, system_is_dark, toggle_window_fullscreen,
-    utc_offset_ms, window_is_fullscreen,
+    reduce_transparency, set_island, set_page_blank, set_page_fullscreen, system_is_dark,
+    toggle_window_fullscreen, utc_offset_ms, window_is_fullscreen,
 };
 
 #[cfg(target_os = "macos")]
@@ -1364,6 +1368,9 @@ mod imp {
         /// The top-bar views and whether each was hidden before full screen;
         /// `Some` while the page is in full screen.
         hidden: Option<Vec<(Retained<NSView>, bool)>>,
+        /// The window's active tab is blank: the new tab page shows instead of this view
+        /// (the view is hidden, unless the page is in full screen).
+        blank: bool,
     }
 
     thread_local! {
@@ -1456,6 +1463,8 @@ mod imp {
                         .collect::<Vec<_>>()
                 });
                 page.hidden = Some(saved);
+                // A page in full screen is never covered by the new tab page.
+                page.view.setHidden(false);
                 page.view.setFrame(parent.bounds());
                 round_layer(&page.view, 0.0);
             } else {
@@ -1467,6 +1476,27 @@ mod imp {
                 }
                 page.view.setFrame(page_frame(&parent, page.chrome_height));
                 round_layer(&page.view, PAGE_RADIUS);
+                page.view.setHidden(page.blank);
+            }
+        });
+    }
+
+    /// The new tab page of the window `key` shows (`blank`: its active tab is blank) or
+    /// not. While it shows, the native page view is hidden so the Slint page below it is
+    /// visible and takes the mouse; otherwise the page view shows again. Independent of
+    /// full screen ([`set_page_fullscreen`]): during a page's full screen the view stays
+    /// shown and the state is applied when it ends. Does nothing for an unknown window
+    /// or off the main thread.
+    pub fn set_page_blank(key: WindowKey, blank: bool) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        PAGES.with(|p| {
+            if let Some(page) = p.borrow_mut().get_mut(&key) {
+                page.blank = blank;
+                if page.hidden.is_none() {
+                    page.view.setHidden(blank);
+                }
             }
         });
     }
@@ -1564,6 +1594,7 @@ mod imp {
                         view: child.clone(),
                         chrome_height,
                         hidden: None,
+                        blank: false,
                     },
                 );
             });

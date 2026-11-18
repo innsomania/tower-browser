@@ -10,6 +10,7 @@ pub mod find;
 pub mod fullscreen;
 pub mod groups;
 pub mod launch;
+pub mod newtab;
 pub mod panels;
 pub mod settings_logic;
 pub mod settings_ui;

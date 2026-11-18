@@ -812,12 +812,12 @@ const HOUR_MS: i64 = 3_600_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
 
 /// Days since 1970-01-01 for a Unix-millisecond time shifted to local time.
-fn local_day(ms: i64, utc_offset_ms: i64) -> i64 {
+pub(crate) fn local_day(ms: i64, utc_offset_ms: i64) -> i64 {
     ms.saturating_add(utc_offset_ms).div_euclid(DAY_MS)
 }
 
 /// Year, month (1-12) and day of month of a day count since 1970-01-01.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     // Howard Hinnant's algorithm.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -1832,6 +1832,14 @@ pub enum Request {
         /// What to store.
         action: ModeAction,
     },
+    /// The data of the new tab page (`crate::newtab`), answered with [`Reply::NewTab`] to
+    /// the asking window. `full` reads the bookmarks, the closed tabs of the window and
+    /// the blocked count too (a normal window); otherwise only the most visited sites
+    /// (private and protected windows). It only reads; nothing is stored.
+    NewTab {
+        /// Whether to read everything (a normal window).
+        full: bool,
+    },
     /// Which browsers can be imported from (the dots menu opened); answered
     /// with [`Reply::ImportSources`] to the asking window.
     ImportSources,
@@ -1880,6 +1888,8 @@ pub enum Reply {
         /// What the popover shows.
         info: ShieldInfo,
     },
+    /// The new tab page's data (only to the window that asked).
+    NewTab(crate::newtab::NewTabData),
     /// The browsers found on this Mac (only to the window that asked).
     ImportSources(Vec<ImportSource>),
     /// An import ended (only to the window that asked).
@@ -1984,6 +1994,29 @@ pub fn spawn_worker(
                             entry.1 = None;
                         }
                         send_shield(&handle, &sink, &mut shields, window).await;
+                        continue;
+                    }
+                    Request::NewTab { full } => {
+                        let top = handle
+                            .top_sites(crate::newtab::SITE_LIMIT)
+                            .await
+                            .unwrap_or_default();
+                        let (bookmarks, closed, blocked) = if full {
+                            (
+                                handle.bookmarks().await.unwrap_or_default(),
+                                handle
+                                    .closed_tabs(window, crate::newtab::CLOSED_LIMIT)
+                                    .await
+                                    .unwrap_or_default(),
+                                handle.blocked_counts().await.map_or(0, |(total, _)| total),
+                            )
+                        } else {
+                            (Vec::new(), Vec::new(), 0)
+                        };
+                        let data = crate::newtab::NewTabData::from_core(
+                            &top, &bookmarks, &closed, blocked,
+                        );
+                        sink(Some(window), Reply::NewTab(data));
                         continue;
                     }
                     Request::ImportSources => {

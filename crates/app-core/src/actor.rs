@@ -49,6 +49,12 @@ pub(crate) const CLOSED_LIMIT: usize = 25;
 /// A tab that was closed, kept so it can be reopened.
 #[derive(Clone, Debug)]
 struct ClosedTab {
+    /// Unique among the closed tabs of this run (never reused).
+    id: u64,
+    /// The page title when it was closed (may be empty).
+    title: String,
+    /// Wall-clock Unix ms when it was closed.
+    closed_at: i64,
     url: Url,
     index: usize,
     pinned: bool,
@@ -138,6 +144,20 @@ pub(crate) enum Request {
     ReopenClosed {
         window: Option<WindowId>,
         reply: Reply<Option<TabId>>,
+    },
+    ClosedTabs {
+        window: WindowId,
+        limit: usize,
+        reply: Reply<Vec<crate::ClosedTabInfo>>,
+    },
+    ReopenClosedEntry {
+        window: WindowId,
+        entry: u64,
+        reply: Reply<Option<TabId>>,
+    },
+    TopSites {
+        limit: usize,
+        reply: Reply<Vec<HistoryEntry>>,
     },
     MoveTab {
         id: TabId,
@@ -502,6 +522,8 @@ pub(crate) struct Actor {
     find: HashMap<ViewId, FindStatus>,
     /// Closed tabs, the most recent last (at most [`CLOSED_LIMIT`]).
     closed: VecDeque<ClosedTab>,
+    /// Source of [`ClosedTab::id`].
+    next_closed_id: u64,
     /// Views the user muted; sent again after a load because a revived view
     /// starts unmuted.
     muted: HashSet<ViewId>,
@@ -569,6 +591,7 @@ impl Actor {
             zoom_sent: HashMap::new(),
             find: HashMap::new(),
             closed: VecDeque::new(),
+            next_closed_id: 0,
             muted: HashSet::new(),
             fullscreen: HashSet::new(),
             bookmarked: bookmarked_set(&storage),
@@ -998,6 +1021,63 @@ impl Actor {
         let Some(at) = self.closed.iter().rposition(|c| c.private == private) else {
             return Ok(None);
         };
+        self.reopen_closed_at(window, at)
+    }
+
+    /// The closed tabs `window` may reopen (same kind rule as [`Self::reopen_closed`]),
+    /// most recently closed first, at most `limit`. A protected window lists none.
+    fn closed_tabs(
+        &self,
+        window: WindowId,
+        limit: usize,
+    ) -> Result<Vec<crate::ClosedTabInfo>, AppError> {
+        let window = self.window_or_default(Some(window))?;
+        let Some(w) = self.windows.get(window) else {
+            return Err(AppError::UnknownWindow(window));
+        };
+        if w.protected {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .closed
+            .iter()
+            .rev()
+            .filter(|c| c.private == w.private)
+            .take(limit)
+            .map(|c| crate::ClosedTabInfo {
+                id: c.id,
+                url: c.url.clone(),
+                title: c.title.clone(),
+                closed_at_ms: c.closed_at,
+            })
+            .collect())
+    }
+
+    /// Reopen the closed tab with id `entry` in `window`, like [`Self::reopen_closed`]
+    /// but for that exact tab. `None` when it is not listed for this window (gone,
+    /// already reopened, or closed in the other kind of window).
+    fn reopen_closed_entry(
+        &mut self,
+        window: WindowId,
+        entry: u64,
+    ) -> Result<Option<TabId>, AppError> {
+        let window = self.window_or_default(Some(window))?;
+        if self.windows.get(window).is_some_and(|w| w.protected) {
+            return Ok(None);
+        }
+        let private = self.windows.get(window).is_some_and(|w| w.private);
+        let Some(at) = self
+            .closed
+            .iter()
+            .position(|c| c.id == entry && c.private == private)
+        else {
+            return Ok(None);
+        };
+        self.reopen_closed_at(window, at)
+    }
+
+    /// Takes the closed tab at `at` out of the list and opens it in `window`.
+    fn reopen_closed_at(&mut self, window: WindowId, at: usize) -> Result<Option<TabId>, AppError> {
         let Some(closed) = self.closed.remove(at) else {
             return Ok(None);
         };
@@ -1270,7 +1350,11 @@ impl Actor {
                     let tab = &window.tabs.tabs()[index];
                     // A protected window keeps no record of what it showed.
                     if !window.protected {
+                        self.next_closed_id += 1;
                         self.closed.push_back(ClosedTab {
+                            id: self.next_closed_id,
+                            title: tab.title.clone(),
+                            closed_at: (self.config.clock)(),
                             url: tab.url.clone(),
                             index,
                             pinned: tab.pinned,
@@ -1350,6 +1434,24 @@ impl Actor {
             }
             Request::ReopenClosed { window, reply } => {
                 let _ = reply.send(self.reopen_closed(window));
+            }
+            Request::ClosedTabs {
+                window,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(self.closed_tabs(window, limit));
+            }
+            Request::ReopenClosedEntry {
+                window,
+                entry,
+                reply,
+            } => {
+                let _ = reply.send(self.reopen_closed_entry(window, entry));
+            }
+            Request::TopSites { limit, reply } => {
+                let result = self.storage.top_sites(limit);
+                let _ = reply.send(result.map_err(AppError::from));
             }
             Request::MoveTab { id, index, reply } => {
                 let _ = reply.send(self.move_tab(id, index));

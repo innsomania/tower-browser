@@ -435,6 +435,20 @@ pub struct LoginSummary {
     pub username: String,
 }
 
+/// A closed tab that can be reopened (see [`BrowserHandle::closed_tabs`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedTabInfo {
+    /// Identifies the entry for [`BrowserHandle::reopen_closed_entry`]; never reused
+    /// within a run.
+    pub id: u64,
+    /// The address the tab had.
+    pub url: url::Url,
+    /// The page title when it was closed (may be empty).
+    pub title: String,
+    /// When it was closed, wall-clock Unix milliseconds ([`BrowserConfig::clock`]).
+    pub closed_at_ms: i64,
+}
+
 /// Public view of one window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowInfo {
@@ -841,6 +855,48 @@ impl BrowserHandle {
         .await
     }
 
+    /// The tabs `window` could reopen, most recently closed first, at most `limit`:
+    /// the same list ⌘⇧T walks back through (the last 25 closed tabs), filtered by
+    /// the same rule as [`Self::reopen_closed_tab_in`] (a private window lists only
+    /// tabs closed in private windows, a normal one only the others). A protected
+    /// window lists none. Reads only.
+    ///
+    /// # Errors
+    /// [`AppError::UnknownWindow`], or [`AppError::Closed`].
+    pub async fn closed_tabs(
+        &self,
+        window: WindowId,
+        limit: usize,
+    ) -> Result<Vec<ClosedTabInfo>, AppError> {
+        self.call(|reply| Request::ClosedTabs {
+            window,
+            limit,
+            reply,
+        })
+        .await
+    }
+
+    /// Reopen the closed tab `entry` (a [`ClosedTabInfo::id`]) into `window`, the way
+    /// [`Self::reopen_closed_tab_in`] does (old place, pinned as it was, active), but
+    /// for that exact tab. `None` when it is not on this window's list any more
+    /// (already reopened, forgotten, or closed in the other kind of window).
+    ///
+    /// # Errors
+    /// [`AppError::UnknownWindow`], or [`AppError`] on engine or storage failure,
+    /// or closed core.
+    pub async fn reopen_closed_entry(
+        &self,
+        window: WindowId,
+        entry: u64,
+    ) -> Result<Option<TabId>, AppError> {
+        self.call(|reply| Request::ReopenClosedEntry {
+            window,
+            entry,
+            reply,
+        })
+        .await
+    }
+
     /// Move a tab to `index` in the strip and save the order. Pinned tabs stay
     /// in the pinned block at the start and the others behind it, so the index
     /// is moved into the tab's own block.
@@ -941,6 +997,16 @@ impl BrowserHandle {
             reply,
         })
         .await
+    }
+
+    /// The `limit` most visited sites of the history (see `Storage::top_sites`): one
+    /// entry per host, `url` its home page, `visit_count` the visits of all its pages,
+    /// most visited first; only `http` and `https` pages count. Reads only.
+    ///
+    /// # Errors
+    /// [`AppError::Storage`] or [`AppError::Closed`].
+    pub async fn top_sites(&self, limit: usize) -> Result<Vec<HistoryEntry>, AppError> {
+        self.call(|reply| Request::TopSites { limit, reply }).await
     }
 
     /// Remove one page and all its visits from the history. An address that

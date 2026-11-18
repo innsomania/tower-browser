@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oxira New Tab</title>
+<style>
+  :root {
+    --ink:#f4f1ec; --ink2:rgba(244,241,236,.66); --ink3:rgba(244,241,236,.42);
+    --bronze:#d9a066; --bronze-soft:rgba(217,160,102,.22);
+    --glass:rgba(18,18,22,.36); --edge:rgba(255,255,255,.13); --hi:rgba(255,255,255,.10);
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:#0e0e11; font:14px/1.45 -apple-system, "SF Pro Text", system-ui, sans-serif; color:var(--ink); padding:10px; }
+  .page { color:var(--ink); position:relative; height:680px; border-radius:14px; overflow:hidden; isolation:isolate; }
+  .wall { position:absolute; inset:0; z-index:-1; width:100%; height:100%; }
+
+  .glass { background:var(--glass); border:1px solid var(--edge);
+           box-shadow: inset 0 1px 0 var(--hi), 0 24px 60px rgba(0,0,0,.35);
+           backdrop-filter:blur(30px) saturate(160%); -webkit-backdrop-filter:blur(30px) saturate(160%); }
+
+  .wrap { position:absolute; inset:0; padding:56px 64px 28px; display:flex; flex-direction:column; }
+
+  .top { display:flex; justify-content:space-between; align-items:flex-start; }
+  .date { color:var(--ink2); font-size:15px; letter-spacing:.2px; }
+  .clock { font:200 132px/0.92 -apple-system, "SF Pro Display", system-ui; letter-spacing:-5px;
+           font-variant-numeric:tabular-nums; margin-top:6px;
+           background:linear-gradient(180deg, #fff 0%, rgba(244,241,236,.72) 100%);
+           -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .greet { color:var(--ink2); font-size:17px; margin-top:10px; }
+
+  .shield { display:flex; align-items:center; gap:10px; height:38px; padding:0 14px 0 10px; border-radius:19px; font-size:13px; color:var(--ink2); }
+  .shield b { color:var(--ink); font-weight:600; }
+  .shield svg { color:var(--bronze); }
+
+  .search { margin-top:34px; width:min(640px, 100%); height:54px; border-radius:16px; display:flex; align-items:center; gap:12px; padding:0 18px; color:var(--ink3); font-size:16px; }
+  .search .kbd { margin-left:auto; display:flex; gap:4px; }
+  .search .kbd span { min-width:22px; height:22px; padding:0 5px; border-radius:6px; border:1px solid var(--edge); display:grid; place-items:center; font-size:12px; color:var(--ink2); }
+
+  .apps { margin-top:26px; display:flex; flex-wrap:wrap; gap:18px; }
+  .app { width:64px; text-align:center; font-size:11.5px; color:var(--ink2); }
+  .app .t { width:52px; height:52px; margin:0 auto 7px; border-radius:15px; display:grid; place-items:center;
+            box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 10px 24px rgba(0,0,0,.35); }
+  .app .add { border:1px dashed rgba(244,241,236,.32); box-shadow:none; color:var(--ink2); background:rgba(255,255,255,.04); }
+
+  .shelf { margin-top:auto; border-radius:20px; padding:18px 22px; display:grid; grid-template-columns:1fr 1px 1fr; gap:22px; }
+  .shelf .rule { background:var(--edge); }
+  .shelf h3 { font-size:13px; font-weight:600; color:var(--ink); margin-bottom:10px; display:flex; justify-content:space-between; }
+  .shelf h3 a { font-weight:400; color:var(--ink3); text-decoration:none; }
+  .row { display:flex; align-items:center; gap:11px; padding:7px 8px; margin:0 -8px; border-radius:10px; }
+  .row:first-of-type { background:rgba(255,255,255,.06); }
+  .fav { width:20px; height:20px; border-radius:6px; flex:none; display:grid; place-items:center; font-size:10px; font-weight:700; }
+  .row .ti { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:13px; }
+  .row .meta { color:var(--ink3); font-size:12px; white-space:nowrap; }
+  .bar { width:44px; height:3px; border-radius:2px; background:rgba(255,255,255,.12); overflow:hidden; }
+  .bar i { display:block; height:100%; background:var(--bronze); }
+
+  .custom { position:absolute; right:64px; bottom:-2px; transform:translateY(100%); }
+  .foot { display:flex; justify-content:flex-end; margin-top:12px; }
+  .foot button { all:unset; font-size:12px; color:var(--ink2); display:flex; gap:7px; align-items:center; padding:6px 12px; border-radius:14px; }
+
+  /* Light theme: same layout, daylight wallpaper, white glass */
+  .light { --ink:#1d1a17; --ink2:rgba(29,26,23,.66); --ink3:rgba(29,26,23,.45);
+           --bronze:#b07a3f; --glass:rgba(255,255,255,.46); --edge:rgba(255,255,255,.7); --hi:rgba(255,255,255,.8); margin-top:14px; }
+  .light .glass { box-shadow: inset 0 1px 0 var(--hi), 0 20px 50px rgba(90,60,30,.18); }
+  .light .clock { background:linear-gradient(180deg,#1d1a17 0%, rgba(29,26,23,.7) 100%); -webkit-background-clip:text; background-clip:text; }
+  .light .row:first-of-type { background:rgba(255,255,255,.45); }
+  .light .bar { background:rgba(29,26,23,.12); }
+  .light .search .kbd span { border-color:rgba(29,26,23,.15); }
+  .light .app .add { border-color:rgba(29,26,23,.3); background:rgba(255,255,255,.3); }
+
+  /* Customize sheet */
+  .light .sheet { background:rgba(255,255,255,.66); }
+  .sheet { position:absolute; top:16px; right:16px; bottom:16px; width:330px; border-radius:22px; padding:20px; display:flex; flex-direction:column; gap:20px; overflow:hidden; }
+  .sheet h2 { font-size:17px; font-weight:600; display:flex; justify-content:space-between; align-items:center; }
+  .sheet h2 .x { width:24px; height:24px; border-radius:12px; display:grid; place-items:center; background:rgba(29,26,23,.08); color:var(--ink2); font-size:13px; font-weight:400; }
+  .sheet h4 { font-size:12.5px; font-weight:600; color:var(--ink2); margin-bottom:9px; }
+  .walls { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .walls div { aspect-ratio:16/10; border-radius:10px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+  .walls .on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--bronze); }
+  .walls .own { display:grid; place-items:center; font-size:11px; color:var(--ink2); border:1px dashed rgba(29,26,23,.3); box-shadow:none; background:rgba(255,255,255,.3); }
+  .seg { display:grid; grid-template-columns:repeat(3,1fr); padding:3px; border-radius:10px; background:rgba(29,26,23,.07); font-size:12.5px; text-align:center; }
+  .seg span { padding:6px 0; border-radius:8px; color:var(--ink2); }
+  .seg .on { background:#fff; color:var(--ink); box-shadow:0 1px 3px rgba(0,0,0,.12); }
+  .slider { display:flex; align-items:center; gap:10px; font-size:12px; color:var(--ink3); }
+  .slider .tr { flex:1; height:4px; border-radius:2px; background:rgba(29,26,23,.12); position:relative; }
+  .slider .tr i { position:absolute; inset:0 40% 0 0; border-radius:2px; background:var(--bronze); }
+  .slider .tr b { position:absolute; left:60%; top:50%; width:18px; height:18px; margin:-9px 0 0 -9px; border-radius:50%; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.25); }
+  .tog { display:flex; justify-content:space-between; align-items:center; font-size:13px; padding:7px 0; border-bottom:1px solid rgba(29,26,23,.07); }
+  .tog:last-child { border-bottom:0; }
+  .sw { width:34px; height:20px; border-radius:10px; background:rgba(29,26,23,.18); position:relative; }
+  .sw::after { content:""; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.2); }
+  .sw.on { background:var(--bronze); } .sw.on::after { left:16px; }
+  .light .wrap.withsheet { padding-right:380px; }
+  .light .withsheet .clock { font-size:112px; }
+
+  @media (max-width:760px) {
+    .sheet { left:16px; width:auto; top:auto; height:60%; }
+    .light .wrap.withsheet { padding-right:24px; }
+    .wrap { padding:32px 24px 18px; }
+    .clock { font-size:88px; letter-spacing:-3px; }
+    .shelf { grid-template-columns:1fr; } .shelf .rule { display:none; } .shelf > div:last-child { display:none; }
+    .shield span.l { display:none; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <!-- Wallpaper: dusk over dunes, bronze horizon light, film grain -->
+  <svg class="wall" viewBox="0 0 1200 700" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#14161d"/><stop offset=".45" stop-color="#2a2630"/>
+        <stop offset=".7" stop-color="#7a5236"/><stop offset=".82" stop-color="#c58a54"/>
+      </linearGradient>
+      <radialGradient id="sun" cx=".72" cy=".72" r=".35">
+        <stop offset="0" stop-color="#ffd2a0" stop-opacity=".85"/><stop offset=".35" stop-color="#e3a066" stop-opacity=".35"/>
+        <stop offset="1" stop-color="#e3a066" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="d1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5a3c2a"/><stop offset="1" stop-color="#2a1d17"/></linearGradient>
+      <linearGradient id="d2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a2820"/><stop offset="1" stop-color="#17110f"/></linearGradient>
+      <linearGradient id="d3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1614"/><stop offset="1" stop-color="#0c0a0a"/></linearGradient>
+      <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .07 0"/></filter>
+    </defs>
+    <rect width="1200" height="700" fill="url(#sky)"/>
+    <rect width="1200" height="700" fill="url(#sun)"/>
+    <path d="M0 520 C180 470 330 500 470 480 S760 420 900 455 S1110 470 1200 440 V700 H0Z" fill="url(#d1)"/>
+    <path d="M0 585 C160 540 300 575 460 560 S720 520 860 548 S1080 600 1200 560 V700 H0Z" fill="url(#d2)"/>
+    <path d="M0 640 C220 610 380 650 600 630 S940 600 1200 640 V700 H0Z" fill="url(#d3)"/>
+    <path d="M470 480 S760 420 900 455" fill="none" stroke="#ffcf9c" stroke-opacity=".35" stroke-width="1.2"/>
+    <rect width="1200" height="700" filter="url(#grain)"/>
+    <rect width="1200" height="700" fill="url(#sky)" opacity=".0"/>
+  </svg>
+
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <div class="date">Wednesday, 18 November</div>
+        <div class="clock">14:32</div>
+        <div class="greet">Good afternoon.</div>
+      </div>
+      <div class="glass shield">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.5 13.5 3.5v4.2c0 3.2-2.3 5.6-5.5 6.8-3.2-1.2-5.5-3.6-5.5-6.8V3.5z"/><path d="m5.6 8 1.7 1.7 3.2-3.4"/></svg>
+        <span><b>1,284</b> <span class="l">trackers blocked this week</span></span>
+      </div>
+    </div>
+
+    <div class="glass search">
+      <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="5"/><path d="m11 11 3.5 3.5"/></svg>
+      Search the web or type an address
+      <div class="kbd"><span>⌘</span><span>K</span></div>
+    </div>
+
+    <div class="apps">
+      <div class="app"><div class="t" style="background:#ff0033"><svg width="20" height="20" viewBox="0 0 20 20"><path d="M7 5.5v9l8-4.5z" fill="#fff"/></svg></div>YouTube</div>
+      <div class="app"><div class="t" style="background:#1f2328"><svg width="24" height="24" viewBox="0 0 16 16" fill="#fff"><path d="M8 .2a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.6 7.6 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.8-3.6 4 .3.3.6.8.6 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 .2"/></svg></div>GitHub</div>
+      <div class="app"><div class="t" style="background:#fff"><svg width="24" height="18" viewBox="0 0 24 18"><path d="M2 3v13h4V7l6 5 6-5v9h4V3l-2-1-8 6-8-6z" fill="#ea4335"/><path d="M2 3v13h4V7z" fill="#4285f4"/><path d="M18 7v9h4V3z" fill="#34a853"/></svg></div>Gmail</div>
+      <div class="app"><div class="t" style="background:#1e1e1e"><svg width="16" height="24" viewBox="0 0 16 24"><circle cx="12" cy="12" r="4" fill="#1abcfe"/><path d="M4 20a4 4 0 0 1 4-4v4a4 4 0 0 1-8 0z" fill="#0acf83" transform="translate(0)"/><path d="M0 12a4 4 0 0 1 4-4h4v8H4a4 4 0 0 1-4-4" fill="#a259ff"/><path d="M0 4a4 4 0 0 1 4-4h4v8H4a4 4 0 0 1-4-4" fill="#f24e1e"/><path d="M8 0h4a4 4 0 0 1 0 8H8z" fill="#ff7262"/></svg></div>Figma</div>
+      <div class="app"><div class="t" style="background:#ff4500"><svg width="24" height="24" viewBox="0 0 24 24"><ellipse cx="12" cy="14" rx="7" ry="5" fill="#fff"/><circle cx="9.3" cy="13.6" r="1.1" fill="#ff4500"/><circle cx="14.7" cy="13.6" r="1.1" fill="#ff4500"/><circle cx="16.5" cy="5.5" r="1.4" fill="#fff"/><path d="M12 9l1-4 3.5.6" stroke="#fff" stroke-width="1" fill="none"/></svg></div>Reddit</div>
+      <div class="app"><div class="t" style="background:#f6f5f2"><span style="font:500 22px Georgia, serif; color:#111">W</span></div>Wikipedia</div>
+      <div class="app"><div class="t" style="background:#ffffff"><span style="font:700 20px -apple-system; color:#111">N</span></div>Notion</div>
+      <div class="app"><div class="t add"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.5"><path d="M8 2v12M2 8h12"/></svg></div>Add</div>
+    </div>
+
+    <div class="glass shelf">
+      <div>
+        <h3>Reading list <a href="#">See all</a></h3>
+        <div class="row"><span class="fav" style="background:#ff6600; color:#fff">Y</span><span class="ti">The quiet craft of browser chrome</span><span class="bar"><i style="width:62%"></i></span></div>
+        <div class="row"><span class="fav" style="background:#e9e4dc; color:#111">S</span><span class="ti">Slint 1.18 — layouts and animations</span><span class="bar"><i style="width:18%"></i></span></div>
+        <div class="row"><span class="fav" style="background:#2b6cb0; color:#fff">R</span><span class="ti">Async Rust, from the ground up</span><span class="bar"><i style="width:0%"></i></span></div>
+      </div>
+      <div class="rule"></div>
+      <div>
+        <h3>Recently closed <a href="#">Reopen all</a></h3>
+        <div class="row"><span class="fav" style="background:#1f2328; color:#fff">G</span><span class="ti">oxira / pull request #42</span><span class="meta">2 min ago</span></div>
+        <div class="row"><span class="fav" style="background:#ff0033; color:#fff">▶</span><span class="ti">Designing for glass on macOS</span><span class="meta">18 min ago</span></div>
+        <div class="row"><span class="fav" style="background:#f6f5f2; color:#111">W</span><span class="ti">Cappadocia — Wikipedia</span><span class="meta">1 hr ago</span></div>
+      </div>
+    </div>
+
+    <div class="foot"><button class="glass"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h7M12 4h2M2 12h2M7 12h7"/><circle cx="10.5" cy="4" r="1.6"/><circle cx="5.5" cy="12" r="1.6"/></svg>Customize</button></div>
+  </div>
+</div>
+
+<!-- Light theme with the Customize sheet open -->
+<div class="page light">
+  <svg class="wall" viewBox="0 0 1200 700" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <defs>
+      <linearGradient id="lsky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#cfdbe4"/><stop offset=".5" stop-color="#efe6dc"/>
+        <stop offset=".75" stop-color="#f1d6b4"/><stop offset=".85" stop-color="#e9bf8e"/>
+      </linearGradient>
+      <radialGradient id="lsun" cx=".3" cy=".62" r=".4">
+        <stop offset="0" stop-color="#fff6e8" stop-opacity=".95"/><stop offset="1" stop-color="#fff6e8" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="ld1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e4b98a"/><stop offset="1" stop-color="#c99566"/></linearGradient>
+      <linearGradient id="ld2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d5a272"/><stop offset="1" stop-color="#b07a4c"/></linearGradient>
+      <linearGradient id="ld3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b98457"/><stop offset="1" stop-color="#8e5f3a"/></linearGradient>
+    </defs>
+    <rect width="1200" height="700" fill="url(#lsky)"/>
+    <rect width="1200" height="700" fill="url(#lsun)"/>
+    <path d="M0 520 C180 470 330 500 470 480 S760 420 900 455 S1110 470 1200 440 V700 H0Z" fill="url(#ld1)"/>
+    <path d="M0 585 C160 540 300 575 460 560 S720 520 860 548 S1080 600 1200 560 V700 H0Z" fill="url(#ld2)"/>
+    <path d="M0 640 C220 610 380 650 600 630 S940 600 1200 640 V700 H0Z" fill="url(#ld3)"/>
+    <path d="M470 480 S760 420 900 455" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="1.2"/>
+    <rect width="1200" height="700" filter="url(#grain)"/>
+  </svg>
+
+  <div class="wrap withsheet">
+    <div class="top">
+      <div>
+        <div class="date">Wednesday, 18 November</div>
+        <div class="clock">09:14</div>
+        <div class="greet">Good morning.</div>
+      </div>
+    </div>
+    <div class="glass search">
+      <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="5"/><path d="m11 11 3.5 3.5"/></svg>
+      Search the web or type an address
+      <div class="kbd"><span>⌘</span><span>K</span></div>
+    </div>
+    <div class="apps">
+      <div class="app"><div class="t" style="background:#ff0033"><svg width="20" height="20" viewBox="0 0 20 20"><path d="M7 5.5v9l8-4.5z" fill="#fff"/></svg></div>YouTube</div>
+      <div class="app"><div class="t" style="background:#1f2328"><span style="font:700 18px -apple-system;color:#fff">G</span></div>GitHub</div>
+      <div class="app"><div class="t" style="background:#fff"><svg width="24" height="18" viewBox="0 0 24 18"><path d="M2 3v13h4V7l6 5 6-5v9h4V3l-2-1-8 6-8-6z" fill="#ea4335"/><path d="M2 3v13h4V7z" fill="#4285f4"/><path d="M18 7v9h4V3z" fill="#34a853"/></svg></div>Gmail</div>
+      <div class="app"><div class="t" style="background:#ff4500"><span style="font:700 18px -apple-system;color:#fff">r</span></div>Reddit</div>
+      <div class="app"><div class="t" style="background:#f6f5f2"><span style="font:500 22px Georgia, serif; color:#111">W</span></div>Wikipedia</div>
+      <div class="app"><div class="t add"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.5"><path d="M8 2v12M2 8h12"/></svg></div>Add</div>
+    </div>
+    <div class="glass shelf" style="grid-template-columns:1fr">
+      <div>
+        <h3>Reading list <a href="#">See all</a></h3>
+        <div class="row"><span class="fav" style="background:#ff6600; color:#fff">Y</span><span class="ti">The quiet craft of browser chrome</span><span class="bar"><i style="width:62%"></i></span></div>
+        <div class="row"><span class="fav" style="background:#2b6cb0; color:#fff">R</span><span class="ti">Async Rust, from the ground up</span><span class="bar"><i style="width:0%"></i></span></div>
+      </div>
+    </div>
+  </div>
+
+  <aside class="glass sheet">
+    <h2>Customize <span class="x">✕</span></h2>
+    <div>
+      <h4>Wallpaper</h4>
+      <div class="walls">
+        <div style="background:linear-gradient(180deg,#14161d,#7a5236 70%,#3a2820)"></div>
+        <div class="on" style="background:linear-gradient(180deg,#cfdbe4,#f1d6b4 70%,#c99566)"></div>
+        <div style="background:linear-gradient(160deg,#0f2027,#2c5364)"></div>
+        <div style="background:linear-gradient(160deg,#3a1c4a,#c86b5a)"></div>
+        <div style="background:linear-gradient(180deg,#e9eef2,#b7c4cc)"></div>
+        <div class="own">Your image</div>
+      </div>
+    </div>
+    <div>
+      <h4>Appearance</h4>
+      <div class="seg"><span>Auto</span><span class="on">Light</span><span>Dark</span></div>
+    </div>
+    <div>
+      <h4>Glass</h4>
+      <div class="slider">Clear<div class="tr"><i></i><b></b></div>Frosted</div>
+    </div>
+    <div>
+      <h4>Show on new tab</h4>
+      <div class="tog">Clock and greeting<span class="sw on"></span></div>
+      <div class="tog">Shortcuts<span class="sw on"></span></div>
+      <div class="tog">Reading list<span class="sw on"></span></div>
+      <div class="tog">Recently closed<span class="sw"></span></div>
+      <div class="tog">Blocked trackers<span class="sw"></span></div>
+    </div>
+  </aside>
+</div>
+</body>
+</html>

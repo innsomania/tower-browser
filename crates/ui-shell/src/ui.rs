@@ -9,6 +9,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use app_core::ZoomAction;
 use engine_api::Favicon;
 
+use crate::newtab::{self, NewTabData, Seen, Shelf, WindowKind};
 use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
 use crate::settings_logic::Section;
 use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind, SearchAction};
@@ -55,6 +56,10 @@ pub struct Shell {
     /// The native host of full screen: called with the new state whenever the
     /// active page enters or leaves full screen.
     fullscreen_host: RefCell<Option<FullscreenHost>>,
+    /// The new tab page (shown while the active tab is blank).
+    newtab: NewTab,
+    /// Updates the page's clock and the "ago" texts while it shows.
+    _clock: slint::Timer,
 }
 
 type Sink = Rc<dyn Fn(Command)>;
@@ -1033,6 +1038,228 @@ impl IconCache {
     }
 }
 
+/// What the native host of the new tab page is told: whether the page shows (the window's
+/// native page view is hidden while it does).
+type NewTabHost = Rc<dyn Fn(bool)>;
+
+/// What the new tab page knows (UI thread).
+struct NewTabState {
+    /// What the worker last read.
+    data: NewTabData,
+    /// The window's tabs as of the last update (their icons give the shortcuts theirs).
+    tabs: Vec<TabView>,
+    kind: WindowKind,
+    /// What the last update saw, to decide about reading the data again.
+    seen: Seen,
+    /// What a click on a shortcut, a bookmark row or a closed row opens, as drawn now.
+    site_urls: Vec<String>,
+    reading_urls: Vec<String>,
+    closed_ids: Vec<u64>,
+}
+
+/// The new tab page (see `newtab` and `ui/newtab.slint`). Cheap to clone.
+#[derive(Clone)]
+struct NewTab {
+    window: slint::Weak<ShellWindow>,
+    state: Rc<RefCell<NewTabState>>,
+    sites: Rc<VecModel<NewTabSite>>,
+    reading: Rc<VecModel<NewTabRow>>,
+    closed: Rc<VecModel<NewTabRow>>,
+    icons: Rc<RefCell<IconCache>>,
+    /// Asks the panel worker for the page's data.
+    ask: Rc<dyn Fn(panels::Request)>,
+    host: Rc<RefCell<Option<NewTabHost>>>,
+    /// The local time zone's offset from UTC in ms (shared with the history panel).
+    offset: Rc<Cell<fn() -> i64>>,
+}
+
+impl NewTab {
+    /// An update of the window's tabs: shows or hides the page, and reads its data again
+    /// when a blank tab became active or a tab was closed while it shows.
+    fn sync(&self, vm: &ViewModel, fullscreen: bool, private: bool) {
+        let kind = WindowKind::of(private, vm.tabs().iter().any(|t| t.protected));
+        let shown = newtab::page_shown(vm.active_tab(), fullscreen);
+        let now = Seen {
+            shown,
+            tab: vm.active_id(),
+            tabs: vm.tabs().len(),
+        };
+        let (changed, refresh) = {
+            let mut st = self.state.borrow_mut();
+            let refresh = newtab::needs_refresh(st.seen, now);
+            let changed = st.seen.shown != shown;
+            st.seen = now;
+            st.kind = kind;
+            if shown {
+                st.tabs = vm.tabs().to_vec();
+            } else {
+                st.tabs.clear();
+            }
+            (changed, refresh)
+        };
+        if refresh {
+            (self.ask)(panels::Request::NewTab { full: kind.full() });
+        }
+        if let Some(window) = self.window.upgrade() {
+            window.set_newtab_visible(shown);
+        }
+        if shown {
+            self.render();
+        } else if changed {
+            // Nothing of the page stays in memory while a page shows.
+            let mut st = self.state.borrow_mut();
+            st.data = NewTabData::default();
+            st.site_urls.clear();
+            st.reading_urls.clear();
+            st.closed_ids.clear();
+        }
+        if changed {
+            let host = self.host.borrow().clone();
+            if let Some(host) = host {
+                host(shown);
+            }
+        }
+    }
+
+    /// The worker's answer.
+    fn on_reply(&self, data: NewTabData) {
+        let shown = self.state.borrow().seen.shown;
+        if !shown {
+            return;
+        }
+        self.state.borrow_mut().data = data;
+        self.render();
+    }
+
+    /// Copies the page's content and arrangement into the window (only while it shows).
+    fn render(&self) {
+        let Some(ui) = self.window.upgrade() else {
+            return;
+        };
+        let (w, h) = (ui.get_newtab_w(), ui.get_newtab_h());
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let mut st = self.state.borrow_mut();
+        if !st.seen.shown {
+            return;
+        }
+        let now = now_ms();
+        let view = newtab::view(st.kind, &st.data, &st.tabs, now, (self.offset.get())());
+        let l = newtab::layout(
+            w,
+            h,
+            view.sites.len(),
+            view.reading.len(),
+            view.closed.len(),
+        );
+        let reading_rows = if matches!(
+            l.shelf,
+            Shelf::Columns | Shelf::Stacked | Shelf::ReadingOnly
+        ) {
+            l.reading_rows
+        } else {
+            0
+        };
+        let closed_rows = if matches!(l.shelf, Shelf::Columns | Shelf::Stacked | Shelf::ClosedOnly)
+        {
+            l.closed_rows
+        } else {
+            0
+        };
+        let mut cache = self.icons.borrow_mut();
+        let mut used = Vec::new();
+        let mut icon = |f: &Option<Favicon>| match f {
+            Some(f) => {
+                used.push(f.rgba.as_ptr() as usize);
+                (cache.image(f), true)
+            }
+            None => (slint::Image::default(), false),
+        };
+        let color = |c: [u8; 3]| slint::Color::from_rgb_u8(c[0], c[1], c[2]);
+        let sites: Vec<NewTabSite> = view
+            .sites
+            .iter()
+            .take(l.tiles)
+            .map(|t| {
+                let (image, has_icon) = icon(&t.favicon);
+                NewTabSite {
+                    label: SharedString::from(t.label.as_str()),
+                    letter: SharedString::from(t.letter.as_str()),
+                    tile_color: color(t.color),
+                    icon: image,
+                    has_icon,
+                }
+            })
+            .collect();
+        let mut row = |r: &newtab::LinkRow| {
+            let (image, has_icon) = icon(&r.favicon);
+            NewTabRow {
+                title: SharedString::from(r.title.as_str()),
+                meta: SharedString::from(r.meta.as_str()),
+                letter: SharedString::from(r.letter.as_str()),
+                tile_color: color(r.color),
+                icon: image,
+                has_icon,
+            }
+        };
+        let reading: Vec<NewTabRow> = view
+            .reading
+            .iter()
+            .take(reading_rows)
+            .map(&mut row)
+            .collect();
+        let closed: Vec<NewTabRow> = view.closed.iter().take(closed_rows).map(&mut row).collect();
+        cache.images.retain(|k, _| used.contains(k));
+        drop(cache);
+        st.site_urls = view
+            .sites
+            .iter()
+            .take(l.tiles)
+            .map(|t| t.url.clone())
+            .collect();
+        st.reading_urls = view
+            .reading
+            .iter()
+            .take(reading_rows)
+            .map(|r| r.url.clone())
+            .collect();
+        st.closed_ids = view.closed.iter().take(closed_rows).map(|r| r.id).collect();
+        drop(st);
+
+        set_model(&self.sites, sites);
+        set_model(&self.reading, reading);
+        set_model(&self.closed, closed);
+        ui.set_newtab_clock(SharedString::from(view.clock.as_str()));
+        ui.set_newtab_date(SharedString::from(view.date.as_str()));
+        ui.set_newtab_greeting(SharedString::from(view.greeting));
+        ui.set_newtab_blocked(SharedString::from(
+            newtab::blocked_text(view.blocked, l.compact).as_str(),
+        ));
+        ui.set_newtab_pad_x(l.pad_x);
+        ui.set_newtab_content_w(l.content_w);
+        ui.set_newtab_top_y(l.top_y);
+        ui.set_newtab_show_date(l.show_date);
+        ui.set_newtab_clock_size(l.clock_size);
+        ui.set_newtab_clock_y(l.clock_y);
+        ui.set_newtab_greeting_y(l.greeting_y);
+        ui.set_newtab_search_y(l.search_y);
+        ui.set_newtab_search_h(l.search_h);
+        ui.set_newtab_search_w(l.search_w);
+        ui.set_newtab_tiles_y(l.tiles_y);
+        ui.set_newtab_tile_cols(i32::try_from(l.tile_cols).unwrap_or(1));
+        ui.set_newtab_shelf(match l.shelf {
+            Shelf::Hidden => 0,
+            Shelf::Columns => 1,
+            Shelf::Stacked => 2,
+            Shelf::ReadingOnly => 3,
+            Shelf::ClosedOnly => 4,
+        });
+        ui.set_newtab_shelf_y(l.shelf_y);
+        ui.set_newtab_shelf_h(l.shelf_h);
+    }
+}
+
 /// What every input callback needs.
 #[derive(Clone)]
 struct Ctx {
@@ -1043,9 +1270,46 @@ struct Ctx {
     icons: Rc<RefCell<IconCache>>,
     suggest: Suggest,
     pop: Pop,
+    newtab: NewTab,
 }
 
 impl Ctx {
+    /// A click on shortcut tile `i` or on bookmark row `i` of the new tab page: the blank
+    /// tab navigates there (the same rules as Enter in the address field).
+    fn newtab_open(&self, i: i32, bookmark: bool) {
+        let url = {
+            let st = self.newtab.state.borrow();
+            let list = if bookmark {
+                &st.reading_urls
+            } else {
+                &st.site_urls
+            };
+            usize::try_from(i).ok().and_then(|i| list.get(i).cloned())
+        };
+        if let Some(url) = url {
+            self.act(|m| m.submit_address(&url));
+        }
+    }
+
+    /// A click on row `i` of "Recently closed" (`None`: "Reopen all", oldest first, so the
+    /// most recently closed tab ends active): the core reopens exactly those tabs.
+    fn newtab_reopen(&self, i: Option<i32>) {
+        let ids: Vec<u64> = {
+            let st = self.newtab.state.borrow();
+            match i {
+                Some(i) => usize::try_from(i)
+                    .ok()
+                    .and_then(|i| st.closed_ids.get(i).copied())
+                    .into_iter()
+                    .collect(),
+                None => st.closed_ids.iter().rev().copied().collect(),
+            }
+        };
+        for id in ids {
+            (self.sink)(Command::ReopenClosedEntry(id));
+        }
+    }
+
     /// Runs `f` on the view-model, sends its commands, then refreshes the UI.
     /// The suggestion panel closes as soon as the address field is not open.
     fn act(&self, f: impl FnOnce(&mut ViewModel) -> Vec<Command>) {
@@ -1812,6 +2076,38 @@ impl Shell {
         window.set_tiles(ModelRc::from(tiles.clone()));
         window.set_pins(ModelRc::from(Rc::new(VecModel::<TileItem>::default())));
         let icons = Rc::new(RefCell::new(IconCache::default()));
+        let newtab_sites = Rc::new(VecModel::<NewTabSite>::default());
+        let newtab_reading = Rc::new(VecModel::<NewTabRow>::default());
+        let newtab_closed = Rc::new(VecModel::<NewTabRow>::default());
+        window.set_newtab_sites(ModelRc::from(newtab_sites.clone()));
+        window.set_newtab_reading(ModelRc::from(newtab_reading.clone()));
+        window.set_newtab_closed(ModelRc::from(newtab_closed.clone()));
+        let newtab = NewTab {
+            window: window.as_weak(),
+            state: Rc::new(RefCell::new(NewTabState {
+                data: NewTabData::default(),
+                tabs: Vec::new(),
+                kind: WindowKind::Normal,
+                seen: Seen::default(),
+                site_urls: Vec::new(),
+                reading_urls: Vec::new(),
+                closed_ids: Vec::new(),
+            })),
+            sites: newtab_sites,
+            reading: newtab_reading,
+            closed: newtab_closed,
+            icons: Rc::new(RefCell::new(IconCache::default())),
+            ask: pop.ask.clone(),
+            host: Rc::new(RefCell::new(None)),
+            offset: pop.offset.clone(),
+        };
+        let clock = slint::Timer::default();
+        let tick = newtab.clone();
+        clock.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(5),
+            move || tick.render(),
+        );
         let ctx = Ctx {
             window: window.as_weak(),
             vm: vm.clone(),
@@ -1820,7 +2116,18 @@ impl Shell {
             icons: icons.clone(),
             suggest: suggest.clone(),
             pop: pop.clone(),
+            newtab: newtab.clone(),
         };
+        let nt = newtab.clone();
+        window.on_newtab_resized(move || nt.render());
+        let c = ctx.clone();
+        window.on_newtab_open_site(move |i| c.newtab_open(i, false));
+        let c = ctx.clone();
+        window.on_newtab_open_reading(move |i| c.newtab_open(i, true));
+        let c = ctx.clone();
+        window.on_newtab_reopen(move |i| c.newtab_reopen(Some(i)));
+        let c = ctx.clone();
+        window.on_newtab_reopen_all(move || c.newtab_reopen(None));
 
         let c = ctx.clone();
         window.on_new_tab(move || c.act(ViewModel::new_tab));
@@ -2011,7 +2318,31 @@ impl Shell {
             ctx,
             fullscreen: Cell::new(false),
             fullscreen_host: RefCell::new(None),
+            newtab,
+            _clock: clock,
         })
+    }
+
+    /// The native host of the new tab page: called with `true` when the page starts showing
+    /// (the active tab is blank) and with `false` when it stops, so the window's native page
+    /// view can be hidden and shown. Not called for a state it already knows.
+    pub fn set_newtab_host(&self, host: impl Fn(bool) + 'static) {
+        let host: NewTabHost = Rc::new(host);
+        *self.newtab.host.borrow_mut() = Some(host.clone());
+        // The page may be showing already (the native views attach a little after the window).
+        if self.newtab_shown() {
+            host(true);
+        }
+    }
+
+    /// Whether the new tab page is showing now.
+    pub fn newtab_shown(&self) -> bool {
+        self.newtab.state.borrow().seen.shown
+    }
+
+    /// The page follows the app's light or dark look (wallpaper and glass).
+    pub fn set_dark(&self, dark: bool) {
+        self.window.set_newtab_dark(dark);
     }
 
     /// The native host of full screen (see `fullscreen`): called with `true`
@@ -2076,6 +2407,7 @@ impl Shell {
                 self.pop.on_logins(tab, &entries, vm.tabs());
             }
             panels::Reply::Shield { tab, info } => self.pop.on_shield(tab, info, vm.tabs()),
+            panels::Reply::NewTab(data) => self.newtab.on_reply(data),
             panels::Reply::ImportSources(sources) => {
                 self.pop.on_import_sources(sources, vm.tabs());
             }
@@ -2322,6 +2654,13 @@ impl Shell {
             self.pop.close();
         }
         self.sync_fullscreen();
+        // A blank active tab shows the new tab page instead of the native page view.
+        {
+            let vm = self.vm.borrow();
+            let private = self.pop.state.borrow().private;
+            self.newtab
+                .sync(&vm, vm.fullscreen_tab().is_some(), private);
+        }
         // A tab with a submitted login shows the save prompt (not while the
         // address field is open, in full screen or over another panel). A
         // page waiting for a permission shows its prompt the same way.

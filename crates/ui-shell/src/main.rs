@@ -57,6 +57,21 @@
 //! on the same worker). ↑/↓ select, Enter or a click switches to an open tab or opens the row in a NEW tab after
 //! the active one. Like the address field it needs a tab and is otherwise the same in private and protected windows.
 //!
+//! A blank tab (`about:blank`, an empty address) shows the new tab page (`newtab`, `ui/newtab.slint`) in the page area
+//! instead of an empty page: a dusk (dark) or daylight (light) dunes wallpaper with glass cards, following the app's
+//! look. From top to bottom: the date, a big local clock (24 h, updated every few seconds), the greeting for the local
+//! hour, a chip with the requests blocked since launch (hidden at 0), a search bar (a click opens the search panel,
+//! like ⌘K), up to eight shortcuts to the most visited sites (`BrowserHandle::top_sites`; a site's own icon when an open
+//! tab on it has one, else a letter tile; a click opens it in this tab) and a shelf with the "Reading list" (the four
+//! newest bookmarks; "See all" opens the bookmark list) and "Recently closed" (up to four tabs this window could
+//! reopen, `BrowserHandle::closed_tabs`; a click reopens that exact tab, "Reopen all" all of them). Private and
+//! protected windows only show the clock, greeting, search bar and shortcuts. The page is a Slint surface UNDER the
+//! native page view, so the shell hides that window's page view while the ACTIVE tab is blank
+//! (`chrome_native::set_page_blank`, separate from full screen) and shows it again at the first navigation, tab
+//! switch or close. The data is read on the panel worker (`panels::Request::NewTab`) when a blank tab becomes active
+//! and when a tab closes while the page shows; showing the page writes nothing. At the smallest size the clock
+//! shrinks, shortcuts wrap or drop, the shelf stacks or goes away (`newtab::layout`).
+//!
 //! The settings window (`settings_ui`, `settings_worker`, `ui/settings.slint`, rules in `settings_logic`) is its own
 //! normal window, one for the whole app: Cmd+, or the dots menu's "Settings…" opens it, a second time brings it
 //! forward; Esc does not close it, the red button does. It has a sidebar (General, Privacy, Site permissions,
@@ -683,6 +698,7 @@ fn look_of(appearance: &Appearance, system: SystemLook, private: bool) -> chrome
 fn apply_look(win: &WindowUi, appearance: &Appearance, system: SystemLook) {
     let shell = &win.shell;
     shell.set_palette(&palette_of(appearance, system, win.private));
+    shell.set_dark(appearance.mode.is_dark(system.dark));
     shell.set_reduce_motion(system.reduce_motion);
     shell.set_reduce_transparency(system.reduce_transparency);
     #[cfg(target_os = "macos")]
@@ -1130,6 +1146,9 @@ fn attach_macos(
                 });
                 ui.on_drag_window(chrome_native::begin_window_drag);
                 wire_fullscreen(&win.shell, key);
+                // A blank active tab shows the Slint new tab page, so the page view hides.
+                win.shell
+                    .set_newtab_host(move |shown| chrome_native::set_page_blank(key, shown));
             } else {
                 // No native band: Slint paints solid pills itself.
                 ui.global::<ui_shell::ui::Theme>().set_native(false);

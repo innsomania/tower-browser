@@ -1,0 +1,418 @@
+// The new tab page (design/mockups/newtab.html): a wallpaper with glass cards, shown in the
+// window's page area while the active tab is blank (the native page view is hidden then).
+//
+// Every size and position comes from src/newtab.rs (`layout`), so nothing here decides what
+// fits; this file only draws. Colors: the mockup's tokens for dark and light (ink, bronze,
+// glass, edge); "Reduce Transparency" swaps the glass for the theme's opaque fill. The
+// wallpapers are newtab-dark.svg (dusk dunes) and newtab-light.svg (daylight dunes).
+
+import { Theme } from "theme.slint";
+
+// One shortcut tile: the site's own icon when known, else its letter on a colored tile.
+export struct NewTabSite {
+    label: string,
+    letter: string,
+    tile-color: color,
+    icon: image,
+    has-icon: bool,
+}
+
+// One row of the shelf (a bookmark or a recently closed tab); `meta` is the host or "2 min ago".
+export struct NewTabRow {
+    title: string,
+    meta: string,
+    letter: string,
+    tile-color: color,
+    icon: image,
+    has-icon: bool,
+}
+
+// A column of the shelf: a heading with an action at the right and its rows.
+component ShelfColumn inherits Rectangle {
+    in property <string> heading;
+    in property <string> action;
+    in property <[NewTabRow]> rows;
+    in property <color> ink;
+    in property <color> ink2;
+    in property <color> ink3;
+    in property <color> hover;
+    callback picked(int);
+    callback acted();
+
+    height: 30px + root.rows.length * 34px;
+
+    Text {
+        x: 0px;
+        y: 0px;
+        height: 22px;
+        text: root.heading;
+        color: root.ink;
+        font-size: 13px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: parent.width - act-text.width - 8px;
+        y: 0px;
+        width: act-text.width + 8px;
+        height: 22px;
+        act-text := Text {
+            x: 0px;
+            height: parent.height;
+            text: root.action;
+            color: act-area.has-hover ? root.ink : root.ink3;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        act-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.acted(); }
+        }
+    }
+    for row[i] in root.rows : Rectangle {
+        x: -8px;
+        y: 30px + i * 34px;
+        width: parent.width + 16px;
+        height: 30px;
+        border-radius: 10px;
+        background: row-area.has-hover ? root.hover : transparent;
+        Rectangle {
+            x: 8px;
+            y: 5px;
+            width: 20px;
+            height: 20px;
+            border-radius: 6px;
+            background: row.has-icon ? Theme.icon-tile : row.tile-color;
+            if row.has-icon : Image {
+                source: row.icon;
+                width: 14px;
+                height: 14px;
+                x: 3px;
+                y: 3px;
+                image-fit: contain;
+            }
+            if !row.has-icon : Text {
+                text: row.letter;
+                color: #ffffff;
+                font-size: 10px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        meta-text := Text {
+            x: parent.width - self.width - 8px;
+            height: parent.height;
+            text: row.meta;
+            color: root.ink3;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+            max-width: parent.width * 0.4;
+        }
+        Text {
+            x: 39px;
+            width: max(0px, meta-text.x - 39px - 10px);
+            height: parent.height;
+            text: row.title;
+            color: root.ink;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        row-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(i); }
+        }
+    }
+}
+
+export component NewTabPage inherits Rectangle {
+    in property <bool> dark: true;
+    in property <string> clock;
+    in property <string> date;
+    in property <string> greeting;
+    // The blocked chip's text; empty hides it.
+    in property <string> blocked;
+    in property <[NewTabSite]> sites;
+    in property <[NewTabRow]> reading;
+    in property <[NewTabRow]> closed;
+
+    // The arrangement for the current size (src/newtab.rs `Layout`). `shelf`: 0 none,
+    // 1 two columns, 2 stacked, 3 reading list only, 4 recently closed only.
+    in property <length> pad-x: 64px;
+    in property <length> content-w: 600px;
+    in property <length> top-y: 56px;
+    in property <bool> show-date: true;
+    in property <length> clock-size: 132px;
+    in property <length> clock-y: 78px;
+    in property <length> greeting-y: 209px;
+    in property <length> search-y: 267px;
+    in property <length> search-h: 54px;
+    in property <length> search-w: 640px;
+    in property <length> tiles-y: 347px;
+    in property <int> tile-cols: 8;
+    in property <int> shelf: 0;
+    in property <length> shelf-y: 0px;
+    in property <length> shelf-h: 0px;
+
+    // The search bar opens the search panel (⌘K); "See all" the bookmark list (⌥⌘B).
+    callback search();
+    callback open-site(int);
+    callback open-reading(int);
+    callback see-all();
+    callback reopen(int);
+    callback reopen-all();
+
+    property <color> ink: root.dark ? #f4f1ec : #1d1a17;
+    property <color> ink2: root.dark ? #f4f1ec.with-alpha(0.66) : #1d1a17.with-alpha(0.66);
+    property <color> ink3: root.dark ? #f4f1ec.with-alpha(0.42) : #1d1a17.with-alpha(0.45);
+    property <color> bronze: root.dark ? #d9a066 : #b07a3f;
+    property <color> glass: Theme.reduce-transparency ? Theme.glass-solid : (root.dark ? #121216.with-alpha(0.36) : #ffffff.with-alpha(0.46));
+    property <color> edge: root.dark ? #ffffff.with-alpha(0.13) : #ffffff.with-alpha(0.7);
+    property <color> row-hover: root.dark ? #ffffff.with-alpha(0.08) : #ffffff.with-alpha(0.45);
+    property <length> inner-pad: 22px;
+    property <length> col-w: root.shelf == 1 ? (root.content-w - 2 * root.inner-pad - 2 * 22px - 1px) / 2 : root.content-w - 2 * root.inner-pad;
+
+    clip: true;
+    border-radius: 14px;
+    background: root.dark ? #0e0e11 : #efe6dc;
+
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.dark ? @image-url("newtab-dark.svg") : @image-url("newtab-light.svg");
+        image-fit: cover;
+    }
+
+    // Date, big clock and greeting.
+    if root.show-date : Text {
+        x: root.pad-x;
+        y: root.top-y;
+        height: 22px;
+        text: root.date;
+        color: root.ink2;
+        font-size: 15px;
+        vertical-alignment: center;
+    }
+    Text {
+        x: root.pad-x;
+        y: root.clock-y;
+        height: root.clock-size * 0.95;
+        text: root.clock;
+        color: root.ink;
+        font-size: root.clock-size;
+        font-weight: 200;
+        letter-spacing: -root.clock-size * 0.035;
+        vertical-alignment: center;
+    }
+    Text {
+        x: root.pad-x;
+        y: root.greeting-y;
+        height: 24px;
+        text: root.greeting;
+        color: root.ink2;
+        font-size: 17px;
+        vertical-alignment: center;
+    }
+
+    // Blocked chip, top right.
+    if root.blocked != "" : Rectangle {
+        width: chip-text.preferred-width + 54px;
+        height: 38px;
+        x: parent.width - root.pad-x - self.width;
+        y: root.top-y;
+        border-radius: 19px;
+        background: root.glass;
+        border-width: 1px;
+        border-color: root.edge;
+        Image {
+            source: @image-url("icons/shield.svg");
+            colorize: root.bronze;
+            image-fit: contain;
+            width: 16px;
+            height: 16px;
+            x: 12px;
+            y: 11px;
+        }
+        chip-text := Text {
+            x: 36px;
+            height: parent.height;
+            text: root.blocked;
+            color: root.ink2;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+
+    // Glass search bar; the key caps show the shortcut.
+    Rectangle {
+        x: root.pad-x;
+        y: root.search-y;
+        width: root.search-w;
+        height: root.search-h;
+        border-radius: 16px;
+        background: root.glass;
+        border-width: 1px;
+        border-color: search-area.has-hover ? root.bronze.with-alpha(0.55) : root.edge;
+        Image {
+            source: @image-url("icons/search.svg");
+            colorize: root.ink3;
+            image-fit: contain;
+            width: 18px;
+            height: 18px;
+            x: 18px;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            x: 48px;
+            width: max(0px, parent.width - 48px - 90px);
+            height: parent.height;
+            text: "Search the web or type an address";
+            color: root.ink3;
+            font-size: 16px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        for key[i] in ["⌘", "K"] : Rectangle {
+            x: parent.width - 18px - 22px * (2 - i) - 4px * (1 - i);
+            y: (parent.height - 22px) / 2;
+            width: 22px;
+            height: 22px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: root.edge;
+            Text {
+                text: key;
+                color: root.ink2;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        search-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.search(); }
+        }
+    }
+
+    // Shortcuts: the most visited sites.
+    for site[i] in root.sites : Rectangle {
+        x: root.pad-x + mod(i, root.tile-cols) * 82px;
+        y: root.tiles-y + floor(i / root.tile-cols) * 90px;
+        width: 64px;
+        height: 74px;
+        tile := Rectangle {
+            y: 0px;
+            width: 52px;
+            height: 52px;
+            x: 6px;
+            border-radius: 15px;
+            background: site.has-icon ? Theme.icon-tile : site.tile-color;
+            border-width: 1px;
+            border-color: #ffffff.with-alpha(root.dark ? 0.14 : 0.5);
+            transform-scale: tile-area.has-hover ? 1.07 : 1.0;
+            animate transform-scale {
+                duration: Theme.hover-ms;
+                easing: ease-out;
+            }
+            if site.has-icon : Image {
+                source: site.icon;
+                width: 28px;
+                height: 28px;
+                x: 11px;
+                y: 11px;
+                image-fit: contain;
+            }
+            if !site.has-icon : Text {
+                text: site.letter;
+                color: #ffffff;
+                font-size: 20px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            x: -8px;
+            y: 59px;
+            width: 80px;
+            height: 15px;
+            text: site.label;
+            color: root.ink2;
+            font-size: 11.5px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        tile-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open-site(i); }
+        }
+    }
+
+    // The shelf: reading list and recently closed.
+    if root.shelf != 0 : Rectangle {
+        x: root.pad-x;
+        y: root.shelf-y;
+        width: root.content-w;
+        height: root.shelf-h;
+        border-radius: 20px;
+        background: root.glass;
+        border-width: 1px;
+        border-color: root.edge;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: root.dark ? #00000059 : #5a3c1e2e;
+
+        if root.shelf == 1 || root.shelf == 2 || root.shelf == 3 : ShelfColumn {
+            x: root.inner-pad;
+            y: 18px;
+            width: root.col-w;
+            heading: "Reading list";
+            action: "See all";
+            rows: root.reading;
+            ink: root.ink;
+            ink2: root.ink2;
+            ink3: root.ink3;
+            hover: root.row-hover;
+            picked(i) => { root.open-reading(i); }
+            acted => { root.see-all(); }
+        }
+        if root.shelf == 1 : Rectangle {
+            x: root.inner-pad + root.col-w + 22px;
+            y: 18px;
+            width: 1px;
+            height: parent.height - 36px;
+            background: root.edge;
+        }
+        if root.shelf == 1 || root.shelf == 4 : ShelfColumn {
+            x: root.shelf == 1 ? root.inner-pad + root.col-w + 44px + 1px : root.inner-pad;
+            y: 18px;
+            width: root.col-w;
+            heading: "Recently closed";
+            action: "Reopen all";
+            rows: root.closed;
+            ink: root.ink;
+            ink2: root.ink2;
+            ink3: root.ink3;
+            hover: root.row-hover;
+            picked(i) => { root.reopen(i); }
+            acted => { root.reopen-all(); }
+        }
+        if root.shelf == 2 : ShelfColumn {
+            x: root.inner-pad;
+            y: 18px + 30px + root.reading.length * 34px + 8px;
+            width: root.col-w;
+            heading: "Recently closed";
+            action: "Reopen all";
+            rows: root.closed;
+            ink: root.ink;
+            ink2: root.ink2;
+            ink3: root.ink3;
+            hover: root.row-hover;
+            picked(i) => { root.reopen(i); }
+            acted => { root.reopen-all(); }
+        }
+    }
+}

@@ -399,6 +399,10 @@ async fn execute(
             Some(window) => handle.reopen_closed_tab_in(window).await.map(|_| ()),
             None => handle.reopen_closed_tab().await.map(|_| ()),
         },
+        Command::ReopenClosedEntry(entry) => match window {
+            Some(window) => handle.reopen_closed_entry(window, entry).await.map(|_| ()),
+            None => Ok(()),
+        },
         Command::MoveTab { tab, index } => handle.move_tab(to_core(tab), index).await,
         Command::SetPinned { tab, pinned } => handle.set_pinned(to_core(tab), pinned).await,
         Command::SetMuted { tab, muted } => handle.set_muted(to_core(tab), muted).await,

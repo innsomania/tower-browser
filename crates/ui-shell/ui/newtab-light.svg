@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="lsky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#cfdbe4"/><stop offset=".5" stop-color="#efe6dc"/>
+      <stop offset=".75" stop-color="#f1d6b4"/><stop offset=".85" stop-color="#e9bf8e"/>
+    </linearGradient>
+    <radialGradient id="lsun" cx=".3" cy=".62" r=".4">
+      <stop offset="0" stop-color="#fff6e8" stop-opacity=".95"/><stop offset="1" stop-color="#fff6e8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ld1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e4b98a"/><stop offset="1" stop-color="#c99566"/></linearGradient>
+    <linearGradient id="ld2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d5a272"/><stop offset="1" stop-color="#b07a4c"/></linearGradient>
+    <linearGradient id="ld3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b98457"/><stop offset="1" stop-color="#8e5f3a"/></linearGradient>
+  </defs>
+  <rect width="1200" height="700" fill="url(#lsky)"/>
+  <rect width="1200" height="700" fill="url(#lsun)"/>
+  <path d="M0 520 C180 470 330 500 470 480 S760 420 900 455 S1110 470 1200 440 V700 H0Z" fill="url(#ld1)"/>
+  <path d="M0 585 C160 540 300 575 460 560 S720 520 860 548 S1080 600 1200 560 V700 H0Z" fill="url(#ld2)"/>
+  <path d="M0 640 C220 610 380 650 600 630 S940 600 1200 640 V700 H0Z" fill="url(#ld3)"/>
+  <path d="M470 480 S760 420 900 455" fill="none" stroke="#ffffff" stroke-opacity=".6" stroke-width="1.2"/>
+</svg>

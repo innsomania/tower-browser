@@ -291,14 +291,14 @@ pub struct Group {
 }
 
 /// The tile letter of a site: the first letter of its registrable domain.
-fn site_letter(site: &str) -> String {
+pub(crate) fn site_letter(site: &str) -> String {
     site.chars()
         .find(|c| c.is_alphanumeric())
         .map_or_else(|| "•".to_owned(), |c| c.to_uppercase().collect())
 }
 
 /// The tile color of a site (FNV-1a), the same for every tab of the site.
-fn color_of(key: &str) -> [u8; 3] {
+pub(crate) fn color_of(key: &str) -> [u8; 3] {
     let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     });
@@ -341,6 +341,9 @@ pub enum Command {
     ToggleDevTools(TabId),
     /// Reopen the most recently closed tab (in this window).
     ReopenClosed,
+    /// Reopen that exact closed tab (an entry id of `BrowserHandle::closed_tabs`) in this
+    /// window; the new tab page's "Recently closed" rows send it.
+    ReopenClosedEntry(u64),
     /// Open a new window (⌘N), or a private one (⌘⇧N).
     NewWindow {
         private: bool,
