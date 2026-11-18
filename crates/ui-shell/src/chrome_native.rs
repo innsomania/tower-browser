@@ -60,7 +60,7 @@ pub use imp::{
     disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_install,
     panel_set, pick_csv_file, pick_folder, pick_image_file, pop_install, pop_set, reduce_motion,
     reduce_transparency, set_island, set_page_blank, set_page_fullscreen, system_is_dark,
-    toggle_window_fullscreen, utc_offset_ms, window_is_fullscreen,
+    toggle_window_fullscreen, utc_offset_ms, window_is_fullscreen, zoom_window,
 };
 
 #[cfg(target_os = "macos")]
@@ -173,10 +173,10 @@ mod imp {
     /// Gap between the island and the round pills, plus their width.
     const ROUND_OFFSET: f64 = 44.0;
     const ROUND_GAP: f64 = 6.0;
-    /// Navigation pill (back, forward, reload): 103 px wide, 6 px right of the
-    /// left pill (mirrored by `NAV_W` and `NAV_GAP` in `groups.rs` and in
-    /// `ui/shell.slint`).
-    const NAV_WIDTH: f64 = 103.0;
+    /// Navigation pill (back, forward, reload, fit to screen): 132 px wide,
+    /// 6 px right of the left pill (mirrored by `NAV_W` and `NAV_GAP` in
+    /// `groups.rs` and in `ui/shell.slint`).
+    const NAV_WIDTH: f64 = 132.0;
     const NAV_GAP: f64 = 6.0;
 
     /// What the native views show.
@@ -1746,6 +1746,18 @@ mod imp {
                 .get(&key)
                 .is_some_and(|c| c.window.styleMask().contains(NSWindowStyleMask::FullScreen))
         })
+    }
+
+    /// The standard macOS zoom ("fit to screen") of the window `key`; again,
+    /// it returns to the previous size. Not full screen (a no-op there).
+    pub fn zoom_window(key: WindowKey) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let window = CHROME.with(|c| c.borrow().get(&key).map(|c| c.window.clone()));
+        if let Some(window) = window {
+            window.performZoom(None);
+        }
     }
 
     /// Enters or leaves macOS full screen of the window `key` (the same as

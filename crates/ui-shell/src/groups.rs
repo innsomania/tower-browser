@@ -26,10 +26,10 @@ pub const TITLE_MAX: f32 = 240.0;
 /// Horizontal padding inside the island around the row (7 px + 10 px).
 pub const ISLAND_PAD: f32 = 17.0;
 
-/// Width of the navigation pill (back, forward, reload): three 15 px icons
-/// with 14 px between them and 15 px at both ends (its 1 px border included);
-/// mirrored by `ui/shell.slint`.
-pub const NAV_W: f32 = 103.0;
+/// Width of the navigation pill (back, forward, reload, fit to screen): four
+/// 15 px icons with 14 px between them and 15 px at both ends (its 1 px
+/// border included); mirrored by `ui/shell.slint`.
+pub const NAV_W: f32 = 132.0;
 /// Gap between the navigation pill and the round search pill, plus that
 /// pill's width (`tokens.md` section 4: the search pill sits 44 px left of
 /// the island).

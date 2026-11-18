@@ -2083,8 +2083,8 @@ export component ShellWindow inherits Window {
     property <bool> update-fits: root.island-x + root.island-w + 12px <= root.width - 176px - 6px - root.update-w;
     property <length> marker-w: 70px;
     property <length> marker-gap: 6px;
-    // Width of the pill: 15 + 15 + 14 + 15 + 14 + 15 + 15 (mirrored in src/groups.rs).
-    property <length> nav-w: 103px;
+    // Width of the pill: 15 + 15 + 14 + 15 + 14 + 15 + 14 + 15 + 15 (mirrored in src/groups.rs).
+    property <length> nav-w: 132px;
     property <length> nav-end: root.nav-x + root.nav-w;
 
     // Island geometry (logical px), also read by the native glass views. The
@@ -2157,6 +2157,8 @@ export component ShellWindow inherits Window {
     callback layout-changed();
     // Left mouse button went down on the empty band: the window may be dragged.
     callback drag-window();
+    // The navigation pill's fit button: the window zooms to fit the screen (again: back).
+    callback fit-window();
     // ↑ (-1) or ↓ (1) while the address field is open: moves the suggestion selection.
     callback suggest-step(int);
     // Find in page: ⌘F, typing, Enter / ⌘G (next), Shift+Enter / ⇧⌘G (previous), Esc or ✕.
@@ -2620,7 +2622,7 @@ export component ShellWindow inherits Window {
             }
         }
 
-        // Navigation pill: back, forward, reload (stop while loading). The
+        // Navigation pill: back, forward, reload (stop while loading), fit to screen. The
         // native glass under it is drawn by src/chrome_native.rs.
         Rectangle {
             x: root.nav-x;
@@ -2650,6 +2652,14 @@ export component ShellWindow inherits Window {
                 y: 5px;
                 glyph: root.loading ? @image-url("icons/close.svg") : @image-url("icons/reload.svg");
                 clicked => { root.reload-or-stop(); }
+            }
+            NavButton {
+                x: 95px;
+                y: 5px;
+                glyph: @image-url("icons/fit.svg");
+                accessible-role: button;
+                accessible-label: "Fit to screen";
+                clicked => { root.fit-window(); }
             }
         }
 

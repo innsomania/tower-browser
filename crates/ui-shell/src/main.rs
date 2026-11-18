@@ -33,6 +33,8 @@
 //! right pill shows a level other than 100 % and a click on it resets).
 //!
 //! The menu bar (`menu_mac`, macOS) provides Cmd+Q (the clean quit, as `quit_app`), Cmd+H, Cmd+Option+H, Cmd+M, Cmd+` and the edit commands (Cmd+Z/X/C/V/A) for web pages; the app's own shortcuts stay in Slint.
+//! The navigation pill has back, forward, reload / stop and a fit button that zooms the window to the screen
+//! (the standard macOS zoom, not full screen; again: back to the previous size).
 //!
 //! Tiles: a drag moves a tile (and its tabs) along the island, a right-click opens the tab menu in
 //! the island's place (Pin / Unpin, Mute / Unmute, Close; Esc or ✕ cancels). Pinned tabs leave the
@@ -1344,6 +1346,7 @@ fn attach_macos(
                     }
                 });
                 ui.on_drag_window(chrome_native::begin_window_drag);
+                ui.on_fit_window(move || chrome_native::zoom_window(key));
                 wire_fullscreen(&win.shell, key);
                 // A blank active tab shows the Slint new tab page, so the page view hides.
                 win.shell
