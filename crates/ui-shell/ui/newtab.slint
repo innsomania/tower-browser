@@ -4,7 +4,9 @@
 // Every size and position comes from src/newtab.rs (`layout`), so nothing here decides what
 // fits; this file only draws. Colors: the mockup's tokens for dark and light (ink, bronze,
 // glass, edge); "Reduce Transparency" swaps the glass for the theme's opaque fill. The
-// wallpapers are newtab-dark.svg (dusk dunes) and newtab-light.svg (daylight dunes).
+// wallpapers are newtab-dark.svg (dusk dunes) and newtab-light.svg (daylight dunes), a gradient
+// preset or the user's own image (cover-fit). The page's tones (`tone-dark`) follow the
+// wallpaper; the Customize sheet (NewTabSheet) follows the app's look (`dark`).
 
 import { Theme } from "theme.slint";
 
@@ -127,8 +129,422 @@ component ShelfColumn inherits Rectangle {
     }
 }
 
+// One of the five switches of "Show on new tab".
+component SheetSwitch inherits Rectangle {
+    in property <bool> on;
+    in property <color> bronze;
+    in property <color> off-color;
+    width: 34px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.on ? root.bronze : root.off-color;
+    Rectangle {
+        x: root.on ? 16px : 2px;
+        y: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #ffffff;
+        animate x {
+            duration: Theme.hover-ms;
+            easing: ease-out;
+        }
+    }
+}
+
+// The Customize sheet: wallpaper, appearance, glass and the cards. A side panel in a wide
+// window, a bottom sheet in a narrow one (the caller sizes and places it); its content scrolls
+// when it does not fit.
+component NewTabSheet inherits Rectangle {
+    in property <bool> dark;
+    in property <float> alpha: 0.75;
+    in property <string> wall-selected: "dusk";
+    in property <image> wall-image;
+    in property <string> wall-note;
+    in property <string> mode: "auto";
+    in property <int> glass: 50;
+    in property <bool> show-clock: true;
+    in property <bool> show-shortcuts: true;
+    in property <bool> show-reading: true;
+    in property <bool> show-closed: true;
+    in property <bool> show-blocked: true;
+    callback closed();
+    callback pick-wall(string);
+    callback pick-image();
+    callback set-mode(string);
+    callback glass-preview(int);
+    callback glass-set(int);
+    callback toggle(int);
+
+    property <color> ink: root.dark ? #f4f1ec : #1d1a17;
+    property <color> ink2: root.dark ? #f4f1ec.with-alpha(0.66) : #1d1a17.with-alpha(0.66);
+    property <color> ink3: root.dark ? #f4f1ec.with-alpha(0.5) : #1d1a17.with-alpha(0.5);
+    property <color> bronze: root.dark ? #d9a066 : #b07a3f;
+    property <color> line: root.dark ? #ffffff.with-alpha(0.09) : #1d1a17.with-alpha(0.08);
+    property <color> track: root.dark ? #ffffff.with-alpha(0.12) : #1d1a17.with-alpha(0.12);
+    property <length> pad: 20px;
+    property <length> cw: max(0px, root.width - 2 * root.pad);
+    property <length> sw: max(0px, (root.cw - 16px) / 3);
+    property <length> sh: root.sw * 0.625;
+    property <bool> dragging: false;
+    property <float> drag-v: 0.5;
+    property <float> shown-v: root.dragging ? root.drag-v : root.glass / 100.0;
+
+    border-radius: 22px;
+    clip: true;
+    background: Theme.reduce-transparency ? Theme.glass-solid : (root.dark ? #121216.with-alpha(root.alpha) : #ffffff.with-alpha(root.alpha));
+    border-width: 1px;
+    border-color: root.dark ? #ffffff.with-alpha(0.13) : #ffffff.with-alpha(0.7);
+    drop-shadow-blur: 40px;
+    drop-shadow-offset-y: 16px;
+    drop-shadow-color: root.dark ? #00000059 : #5a3c1e2e;
+
+    // Swallows clicks so nothing behind the sheet reacts.
+    TouchArea { }
+
+    Flickable {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        content-width: root.width;
+        content-height: 20px + 24px + 20px + wall-block.height + 20px + mode-block.height + 20px + glass-block.height + 20px + show-block.height + 20px;
+        interactive: true;
+
+        // Title and the round close button.
+        Text {
+            x: root.pad;
+            y: 20px;
+            height: 24px;
+            text: "Customize";
+            color: root.ink;
+            font-size: 17px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            x: root.width - root.pad - 24px;
+            y: 20px;
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            background: x-area.has-hover ? root.ink.with-alpha(0.16) : root.ink.with-alpha(0.08);
+            Image {
+                source: @image-url("icons/close.svg");
+                colorize: root.ink2;
+                image-fit: contain;
+                width: 10px;
+                height: 10px;
+                x: 7px;
+                y: 7px;
+            }
+            x-area := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.closed(); }
+            }
+        }
+
+        // Wallpaper: three columns of 16:10 swatches.
+        wall-block := Rectangle {
+            x: root.pad;
+            y: 64px;
+            width: root.cw;
+            height: 22px + 2 * root.sh + 8px + (root.wall-note != "" ? 22px : 0px);
+            Text {
+                y: 0px;
+                height: 16px;
+                text: "Wallpaper";
+                color: root.ink2;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            for id[i] in ["dusk", "daylight", "deep-sea", "sunset", "mist", "image"] : Rectangle {
+                x: mod(i, 3) * (root.sw + 8px);
+                y: 26px + floor(i / 3) * (root.sh + 8px);
+                width: root.sw;
+                height: root.sh;
+                if root.wall-selected == id : Rectangle {
+                    x: -4px;
+                    y: -4px;
+                    width: parent.width + 8px;
+                    height: parent.height + 8px;
+                    border-radius: 14px;
+                    border-width: 2px;
+                    border-color: root.bronze;
+                }
+                if root.wall-selected == id : Rectangle {
+                    x: -2px;
+                    y: -2px;
+                    width: parent.width + 4px;
+                    height: parent.height + 4px;
+                    border-radius: 12px;
+                    border-width: 2px;
+                    border-color: root.dark ? #2a2a30 : #ffffff;
+                }
+                Rectangle {
+                    border-radius: 10px;
+                    clip: true;
+                    background: id == "dusk" ? @linear-gradient(180deg, #14161d 0%, #7a5236 70%, #3a2820 100%)
+                        : id == "daylight" ? @linear-gradient(180deg, #cfdbe4 0%, #f1d6b4 70%, #c99566 100%)
+                        : id == "deep-sea" ? @linear-gradient(160deg, #0f2027 0%, #2c5364 100%)
+                        : id == "sunset" ? @linear-gradient(160deg, #3a1c4a 0%, #c86b5a 100%)
+                        : id == "mist" ? @linear-gradient(180deg, #e9eef2 0%, #b7c4cc 100%)
+                        : root.ink.with-alpha(0.06);
+                    border-width: id == "image" && root.wall-selected != "image" ? 1px : 0px;
+                    border-color: root.ink.with-alpha(0.3);
+                    if id == "image" && root.wall-selected == "image" : Image {
+                        source: root.wall-image;
+                        width: parent.width;
+                        height: parent.height;
+                        image-fit: cover;
+                    }
+                    if id == "image" && root.wall-selected != "image" : Text {
+                        text: "Your image";
+                        color: root.ink2;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if id != "image" : Rectangle {
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: #00000014;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if (id == "image") { root.pick-image(); } else { root.pick-wall(id); }
+                    }
+                }
+            }
+            if root.wall-note != "" : Text {
+                y: 26px + 2 * root.sh + 8px + 6px;
+                width: parent.width;
+                height: 16px;
+                text: root.wall-note;
+                color: root.bronze;
+                font-size: 11.5px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+
+        // Appearance: the same setting as Settings.
+        mode-block := Rectangle {
+            x: root.pad;
+            y: wall-block.y + wall-block.height + 20px;
+            width: root.cw;
+            height: 26px + 34px;
+            Text {
+                y: 0px;
+                height: 16px;
+                text: "Appearance";
+                color: root.ink2;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                y: 26px;
+                height: 34px;
+                border-radius: 10px;
+                background: root.dark ? #ffffff.with-alpha(0.08) : #1d1a17.with-alpha(0.07);
+                for id[i] in ["auto", "light", "dark"] : Rectangle {
+                    x: 3px + i * (parent.width - 6px) / 3;
+                    y: 3px;
+                    width: (parent.width - 6px) / 3;
+                    height: 28px;
+                    border-radius: 8px;
+                    background: root.mode == id ? (root.dark ? #ffffff.with-alpha(0.16) : #ffffff) : transparent;
+                    drop-shadow-blur: root.mode == id && !root.dark ? 3px : 0px;
+                    drop-shadow-offset-y: 1px;
+                    drop-shadow-color: #0000001f;
+                    Text {
+                        text: id == "auto" ? "Auto" : (id == "light" ? "Light" : "Dark");
+                        color: root.mode == id ? root.ink : root.ink2;
+                        font-size: 12.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.set-mode(id); }
+                    }
+                }
+            }
+        }
+
+        // Glass: Clear .. Frosted; saved when the thumb is let go.
+        glass-block := Rectangle {
+            x: root.pad;
+            y: mode-block.y + mode-block.height + 20px;
+            width: root.cw;
+            height: 26px + 28px;
+            Text {
+                y: 0px;
+                height: 16px;
+                text: "Glass";
+                color: root.ink2;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                x: 0px;
+                y: 26px;
+                height: 28px;
+                text: "Clear";
+                color: root.ink3;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            frosted := Text {
+                x: parent.width - self.width;
+                y: 26px;
+                height: 28px;
+                text: "Frosted";
+                color: root.ink3;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            clear-w := Text {
+                visible: false;
+                text: "Clear";
+                font-size: 12px;
+            }
+            Rectangle {
+                x: clear-w.preferred-width + 10px;
+                y: 26px;
+                width: max(1px, frosted.x - 10px - self.x);
+                height: 28px;
+                Rectangle {
+                    y: 12px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: root.track;
+                }
+                Rectangle {
+                    y: 12px;
+                    width: parent.width * root.shown-v;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: root.bronze;
+                }
+                Rectangle {
+                    x: (parent.width - 18px) * root.shown-v;
+                    y: 5px;
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: #ffffff;
+                    drop-shadow-blur: 4px;
+                    drop-shadow-offset-y: 1px;
+                    drop-shadow-color: #00000040;
+                }
+                slider-area := TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                            root.dragging = true;
+                            root.drag-v = max(0.0, min(1.0, (self.mouse-x - 9px) / max(1px, self.width - 18px)));
+                            root.glass-preview(round(root.drag-v * 100));
+                        } else if (e.kind == PointerEventKind.move && root.dragging && self.pressed) {
+                            root.drag-v = max(0.0, min(1.0, (self.mouse-x - 9px) / max(1px, self.width - 18px)));
+                            root.glass-preview(round(root.drag-v * 100));
+                        } else if (e.kind == PointerEventKind.up && root.dragging) {
+                            root.dragging = false;
+                            root.glass-set(round(root.drag-v * 100));
+                        } else if (e.kind == PointerEventKind.cancel && root.dragging) {
+                            root.dragging = false;
+                            root.glass-set(round(root.drag-v * 100));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Show on new tab.
+        show-block := Rectangle {
+            x: root.pad;
+            y: glass-block.y + glass-block.height + 20px;
+            width: root.cw;
+            height: 26px + 5 * 36px;
+            Text {
+                y: 0px;
+                height: 16px;
+                text: "Show on new tab";
+                color: root.ink2;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            for label[i] in ["Clock and greeting", "Shortcuts", "Reading list", "Recently closed", "Blocked trackers"] : Rectangle {
+                y: 26px + i * 36px;
+                height: 36px;
+                Text {
+                    x: 0px;
+                    height: 35px;
+                    text: label;
+                    color: root.ink;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                SheetSwitch {
+                    x: parent.width - self.width;
+                    y: 8px;
+                    bronze: root.bronze;
+                    off-color: root.dark ? #ffffff.with-alpha(0.2) : #1d1a17.with-alpha(0.18);
+                    on: i == 0 ? root.show-clock : (i == 1 ? root.show-shortcuts : (i == 2 ? root.show-reading : (i == 3 ? root.show-closed : root.show-blocked)));
+                }
+                if i < 4 : Rectangle {
+                    y: 35px;
+                    height: 1px;
+                    background: root.line;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle(i); }
+                }
+            }
+        }
+    }
+}
+
 export component NewTabPage inherits Rectangle {
+    // The app's look (the sheet) and the page's own tones, which follow the wallpaper.
     in property <bool> dark: true;
+    in property <bool> tone-dark: true;
+    // Opacity of the glass fills (src/newtab.rs `glass_alpha`) and of the sheet.
+    in property <float> glass-alpha: 0.36;
+    in property <float> sheet-alpha: 0.75;
+    // The wallpaper: 0 dusk dunes, 1 daylight dunes, 2 gradient, 3 the user's image.
+    in property <int> wall-kind: 0;
+    in property <color> wall-from: #0f2027;
+    in property <color> wall-to: #2c5364;
+    in property <image> wall-image;
+    in property <string> wall-selected: "dusk";
+    in property <string> wall-note;
+    in property <string> mode: "auto";
+    in property <int> glass-level: 50;
+    in property <bool> show-clock: true;
+    in property <bool> show-shortcuts: true;
+    in property <bool> show-reading: true;
+    in property <bool> show-closed: true;
+    in property <bool> show-blocked: true;
+    in-out property <bool> sheet-open: false;
+    // The sheet is a side panel from 760 px wide (the page keeps its right strip free, see
+    // src/newtab.rs SHEET_RESERVE) and a bottom sheet of 60% of the height below that.
+    property <bool> side: root.width >= 760px;
+    in property <length> pad-r: 64px;
+    in property <length> foot-y: 0px;
+    callback pick-wall(string);
+    callback pick-image();
+    callback set-mode(string);
+    callback glass-preview(int);
+    callback glass-set(int);
+    callback toggle(int);
     in property <string> clock;
     in property <string> date;
     in property <string> greeting;
@@ -164,29 +580,40 @@ export component NewTabPage inherits Rectangle {
     callback reopen(int);
     callback reopen-all();
 
-    property <color> ink: root.dark ? #f4f1ec : #1d1a17;
-    property <color> ink2: root.dark ? #f4f1ec.with-alpha(0.66) : #1d1a17.with-alpha(0.66);
-    property <color> ink3: root.dark ? #f4f1ec.with-alpha(0.42) : #1d1a17.with-alpha(0.45);
-    property <color> bronze: root.dark ? #d9a066 : #b07a3f;
-    property <color> glass: Theme.reduce-transparency ? Theme.glass-solid : (root.dark ? #121216.with-alpha(0.36) : #ffffff.with-alpha(0.46));
-    property <color> edge: root.dark ? #ffffff.with-alpha(0.13) : #ffffff.with-alpha(0.7);
-    property <color> row-hover: root.dark ? #ffffff.with-alpha(0.08) : #ffffff.with-alpha(0.45);
+    property <color> ink: root.tone-dark ? #f4f1ec : #1d1a17;
+    property <color> ink2: root.tone-dark ? #f4f1ec.with-alpha(0.66) : #1d1a17.with-alpha(0.66);
+    property <color> ink3: root.tone-dark ? #f4f1ec.with-alpha(0.42) : #1d1a17.with-alpha(0.45);
+    property <color> bronze: root.tone-dark ? #d9a066 : #b07a3f;
+    property <color> glass: Theme.reduce-transparency ? Theme.glass-solid : (root.tone-dark ? #121216.with-alpha(root.glass-alpha) : #ffffff.with-alpha(root.glass-alpha));
+    property <color> edge: root.tone-dark ? #ffffff.with-alpha(0.13) : #ffffff.with-alpha(0.7);
+    property <color> row-hover: root.tone-dark ? #ffffff.with-alpha(0.08) : #ffffff.with-alpha(0.45);
     property <length> inner-pad: 22px;
     property <length> col-w: root.shelf == 1 ? (root.content-w - 2 * root.inner-pad - 2 * 22px - 1px) / 2 : root.content-w - 2 * root.inner-pad;
 
     clip: true;
     border-radius: 14px;
-    background: root.dark ? #0e0e11 : #efe6dc;
+    background: root.tone-dark ? #0e0e11 : #efe6dc;
 
-    Image {
+    if root.wall-kind == 0 || root.wall-kind == 1 : Image {
         width: parent.width;
         height: parent.height;
-        source: root.dark ? @image-url("newtab-dark.svg") : @image-url("newtab-light.svg");
+        source: root.wall-kind == 0 ? @image-url("newtab-dark.svg") : @image-url("newtab-light.svg");
+        image-fit: cover;
+    }
+    if root.wall-kind == 2 : Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(170deg, root.wall-from, root.wall-to);
+    }
+    if root.wall-kind == 3 : Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.wall-image;
         image-fit: cover;
     }
 
     // Date, big clock and greeting.
-    if root.show-date : Text {
+    if root.show-date && root.show-clock : Text {
         x: root.pad-x;
         y: root.top-y;
         height: 22px;
@@ -195,7 +622,7 @@ export component NewTabPage inherits Rectangle {
         font-size: 15px;
         vertical-alignment: center;
     }
-    Text {
+    if root.show-clock : Text {
         x: root.pad-x;
         y: root.clock-y;
         height: root.clock-size * 0.95;
@@ -206,7 +633,7 @@ export component NewTabPage inherits Rectangle {
         letter-spacing: -root.clock-size * 0.035;
         vertical-alignment: center;
     }
-    Text {
+    if root.show-clock : Text {
         x: root.pad-x;
         y: root.greeting-y;
         height: 24px;
@@ -220,7 +647,7 @@ export component NewTabPage inherits Rectangle {
     if root.blocked != "" : Rectangle {
         width: chip-text.preferred-width + 54px;
         height: 38px;
-        x: parent.width - root.pad-x - self.width;
+        x: parent.width - root.pad-r - self.width;
         y: root.top-y;
         border-radius: 19px;
         background: root.glass;
@@ -310,7 +737,7 @@ export component NewTabPage inherits Rectangle {
             border-radius: 15px;
             background: site.has-icon ? Theme.icon-tile : site.tile-color;
             border-width: 1px;
-            border-color: #ffffff.with-alpha(root.dark ? 0.14 : 0.5);
+            border-color: #ffffff.with-alpha(root.tone-dark ? 0.14 : 0.5);
             transform-scale: tile-area.has-hover ? 1.07 : 1.0;
             animate transform-scale {
                 duration: Theme.hover-ms;
@@ -363,7 +790,7 @@ export component NewTabPage inherits Rectangle {
         border-color: root.edge;
         drop-shadow-blur: 40px;
         drop-shadow-offset-y: 16px;
-        drop-shadow-color: root.dark ? #00000059 : #5a3c1e2e;
+        drop-shadow-color: root.tone-dark ? #00000059 : #5a3c1e2e;
 
         if root.shelf == 1 || root.shelf == 2 || root.shelf == 3 : ShelfColumn {
             x: root.inner-pad;
@@ -414,5 +841,63 @@ export component NewTabPage inherits Rectangle {
             picked(i) => { root.reopen(i); }
             acted => { root.reopen-all(); }
         }
+    }
+    // The Customize button, bottom right of the content.
+    Rectangle {
+        x: parent.width - root.pad-r - self.width;
+        y: root.foot-y;
+        width: foot-label.preferred-width + 24px + 20px;
+        height: 28px;
+        border-radius: 14px;
+        background: root.glass;
+        border-width: 1px;
+        border-color: foot-area.has-hover ? root.bronze.with-alpha(0.55) : root.edge;
+        Image {
+            source: @image-url("icons/sliders.svg");
+            colorize: root.ink2;
+            image-fit: contain;
+            width: 13px;
+            height: 13px;
+            x: 12px;
+            y: 7px;
+        }
+        foot-label := Text {
+            x: 32px;
+            height: parent.height;
+            text: "Customize";
+            color: root.ink2;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        foot-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.sheet-open = !root.sheet-open; }
+        }
+    }
+
+    if root.sheet-open : NewTabSheet {
+        x: root.side ? root.width - 16px - 330px : 16px;
+        y: root.side ? 16px : root.height - 16px - root.height * 0.6;
+        width: root.side ? 330px : max(0px, root.width - 32px);
+        height: root.side ? max(0px, root.height - 32px) : root.height * 0.6;
+        dark: root.dark;
+        alpha: root.sheet-alpha;
+        wall-selected: root.wall-selected;
+        wall-image: root.wall-image;
+        wall-note: root.wall-note;
+        mode: root.mode;
+        glass: root.glass-level;
+        show-clock: root.show-clock;
+        show-shortcuts: root.show-shortcuts;
+        show-reading: root.show-reading;
+        show-closed: root.show-closed;
+        show-blocked: root.show-blocked;
+        closed => { root.sheet-open = false; }
+        pick-wall(id) => { root.pick-wall(id); }
+        pick-image => { root.pick-image(); }
+        set-mode(id) => { root.set-mode(id); }
+        glass-preview(v) => { root.glass-preview(v); }
+        glass-set(v) => { root.glass-set(v); }
+        toggle(i) => { root.toggle(i); }
     }
 }

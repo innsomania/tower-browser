@@ -72,6 +72,17 @@
 //! and when a tab closes while the page shows; showing the page writes nothing. At the smallest size the clock
 //! shrinks, shortcuts wrap or drop, the shelf stacks or goes away (`newtab::layout`).
 //!
+//! The page's "Customize" button (bottom right) opens a sheet (a side panel, or a bottom sheet in a window under 760 px
+//! wide; Escape or its round close button closes it, and so do opening another overlay panel and leaving the blank
+//! tab): wallpaper (the dunes of the current look, four presets or "Your image": `chrome_native::pick_image_file`, the
+//! image up to 20 MB is copied into the profile folder as `newtab-wallpaper.<ext>` on a worker thread by `wallpaper`),
+//! Appearance (Auto / Light / Dark: the same `appearance.mode` setting Settings writes), Glass (a slider saved when it
+//! is let go) and five switches (clock and greeting, shortcuts, reading list, recently closed, blocked trackers).
+//! Everything is stored through the settings worker as `newtab.*` settings (`app_core` registry), also from private
+//! and protected windows (app settings, not browsing data); every snapshot the worker sends reaches all open windows
+//! (`settings_changed`), so every new tab page follows live. Private and protected windows never show the reading
+//! list, recently closed tabs or blocked chip, whatever the switches say.
+//!
 //! The settings window (`settings_ui`, `settings_worker`, `ui/settings.slint`, rules in `settings_logic`) is its own
 //! normal window, one for the whole app: Cmd+, or the dots menu's "Settings…" opens it, a second time brings it
 //! forward; Esc does not close it, the red button does. It has a sidebar (General, Privacy, Site permissions,
@@ -157,6 +168,7 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use ui_shell::CHROME_HEIGHT;
 use ui_shell::bridge::{Bridge, CommandSender, Event};
 use ui_shell::launch::{Options, USAGE};
+use ui_shell::newtab;
 use ui_shell::panels;
 use ui_shell::settings_logic;
 use ui_shell::settings_ui::{self, SettingsUi};
@@ -215,6 +227,10 @@ struct Env {
     settings: settings_worker::RequestSender,
     /// The `appearance.*` settings in force (changes with the settings window).
     appearance: Cell<Appearance>,
+    /// What the new tab page's Customize sheet holds now (a new window starts with it).
+    newtab_prefs: RefCell<newtab::Prefs>,
+    /// The profile folder (a chosen wallpaper image is copied into it).
+    data_dir: PathBuf,
     system: Cell<SystemLook>,
     /// How many windows were opened so far (cascade offset, panel sequence base).
     opened: Cell<u64>,
@@ -261,6 +277,10 @@ struct Core {
     windows: Vec<(WindowId, bool)>,
     /// The `appearance.*` settings as stored when the core started.
     appearance: Appearance,
+    /// The Customize sheet's settings as stored when the core started.
+    newtab_prefs: newtab::Prefs,
+    /// The profile folder.
+    data_dir: PathBuf,
     thread: std::thread::JoinHandle<()>,
 }
 
@@ -278,6 +298,16 @@ async fn read_appearance(handle: &BrowserHandle) -> Appearance {
         &get(app_core::MODE_KEY).await,
         &get(app_core::ACCENT_KEY).await,
     )
+}
+
+/// Reads what the Customize sheet holds: the `newtab.*` settings and `appearance.mode` (an
+/// unreadable one means its default).
+async fn read_newtab_prefs(handle: &BrowserHandle) -> newtab::Prefs {
+    let mut values = BTreeMap::new();
+    for info in handle.list_settings().await.unwrap_or_default() {
+        values.insert(info.key, info.value);
+    }
+    newtab::Prefs::from_values(&|key| values.get(key).cloned().unwrap_or_default())
 }
 
 /// Builds the engine on the core thread once the event sink exists.
@@ -366,6 +396,7 @@ fn start_core(
         .build()
         .map_err(|e| e.to_string())?;
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let profile_dir = data_dir.clone();
     let thread = std::thread::Builder::new()
         .name("oxira-core".into())
         .spawn(move || {
@@ -406,6 +437,7 @@ fn start_core(
                     tokio::spawn(open_test_window(handle.clone(), true, url));
                 }
                 let appearance = read_appearance(&handle).await;
+                let newtab_prefs = read_newtab_prefs(&handle).await;
                 let windows: Vec<(WindowId, bool)> = handle
                     .windows()
                     .await
@@ -442,9 +474,13 @@ fn start_core(
                         }
                     });
                 });
-                // The settings window's answers go to the settings window.
+                // The settings worker's answers go to the settings window (when it exists), and
+                // every snapshot also reaches the open windows' new tab pages (Customize sheet).
                 let settings = settings_worker::spawn_worker(handle.clone(), |reply| {
                     let _ = slint::invoke_from_event_loop(move || {
+                        if let settings_worker::Reply::Snapshot { snapshot, .. } = &reply {
+                            settings_changed(snapshot);
+                        }
                         if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
                             ui.on_reply(reply);
                         }
@@ -461,7 +497,7 @@ fn start_core(
                     settings,
                     report.restored_tabs,
                     windows,
-                    appearance,
+                    (appearance, newtab_prefs),
                 )));
                 // Serve the windows' commands until the UI sends quit on close.
                 if let Err(err) = bridge.wait().await {
@@ -471,7 +507,15 @@ fn start_core(
         })
         .map_err(|e| e.to_string())?;
     match ready_rx.recv() {
-        Ok(Ok((sender, suggest, panels, settings, restored, windows, appearance))) => Ok(Core {
+        Ok(Ok((
+            sender,
+            suggest,
+            panels,
+            settings,
+            restored,
+            windows,
+            (appearance, newtab_prefs),
+        ))) => Ok(Core {
             sender,
             suggest,
             panels,
@@ -479,6 +523,8 @@ fn start_core(
             restored,
             windows,
             appearance,
+            newtab_prefs,
+            data_dir: profile_dir,
             thread,
         }),
         Ok(Err(message)) => {
@@ -626,6 +672,8 @@ fn run_windows(
         panels: core.panels.clone(),
         settings: core.settings.clone(),
         appearance: Cell::new(core.appearance),
+        newtab_prefs: RefCell::new(core.newtab_prefs.clone()),
+        data_dir: core.data_dir.clone(),
         system: Cell::new(SystemLook::read()),
         opened: Cell::new(0),
         #[cfg(feature = "cef")]
@@ -731,6 +779,28 @@ fn appearance_changed(appearance: Appearance) {
         apply_look(&win, &appearance, env.system.get());
     }
     apply_settings_look(&env);
+}
+
+/// The settings worker sent a fresh snapshot (after any change, from the Settings window, the
+/// Customize sheet of any window or the first load): an `appearance.*` change repaints every window
+/// (also when the Settings window is not open), and every window's new tab page and sheet follow
+/// the `newtab.*` values.
+fn settings_changed(snapshot: &settings_worker::Snapshot) {
+    let Some(env) = env() else { return };
+    let appearance = Appearance::from_values(
+        snapshot.value(app_core::THEME_KEY),
+        snapshot.value(app_core::MODE_KEY),
+        snapshot.value(app_core::ACCENT_KEY),
+    );
+    if appearance != env.appearance.get() {
+        appearance_changed(appearance);
+    }
+    let prefs = newtab::Prefs::from_values(&|key| snapshot.value(key).to_owned());
+    *env.newtab_prefs.borrow_mut() = prefs.clone();
+    let all: Vec<Rc<WindowUi>> = WINDOWS.with(|w| w.borrow().values().cloned().collect());
+    for win in all {
+        win.shell.set_newtab_prefs(prefs.clone());
+    }
 }
 
 /// The active tab of the first normal window that is not closing.
@@ -1007,6 +1077,20 @@ fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error
     )?);
     shell.set_utc_offset_source(chrome_native::utc_offset_ms);
     shell.set_file_picker(chrome_native::pick_csv_file);
+    // The Customize sheet: settings go to the settings worker (also private and protected windows:
+    // they are app settings, not browsing data); the wallpaper copy goes to the profile folder.
+    let settings = env.settings.clone();
+    shell.set_newtab_settings(
+        move |key, value| {
+            settings.send(settings_worker::Request::Set {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            });
+        },
+        env.data_dir.clone(),
+    );
+    shell.set_image_picker(chrome_native::pick_image_file);
+    shell.set_newtab_prefs(env.newtab_prefs.borrow().clone());
     let win = Rc::new(WindowUi {
         shell: shell.clone(),
         private,

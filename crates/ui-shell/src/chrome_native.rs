@@ -49,7 +49,7 @@ const BAND_HEIGHT: f64 = 58.0;
 pub use imp::{
     Look, PanelEvents, PopEvents, WindowKey, add_page_view, apply, begin_window_drag,
     disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_install,
-    panel_set, pick_csv_file, pick_folder, pop_install, pop_set, reduce_motion,
+    panel_set, pick_csv_file, pick_folder, pick_image_file, pop_install, pop_set, reduce_motion,
     reduce_transparency, set_island, set_page_blank, set_page_fullscreen, system_is_dark,
     toggle_window_fullscreen, utc_offset_ms, window_is_fullscreen,
 };
@@ -60,7 +60,7 @@ pub use default_browser::{bundle_path, current_default_browser, set_default_brow
 #[cfg(not(target_os = "macos"))]
 pub use fallback::{
     bundle_path, current_default_browser, disable_window_tabbing, pick_csv_file, pick_folder,
-    reduce_motion, set_default_browser, system_is_dark, utc_offset_ms,
+    pick_image_file, reduce_motion, set_default_browser, system_is_dark, utc_offset_ms,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -79,6 +79,11 @@ mod fallback {
 
     /// No file chooser off macOS.
     pub fn pick_csv_file() -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// No file chooser off macOS.
+    pub fn pick_image_file() -> Option<std::path::PathBuf> {
         None
     }
 
@@ -1084,6 +1089,36 @@ mod imp {
         let types = NSArray::from_retained_slice(&[NSString::from_str("csv")]);
         // `allowedContentTypes` needs the UTType bindings; the file type
         // list is still supported and only narrows what can be chosen.
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&types));
+        if panel.runModal() != NSModalResponseOK {
+            return None;
+        }
+        let path = panel.URL()?.path()?;
+        Some(std::path::PathBuf::from(path.to_string()))
+    }
+
+    /// Shows the system "open" chooser for the new tab wallpaper (one image file: png, jpg, jpeg,
+    /// heic or webp, no folders) and returns the chosen path, or `None` when the user cancels (or
+    /// off the main thread). It blocks until the panel closes, like any modal panel.
+    pub fn pick_image_file() -> Option<std::path::PathBuf> {
+        let mtm = MainThreadMarker::new()?;
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setMessage(Some(&NSString::from_str(
+            "Choose an image for the new tab wallpaper",
+        )));
+        panel.setPrompt(Some(&NSString::from_str("Choose")));
+        let types = NSArray::from_retained_slice(&[
+            NSString::from_str("png"),
+            NSString::from_str("jpg"),
+            NSString::from_str("jpeg"),
+            NSString::from_str("heic"),
+            NSString::from_str("webp"),
+        ]);
+        // As in `pick_csv_file`: the file type list only narrows what can be chosen.
         #[allow(deprecated)]
         panel.setAllowedFileTypes(Some(&types));
         if panel.runModal() != NSModalResponseOK {

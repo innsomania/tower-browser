@@ -9,7 +9,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use app_core::ZoomAction;
 use engine_api::Favicon;
 
-use crate::newtab::{self, NewTabData, Seen, Shelf, WindowKind};
+use crate::newtab::{self, NewTabData, Prefs, Seen, Shelf, Show, Wallpaper, WindowKind};
 use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
 use crate::settings_logic::Section;
 use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind, SearchAction};
@@ -179,6 +179,10 @@ impl Pop {
     }
 
     fn open(&self, mode: PopMode, tabs: &[TabView]) {
+        // An overlay panel replaces the Customize sheet.
+        if let Some(main) = self.main.upgrade() {
+            main.set_newtab_sheet_open(false);
+        }
         let was_open = self.is_open();
         let mut stop_shield = false;
         let first = {
@@ -1055,7 +1059,27 @@ struct NewTabState {
     site_urls: Vec<String>,
     reading_urls: Vec<String>,
     closed_ids: Vec<u64>,
+    /// What the Customize sheet holds (the `newtab.*` settings and `appearance.mode`).
+    prefs: Prefs,
+    /// The glass level while the slider is dragged (not saved until it is let go).
+    glass_preview: Option<u8>,
+    /// The wallpaper image as last loaded: its file's identity and the result (`None`: it
+    /// would not load, so the page shows `auto`).
+    wall_image: Option<(WallKey, Option<slint::Image>)>,
+    /// The line under the swatches ("That image is larger than 20 MB.").
+    wall_note: String,
 }
+
+/// Which file a loaded wallpaper image came from: its path, change time and size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WallKey {
+    path: std::path::PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+}
+
+/// Writes one setting (`key`, `value`); set by the application ([`Shell::set_newtab_settings`]).
+type SettingWriter = Rc<dyn Fn(&str, &str)>;
 
 /// The new tab page (see `newtab` and `ui/newtab.slint`). Cheap to clone.
 #[derive(Clone)]
@@ -1071,6 +1095,10 @@ struct NewTab {
     host: Rc<RefCell<Option<NewTabHost>>>,
     /// The local time zone's offset from UTC in ms (shared with the history panel).
     offset: Rc<Cell<fn() -> i64>>,
+    /// Stores a setting (Customize sheet), and the profile folder the wallpaper copy goes to.
+    writer: Rc<RefCell<Option<(SettingWriter, std::path::PathBuf)>>>,
+    /// The native image chooser.
+    image_picker: Rc<RefCell<Option<FilePicker>>>,
 }
 
 impl NewTab {
@@ -1102,6 +1130,10 @@ impl NewTab {
         }
         if let Some(window) = self.window.upgrade() {
             window.set_newtab_visible(shown);
+            if !shown {
+                // Leaving the blank tab closes the Customize sheet.
+                window.set_newtab_sheet_open(false);
+            }
         }
         if shown {
             self.render();
@@ -1145,13 +1177,43 @@ impl NewTab {
             return;
         }
         let now = now_ms();
-        let view = newtab::view(st.kind, &st.data, &st.tabs, now, (self.offset.get())());
-        let l = newtab::layout(
+        let prefs = st.prefs.clone();
+        let app_dark = ui.get_newtab_dark();
+        // The wallpaper in force: an image that is gone or will not load shows `auto`.
+        let mut wallpaper = prefs.wallpaper.clone();
+        let mut wall_image = slint::Image::default();
+        if let Wallpaper::Image(path) = &prefs.wallpaper {
+            match Self::load_wall_image(&mut st, path) {
+                Some(image) => wall_image = image,
+                None => wallpaper = Wallpaper::Auto,
+            }
+        }
+        let tone = wallpaper.dark_tone(app_dark);
+        let level = st.glass_preview.unwrap_or(prefs.glass);
+        let view = newtab::view(
+            st.kind,
+            &st.data,
+            &st.tabs,
+            now,
+            (self.offset.get())(),
+            &prefs,
+        );
+        let reserve = if ui.get_newtab_sheet_open() && w >= newtab::SHEET_SIDE_MIN_W {
+            newtab::SHEET_RESERVE
+        } else {
+            0.0
+        };
+        let l = newtab::layout_with(
             w,
             h,
             view.sites.len(),
             view.reading.len(),
             view.closed.len(),
+            Show {
+                clock: prefs.clock,
+                chip: view.blocked > 0,
+                reserve_right: reserve,
+            },
         );
         let reading_rows = if matches!(
             l.shelf,
@@ -1225,6 +1287,7 @@ impl NewTab {
             .map(|r| r.url.clone())
             .collect();
         st.closed_ids = view.closed.iter().take(closed_rows).map(|r| r.id).collect();
+        let note = st.wall_note.clone();
         drop(st);
 
         set_model(&self.sites, sites);
@@ -1236,6 +1299,29 @@ impl NewTab {
         ui.set_newtab_blocked(SharedString::from(
             newtab::blocked_text(view.blocked, l.compact).as_str(),
         ));
+        let (kind, from, to) = match (&wallpaper, wallpaper.gradient()) {
+            (_, Some((a, b))) => (2, a, b),
+            (Wallpaper::Image(_), None) => (3, [0; 3], [0; 3]),
+            (_, None) => (i32::from(!wallpaper.dark_dunes(app_dark)), [0; 3], [0; 3]),
+        };
+        ui.set_newtab_wall_kind(kind);
+        ui.set_newtab_wall_from(color(from));
+        ui.set_newtab_wall_to(color(to));
+        ui.set_newtab_wall_image(wall_image);
+        ui.set_newtab_wall_selected(SharedString::from(wallpaper.swatch(app_dark)));
+        ui.set_newtab_wall_note(SharedString::from(note.as_str()));
+        ui.set_newtab_tone_dark(tone);
+        ui.set_newtab_glass_alpha(newtab::glass_alpha(level, tone));
+        ui.set_newtab_sheet_alpha(newtab::sheet_alpha(level));
+        ui.set_newtab_glass(i32::from(level));
+        ui.set_newtab_mode(SharedString::from(prefs.mode_id()));
+        ui.set_newtab_show_clock(prefs.clock);
+        ui.set_newtab_show_shortcuts(prefs.shortcuts);
+        ui.set_newtab_show_reading(prefs.reading);
+        ui.set_newtab_show_closed(prefs.closed);
+        ui.set_newtab_show_blocked(prefs.blocked);
+        ui.set_newtab_pad_r(l.pad_r);
+        ui.set_newtab_foot_y(l.foot_y);
         ui.set_newtab_pad_x(l.pad_x);
         ui.set_newtab_content_w(l.content_w);
         ui.set_newtab_top_y(l.top_y);
@@ -1258,6 +1344,141 @@ impl NewTab {
         ui.set_newtab_shelf_y(l.shelf_y);
         ui.set_newtab_shelf_h(l.shelf_h);
     }
+
+    /// The wallpaper image at `path`, loaded once per file change; `None` when the file is
+    /// missing or will not load (the page then shows `auto`).
+    fn load_wall_image(st: &mut NewTabState, path: &std::path::Path) -> Option<slint::Image> {
+        let meta = std::fs::metadata(path).ok()?;
+        let key = WallKey {
+            path: path.to_path_buf(),
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        };
+        if let Some((known, image)) = &st.wall_image
+            && *known == key
+        {
+            return image.clone();
+        }
+        let image = slint::Image::load_from_path(path).ok();
+        st.wall_image = Some((key, image.clone()));
+        image
+    }
+
+    /// Stores a setting through the application (nothing happens without a writer).
+    fn write(&self, key: &str, value: &str) {
+        let writer = self.writer.borrow().as_ref().map(|(w, _)| w.clone());
+        if let Some(writer) = writer {
+            writer(key, value);
+        }
+    }
+
+    /// The settings changed (any window, the Settings window, the CLI): the page follows.
+    fn set_prefs(&self, prefs: Prefs) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.prefs = prefs;
+            st.glass_preview = None;
+        }
+        self.render();
+    }
+
+    /// A swatch of the sheet: the preset is stored; the dunes of the current look store `auto`.
+    fn pick_wall(&self, id: &str) {
+        let app_dark = self.window.upgrade().is_some_and(|w| w.get_newtab_dark());
+        let auto_id = if app_dark { "dusk" } else { "daylight" };
+        self.state.borrow_mut().wall_note.clear();
+        self.write(
+            app_core::NEWTAB_WALLPAPER_KEY,
+            if id == auto_id { "auto" } else { id },
+        );
+        self.render();
+    }
+
+    /// "Your image": the native chooser, then the copy runs on a worker thread and the sheet
+    /// gets its answer back on the UI thread (`newtab-image-copied` / `-refused`).
+    fn pick_image(&self) {
+        let picker = self.image_picker.borrow().clone();
+        let dir = self.writer.borrow().as_ref().map(|(_, d)| d.clone());
+        let (Some(picker), Some(dir), Some(ui)) = (picker, dir, self.window.upgrade()) else {
+            return;
+        };
+        let Some(source) = picker() else {
+            return;
+        };
+        self.state.borrow_mut().wall_note.clear();
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let result = crate::wallpaper::copy_into(&source, &dir, newtab::WALLPAPER_MAX_BYTES);
+            let _ = weak.upgrade_in_event_loop(move |ui| match result {
+                Ok(path) => ui.invoke_newtab_image_copied(SharedString::from(
+                    path.display().to_string().as_str(),
+                )),
+                Err(note) => ui.invoke_newtab_image_refused(SharedString::from(note.as_str())),
+            });
+        });
+    }
+
+    /// The copy is ready: it becomes the wallpaper.
+    fn image_copied(&self, path: &str) {
+        self.state.borrow_mut().wall_note.clear();
+        self.write(app_core::NEWTAB_WALLPAPER_KEY, path);
+        self.render();
+    }
+
+    /// The image was refused: the line under the swatches says why, nothing else changes.
+    fn image_refused(&self, note: &str) {
+        self.state.borrow_mut().wall_note = note.to_owned();
+        self.render();
+    }
+
+    /// A drag step of the glass slider: shown at once, saved when it is let go.
+    fn glass_preview(&self, level: i32) {
+        self.state.borrow_mut().glass_preview = Some(clamp_level(level));
+        self.render();
+    }
+
+    /// The glass slider was let go.
+    fn glass_set(&self, level: i32) {
+        let level = clamp_level(level);
+        {
+            let mut st = self.state.borrow_mut();
+            st.glass_preview = None;
+            st.prefs.glass = level;
+        }
+        self.render();
+        self.write(app_core::NEWTAB_GLASS_KEY, &level.to_string());
+    }
+
+    /// A switch of "Show on new tab" (0 clock, 1 shortcuts, 2 reading list, 3 recently closed,
+    /// 4 blocked trackers): flips at once and is stored.
+    fn toggle(&self, index: i32) {
+        let (key, now_on) = {
+            let mut st = self.state.borrow_mut();
+            let p = &mut st.prefs;
+            let (key, flag) = match index {
+                0 => (app_core::NEWTAB_CLOCK_KEY, &mut p.clock),
+                1 => (app_core::NEWTAB_SHORTCUTS_KEY, &mut p.shortcuts),
+                2 => (app_core::NEWTAB_READING_KEY, &mut p.reading),
+                3 => (app_core::NEWTAB_CLOSED_KEY, &mut p.closed),
+                4 => (app_core::NEWTAB_BLOCKED_KEY, &mut p.blocked),
+                _ => return,
+            };
+            *flag = !*flag;
+            (key, *flag)
+        };
+        self.render();
+        self.write(key, if now_on { "on" } else { "off" });
+    }
+
+    /// The Appearance control: the same `appearance.mode` setting as the Settings window.
+    fn set_mode(&self, id: &str) {
+        self.write(app_core::MODE_KEY, id);
+    }
+}
+
+/// A slider value as a glass level 0..=100.
+fn clamp_level(level: i32) -> u8 {
+    u8::try_from(level.clamp(0, 100)).unwrap_or(50)
 }
 
 /// What every input callback needs.
@@ -2092,6 +2313,10 @@ impl Shell {
                 site_urls: Vec::new(),
                 reading_urls: Vec::new(),
                 closed_ids: Vec::new(),
+                prefs: Prefs::default(),
+                glass_preview: None,
+                wall_image: None,
+                wall_note: String::new(),
             })),
             sites: newtab_sites,
             reading: newtab_reading,
@@ -2100,6 +2325,8 @@ impl Shell {
             ask: pop.ask.clone(),
             host: Rc::new(RefCell::new(None)),
             offset: pop.offset.clone(),
+            writer: Rc::new(RefCell::new(None)),
+            image_picker: Rc::new(RefCell::new(None)),
         };
         let clock = slint::Timer::default();
         let tick = newtab.clone();
@@ -2128,6 +2355,22 @@ impl Shell {
         window.on_newtab_reopen(move |i| c.newtab_reopen(Some(i)));
         let c = ctx.clone();
         window.on_newtab_reopen_all(move || c.newtab_reopen(None));
+        let nt = newtab.clone();
+        window.on_newtab_pick_wall(move |id| nt.pick_wall(&id));
+        let nt = newtab.clone();
+        window.on_newtab_pick_image(move || nt.pick_image());
+        let nt = newtab.clone();
+        window.on_newtab_set_mode(move |id| nt.set_mode(&id));
+        let nt = newtab.clone();
+        window.on_newtab_glass_preview(move |v| nt.glass_preview(v));
+        let nt = newtab.clone();
+        window.on_newtab_glass_set(move |v| nt.glass_set(v));
+        let nt = newtab.clone();
+        window.on_newtab_toggle(move |i| nt.toggle(i));
+        let nt = newtab.clone();
+        window.on_newtab_image_copied(move |path| nt.image_copied(&path));
+        let nt = newtab.clone();
+        window.on_newtab_image_refused(move |note| nt.image_refused(&note));
 
         let c = ctx.clone();
         window.on_new_tab(move || c.act(ViewModel::new_tab));
@@ -2343,6 +2586,29 @@ impl Shell {
     /// The page follows the app's light or dark look (wallpaper and glass).
     pub fn set_dark(&self, dark: bool) {
         self.window.set_newtab_dark(dark);
+        self.newtab.render();
+    }
+
+    /// The Customize sheet's settings changed (the `newtab.*` settings and `appearance.mode`):
+    /// the page and the sheet show them.
+    pub fn set_newtab_prefs(&self, prefs: Prefs) {
+        self.newtab.set_prefs(prefs);
+    }
+
+    /// How the Customize sheet stores a setting (`write(key, value)`, called on the UI thread)
+    /// and the profile folder a chosen wallpaper image is copied into.
+    pub fn set_newtab_settings(
+        &self,
+        write: impl Fn(&str, &str) + 'static,
+        profile_dir: std::path::PathBuf,
+    ) {
+        *self.newtab.writer.borrow_mut() = Some((Rc::new(write), profile_dir));
+    }
+
+    /// The native chooser of the wallpaper image ("Your image"): the chosen path, or `None`
+    /// when the user cancels. Called on the UI thread.
+    pub fn set_image_picker(&self, picker: impl Fn() -> Option<std::path::PathBuf> + 'static) {
+        *self.newtab.image_picker.borrow_mut() = Some(Rc::new(picker));
     }
 
     /// The native host of full screen (see `fullscreen`): called with `true`

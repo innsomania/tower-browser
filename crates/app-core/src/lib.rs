@@ -116,7 +116,9 @@ pub use history::HistoryRange;
 pub use input::{input_is_address, resolve_input, resolve_input_for};
 pub use search::{SearchChoice, SearchEngine, builtin_engines, default_engine, find, search_url};
 pub use settings::{
-    ACCENT_KEY, MODE_KEY, SUGGEST_KEY, SettingDef, SettingInfo, THEME_KEY, known_settings,
+    ACCENT_KEY, MODE_KEY, NEWTAB_BLOCKED_KEY, NEWTAB_CLOCK_KEY, NEWTAB_CLOSED_KEY,
+    NEWTAB_GLASS_KEY, NEWTAB_READING_KEY, NEWTAB_SHORTCUTS_KEY, NEWTAB_WALLPAPER_KEY, SUGGEST_KEY,
+    SettingDef, SettingInfo, THEME_KEY, WALLPAPER_PRESETS, known_settings,
 };
 pub use suggest::{parse_suggestions, suggest_endpoint};
 pub use zoom::{DEFAULT_PERCENT, STEPS as ZOOM_STEPS, ZoomAction, step_down, step_up};

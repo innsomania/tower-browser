@@ -8,7 +8,12 @@
 //! `resource.mode` holds a [`ResourceMode`] string; `downloads.dir` holds an absolute
 //! path; `appearance.theme` holds `obsidian|graphite|polar`, `appearance.mode` holds
 //! `auto|light|dark` and `appearance.accent` holds nothing (theme accent) or `#rrggbb`
-//! in lowercase. A key that is not stored (or whose stored value is unusable) reads as its
+//! in lowercase. The new tab page's Customize sheet keeps `newtab.wallpaper` (`auto`, a preset
+//! id from [`WALLPAPER_PRESETS`], or the absolute path of an image file that exists),
+//! `newtab.glass` (an integer 0..=100, 0 clear and 100 frosted, default 50) and five card
+//! switches `newtab.show_clock`, `newtab.show_shortcuts`, `newtab.show_reading`,
+//! `newtab.show_closed`, `newtab.show_blocked` (`on` default, or `off`). A wallpaper path whose
+//! file is gone reads as `auto`. A key that is not stored (or whose stored value is unusable) reads as its
 //! default, exactly as the running browser treats it.
 
 use std::collections::BTreeMap;
@@ -95,7 +100,66 @@ const REGISTRY: &[SettingDef] = &[
         description: "Custom accent color as #rrggbb; empty default means the theme's own accent",
         default: "",
     },
+    SettingDef {
+        key: NEWTAB_WALLPAPER_KEY,
+        description: "New tab wallpaper: auto (dunes that follow the light or dark look), a preset (dusk, daylight, deep-sea, sunset, mist) or the absolute path of an image file",
+        default: "auto",
+    },
+    SettingDef {
+        key: NEWTAB_GLASS_KEY,
+        description: "New tab glass: how frosted the cards are, 0 (clear) to 100 (frosted)",
+        default: "50",
+    },
+    SettingDef {
+        key: NEWTAB_CLOCK_KEY,
+        description: "New tab: show the clock and greeting (on or off)",
+        default: "on",
+    },
+    SettingDef {
+        key: NEWTAB_SHORTCUTS_KEY,
+        description: "New tab: show the most visited shortcuts (on or off)",
+        default: "on",
+    },
+    SettingDef {
+        key: NEWTAB_READING_KEY,
+        description: "New tab: show the reading list (on or off; never shown in private or protected windows)",
+        default: "on",
+    },
+    SettingDef {
+        key: NEWTAB_CLOSED_KEY,
+        description: "New tab: show recently closed tabs (on or off; never shown in private or protected windows)",
+        default: "on",
+    },
+    SettingDef {
+        key: NEWTAB_BLOCKED_KEY,
+        description: "New tab: show the blocked trackers chip (on or off; never shown in private or protected windows)",
+        default: "on",
+    },
 ];
+
+/// Settings key holding the new tab wallpaper.
+pub const NEWTAB_WALLPAPER_KEY: &str = "newtab.wallpaper";
+
+/// Settings key holding the new tab glass level (0..=100).
+pub const NEWTAB_GLASS_KEY: &str = "newtab.glass";
+
+/// Settings key for showing the clock and greeting on the new tab page.
+pub const NEWTAB_CLOCK_KEY: &str = "newtab.show_clock";
+
+/// Settings key for showing the shortcuts on the new tab page.
+pub const NEWTAB_SHORTCUTS_KEY: &str = "newtab.show_shortcuts";
+
+/// Settings key for showing the reading list on the new tab page.
+pub const NEWTAB_READING_KEY: &str = "newtab.show_reading";
+
+/// Settings key for showing the recently closed tabs on the new tab page.
+pub const NEWTAB_CLOSED_KEY: &str = "newtab.show_closed";
+
+/// Settings key for showing the blocked trackers chip on the new tab page.
+pub const NEWTAB_BLOCKED_KEY: &str = "newtab.show_blocked";
+
+/// The wallpaper ids besides `auto` and an image path.
+pub const WALLPAPER_PRESETS: [&str; 5] = ["dusk", "daylight", "deep-sea", "sunset", "mist"];
 
 /// Settings key holding the search-suggestions choice (`on` or `off`).
 pub const SUGGEST_KEY: &str = "search.suggestions";
@@ -160,6 +224,29 @@ fn validate(key: &'static str, value: &str) -> Result<String, AppError> {
         SUGGEST_KEY => one_of(key, value, &["on", "off"]),
         THEME_KEY => one_of(key, value, &["obsidian", "graphite", "polar"]),
         MODE_KEY => one_of(key, value, &["auto", "light", "dark"]),
+        NEWTAB_CLOCK_KEY | NEWTAB_SHORTCUTS_KEY | NEWTAB_READING_KEY | NEWTAB_CLOSED_KEY
+        | NEWTAB_BLOCKED_KEY => one_of(key, value, &["on", "off"]),
+        NEWTAB_GLASS_KEY => match value.trim().parse::<u8>() {
+            Ok(n) if n <= 100 => Ok(n.to_string()),
+            _ => Err(invalid(
+                key,
+                format!("`{value}` is not a whole number 0 to 100"),
+            )),
+        },
+        NEWTAB_WALLPAPER_KEY => {
+            let v = value.trim();
+            let lower = v.to_ascii_lowercase();
+            if lower == "auto" || WALLPAPER_PRESETS.contains(&lower.as_str()) {
+                Ok(lower)
+            } else if Path::new(v).is_absolute() && Path::new(v).is_file() {
+                Ok(v.to_owned())
+            } else {
+                Err(invalid(
+                    key,
+                    format!("`{value}` is not auto, a preset or the path of an existing file"),
+                ))
+            }
+        }
         ACCENT_KEY => {
             let v = value.trim();
             if v.is_empty() {
@@ -293,7 +380,14 @@ mod tests {
                 "downloads.dir",
                 "appearance.theme",
                 "appearance.mode",
-                "appearance.accent"
+                "appearance.accent",
+                "newtab.wallpaper",
+                "newtab.glass",
+                "newtab.show_clock",
+                "newtab.show_shortcuts",
+                "newtab.show_reading",
+                "newtab.show_closed",
+                "newtab.show_blocked"
             ]
         );
         assert!(all.iter().all(|i| i.is_default && i.value == i.default));
@@ -426,6 +520,9 @@ mod tests {
                 "appearance.theme" => "polar",
                 "appearance.mode" => "dark",
                 "appearance.accent" => "#3a6ea5",
+                "newtab.wallpaper" => "sunset",
+                "newtab.glass" => "80",
+                k if k.starts_with("newtab.show_") => "off",
                 _ => std::env::temp_dir().to_str().unwrap().to_owned().leak(),
             };
             set(&s, d.key, value).unwrap();
@@ -468,6 +565,107 @@ mod tests {
         assert_eq!(get(&s, "privacy.default").unwrap().value, "strict");
         assert_eq!(get(&s, "privacy.sites").unwrap().value, "a.com=off");
         assert!(get(&s, "search.engine").unwrap().is_default);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newtab_defaults_are_auto_fifty_and_everything_on() {
+        let s = storage();
+        assert_eq!(get(&s, "newtab.wallpaper").unwrap().value, "auto");
+        assert_eq!(get(&s, "newtab.glass").unwrap().value, "50");
+        for key in [
+            "newtab.show_clock",
+            "newtab.show_shortcuts",
+            "newtab.show_reading",
+            "newtab.show_closed",
+            "newtab.show_blocked",
+        ] {
+            let info = get(&s, key).unwrap();
+            assert!(info.is_default && info.value == "on", "{key}");
+            assert!(!info.description.is_empty(), "{key}");
+        }
+    }
+
+    #[test]
+    fn newtab_switches_accept_on_and_off_only() {
+        let s = storage();
+        for key in [
+            "newtab.show_clock",
+            "newtab.show_shortcuts",
+            "newtab.show_reading",
+            "newtab.show_closed",
+            "newtab.show_blocked",
+        ] {
+            assert_eq!(set(&s, key, " OFF ").unwrap().value, "off", "{key}");
+            assert!(!get(&s, key).unwrap().is_default);
+            for bad in ["", "yes", "1", "true"] {
+                assert!(is_invalid(set(&s, key, bad)), "{key} {bad}");
+            }
+            assert_eq!(get(&s, key).unwrap().value, "off", "{key}");
+            assert!(set(&s, key, "on").unwrap().is_default);
+        }
+    }
+
+    #[test]
+    fn newtab_glass_is_a_whole_number_from_0_to_100() {
+        let s = storage();
+        for (given, stored) in [("0", "0"), ("100", "100"), (" 37 ", "37"), ("007", "7")] {
+            assert_eq!(set(&s, "newtab.glass", given).unwrap().value, stored);
+        }
+        for bad in ["", "-1", "101", "50.5", "abc", "256", "1e2"] {
+            assert!(is_invalid(set(&s, "newtab.glass", bad)), "{bad}");
+        }
+        assert_eq!(get(&s, "newtab.glass").unwrap().value, "7");
+        assert!(set(&s, "newtab.glass", "50").unwrap().is_default);
+    }
+
+    #[test]
+    fn newtab_wallpaper_takes_auto_presets_and_existing_files() {
+        let s = storage();
+        for preset in ["auto", "dusk", "daylight", "deep-sea", "sunset", "mist"] {
+            assert_eq!(set(&s, "newtab.wallpaper", preset).unwrap().value, preset);
+        }
+        assert_eq!(set(&s, "newtab.wallpaper", " Mist ").unwrap().value, "mist");
+        let dir = std::env::temp_dir().join(format!("oxira-wall-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("wall.png");
+        std::fs::write(&file, b"x").unwrap();
+        let path = file.to_str().unwrap();
+        assert_eq!(set(&s, "newtab.wallpaper", path).unwrap().value, path);
+        for bad in [
+            "",
+            "ocean",
+            "relative/wall.png",
+            dir.join("missing.png").to_str().unwrap(),
+            dir.to_str().unwrap(),
+        ] {
+            assert!(is_invalid(set(&s, "newtab.wallpaper", bad)), "{bad}");
+        }
+        assert_eq!(get(&s, "newtab.wallpaper").unwrap().value, path);
+        // The file goes away: the stored path reads as the default, `auto`.
+        std::fs::remove_file(&file).unwrap();
+        let info = get(&s, "newtab.wallpaper").unwrap();
+        assert!(info.is_default && info.value == "auto");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newtab_values_persist_across_reopening_storage() {
+        let dir = std::env::temp_dir().join(format!("oxira-newtab-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("oxira.db");
+        {
+            let (s, _) = Storage::open(&path).unwrap();
+            set(&s, "newtab.wallpaper", "deep-sea").unwrap();
+            set(&s, "newtab.glass", "80").unwrap();
+            set(&s, "newtab.show_reading", "off").unwrap();
+        }
+        let (s, _) = Storage::open(&path).unwrap();
+        assert_eq!(get(&s, "newtab.wallpaper").unwrap().value, "deep-sea");
+        assert_eq!(get(&s, "newtab.glass").unwrap().value, "80");
+        assert_eq!(get(&s, "newtab.show_reading").unwrap().value, "off");
+        assert!(get(&s, "newtab.show_clock").unwrap().is_default);
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }

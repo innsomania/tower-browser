@@ -19,6 +19,7 @@ pub mod suggest;
 pub mod theme;
 pub mod ui;
 pub mod view_model;
+pub mod wallpaper;
 
 /// Height of the top band in logical pixels (`design/tokens.md` section 4);
 /// must match `ui/shell.slint`. The native page view starts below it.

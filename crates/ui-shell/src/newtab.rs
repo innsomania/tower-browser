@@ -15,6 +15,11 @@
 //! * the data the panel worker reads ([`NewTabData`], [`Request::NewTab`] /
 //!   [`Reply::NewTab`] in `panels`): the most visited sites, the four newest bookmarks, the
 //!   closed tabs of this window and the blocked count. Showing the page writes nothing;
+//! * what the Customize sheet changes ([`Prefs`], read from the `newtab.*` settings and
+//!   `appearance.mode`): the wallpaper ([`Wallpaper`]: `auto`, a preset or a copied image; a missing
+//!   file reads as `auto`), the glass level ([`glass_alpha`], [`sheet_alpha`]) and five card
+//!   switches. A card switched off is removed from the view and the layout reflows as when its data
+//!   is empty; private and protected windows keep their rules whatever the switches say;
 //! * the arrangement of the page for a given size ([`layout`]): the clock shrinks, shortcut
 //!   tiles wrap or drop, the shelf stacks its columns or goes away, so nothing overflows or
 //!   overlaps down to the browser's smallest size (480 x 360 window).
@@ -22,10 +27,13 @@
 //! [`Request::NewTab`]: crate::panels::Request::NewTab
 //! [`Reply::NewTab`]: crate::panels::Reply::NewTab
 
+use std::path::{Path, PathBuf};
+
 use app_core::{Bookmark, ClosedTabInfo, HistoryEntry};
 use engine_api::Favicon;
 
 use crate::panels::{civil_from_days, local_day};
+use crate::theme::ModeChoice;
 use crate::view_model::{TabId, TabView, color_of, short_domain, site_letter};
 
 /// Most shortcut tiles.
@@ -38,6 +46,265 @@ pub const CLOSED_LIMIT: usize = 4;
 const HOUR_MS: i64 = 3_600_000;
 const MINUTE_MS: i64 = 60_000;
 const DAY_MS: i64 = 24 * HOUR_MS;
+
+/// The newest image size the sheet accepts, in bytes (20 MB).
+pub const WALLPAPER_MAX_BYTES: u64 = 20 * 1024 * 1024;
+
+/// The new tab wallpaper (`newtab.wallpaper`).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum Wallpaper {
+    /// Dark dunes in the dark look, light dunes in the light look.
+    #[default]
+    Auto,
+    /// The dark dunes.
+    Dusk,
+    /// The light dunes.
+    Daylight,
+    /// A dark blue gradient.
+    DeepSea,
+    /// A violet to rose gradient.
+    Sunset,
+    /// A light grey-blue gradient.
+    Mist,
+    /// An image file (a copy in the profile folder).
+    Image(PathBuf),
+}
+
+impl Wallpaper {
+    /// Reads a stored value: `auto`, a preset id or an image path. An unusable value, and a path
+    /// for which `exists` says no (the file is gone), mean [`Wallpaper::Auto`].
+    #[must_use]
+    pub fn parse(value: &str, exists: &dyn Fn(&Path) -> bool) -> Self {
+        let v = value.trim();
+        match v.to_ascii_lowercase().as_str() {
+            "dusk" => Self::Dusk,
+            "daylight" => Self::Daylight,
+            "deep-sea" => Self::DeepSea,
+            "sunset" => Self::Sunset,
+            "mist" => Self::Mist,
+            _ => {
+                let path = Path::new(v);
+                if path.is_absolute() && exists(path) {
+                    Self::Image(path.to_path_buf())
+                } else {
+                    Self::Auto
+                }
+            }
+        }
+    }
+
+    /// The swatch this wallpaper selects in the sheet: `dusk`, `daylight`, `deep-sea`, `sunset`,
+    /// `mist` or `image`; `auto` selects the dunes of the current look.
+    #[must_use]
+    pub fn swatch(&self, app_dark: bool) -> &'static str {
+        match self {
+            Self::Auto if app_dark => "dusk",
+            Self::Auto | Self::Daylight => "daylight",
+            Self::Dusk => "dusk",
+            Self::DeepSea => "deep-sea",
+            Self::Sunset => "sunset",
+            Self::Mist => "mist",
+            Self::Image(_) => "image",
+        }
+    }
+
+    /// Whether the page uses its dark tones (light text) over this wallpaper: the dark ones do,
+    /// the light ones do not, `auto` and an image follow the app's look.
+    #[must_use]
+    pub fn dark_tone(&self, app_dark: bool) -> bool {
+        match self {
+            Self::Auto | Self::Image(_) => app_dark,
+            Self::Dusk | Self::DeepSea | Self::Sunset => true,
+            Self::Daylight | Self::Mist => false,
+        }
+    }
+
+    /// The two colors of a gradient preset, from top to bottom; `None` for dunes and images.
+    #[must_use]
+    pub fn gradient(&self) -> Option<([u8; 3], [u8; 3])> {
+        match self {
+            Self::DeepSea => Some(([0x0f, 0x20, 0x27], [0x2c, 0x53, 0x64])),
+            Self::Sunset => Some(([0x3a, 0x1c, 0x4a], [0xc8, 0x6b, 0x5a])),
+            Self::Mist => Some(([0xe9, 0xee, 0xf2], [0xb7, 0xc4, 0xcc])),
+            _ => None,
+        }
+    }
+
+    /// Whether the dark dunes show (`auto` follows the app's look).
+    #[must_use]
+    pub fn dark_dunes(&self, app_dark: bool) -> bool {
+        match self {
+            Self::Auto => app_dark,
+            Self::Dusk => true,
+            _ => false,
+        }
+    }
+}
+
+/// The preset id a swatch click stores, and the stored value of the wallpaper.
+impl Wallpaper {
+    /// The storage form (`newtab.wallpaper`).
+    #[must_use]
+    pub fn setting(&self) -> String {
+        match self {
+            Self::Auto => "auto".to_owned(),
+            Self::Dusk => "dusk".to_owned(),
+            Self::Daylight => "daylight".to_owned(),
+            Self::DeepSea => "deep-sea".to_owned(),
+            Self::Sunset => "sunset".to_owned(),
+            Self::Mist => "mist".to_owned(),
+            Self::Image(p) => p.display().to_string(),
+        }
+    }
+}
+
+/// Opacity of the glass fills at the clearest setting (level 0).
+pub const GLASS_CLEAR: f32 = 0.12;
+/// Opacity of the glass fills at the most frosted setting (level 100).
+pub const GLASS_FROSTED: f32 = 0.88;
+/// The level that keeps the look of the page before it was customizable.
+pub const GLASS_DEFAULT: u8 = 50;
+
+/// The opacity of the page's glass fills (cards, search bar, shelf, chip, Customize button)
+/// for a glass `level` 0..=100: [`GLASS_CLEAR`] at 0, the page's own fill at
+/// [`GLASS_DEFAULT`] (0.36 over dark tones, 0.46 over light ones) and [`GLASS_FROSTED`] at 100,
+/// straight lines between. Edges do not change.
+#[must_use]
+pub fn glass_alpha(level: u8, dark_tone: bool) -> f32 {
+    let level = f32::from(level.min(100));
+    let mid = if dark_tone { 0.36 } else { 0.46 };
+    let half = f32::from(GLASS_DEFAULT);
+    if level <= half {
+        GLASS_CLEAR + (mid - GLASS_CLEAR) * level / half
+    } else {
+        mid + (GLASS_FROSTED - mid) * (level - half) / (100.0 - half)
+    }
+}
+
+/// The opacity of the Customize sheet's fill: it follows the glass level but never gets so clear
+/// that its text cannot be read (0.55 at level 0 up to 0.95 at 100).
+#[must_use]
+pub fn sheet_alpha(level: u8) -> f32 {
+    0.55 + 0.4 * f32::from(level.min(100)) / 100.0
+}
+
+/// What the Customize sheet holds: the `newtab.*` settings and `appearance.mode`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prefs {
+    /// `appearance.mode` (the same setting the Settings window changes).
+    pub mode: ModeChoice,
+    /// `newtab.wallpaper`.
+    pub wallpaper: Wallpaper,
+    /// `newtab.glass`, 0..=100.
+    pub glass: u8,
+    /// `newtab.show_clock`: the date, the clock and the greeting.
+    pub clock: bool,
+    /// `newtab.show_shortcuts`.
+    pub shortcuts: bool,
+    /// `newtab.show_reading`.
+    pub reading: bool,
+    /// `newtab.show_closed`.
+    pub closed: bool,
+    /// `newtab.show_blocked`.
+    pub blocked: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            mode: ModeChoice::Auto,
+            wallpaper: Wallpaper::Auto,
+            glass: GLASS_DEFAULT,
+            clock: true,
+            shortcuts: true,
+            reading: true,
+            closed: true,
+            blocked: true,
+        }
+    }
+}
+
+impl Prefs {
+    /// From the effective setting values (`get` gives a key's value, empty when unknown). An
+    /// unusable value means its default; a wallpaper file that no longer exists means `auto`.
+    #[must_use]
+    pub fn from_values(get: &dyn Fn(&str) -> String) -> Self {
+        let on = |key: &str| !get(key).trim().eq_ignore_ascii_case("off");
+        Self {
+            mode: ModeChoice::parse(&get(app_core::MODE_KEY)).unwrap_or_default(),
+            wallpaper: Wallpaper::parse(&get(app_core::NEWTAB_WALLPAPER_KEY), &|p| p.is_file()),
+            glass: get(app_core::NEWTAB_GLASS_KEY)
+                .trim()
+                .parse::<u8>()
+                .ok()
+                .filter(|n| *n <= 100)
+                .unwrap_or(GLASS_DEFAULT),
+            clock: on(app_core::NEWTAB_CLOCK_KEY),
+            shortcuts: on(app_core::NEWTAB_SHORTCUTS_KEY),
+            reading: on(app_core::NEWTAB_READING_KEY),
+            closed: on(app_core::NEWTAB_CLOSED_KEY),
+            blocked: on(app_core::NEWTAB_BLOCKED_KEY),
+        }
+    }
+
+    /// The `appearance.mode` value of the segmented control.
+    #[must_use]
+    pub fn mode_id(&self) -> &'static str {
+        match self.mode {
+            ModeChoice::Auto => "auto",
+            ModeChoice::Light => "light",
+            ModeChoice::Dark => "dark",
+        }
+    }
+}
+
+/// Whether a chosen image may be used as the wallpaper: a file of at most
+/// [`WALLPAPER_MAX_BYTES`].
+#[must_use]
+pub fn wallpaper_size_ok(bytes: u64) -> bool {
+    bytes > 0 && bytes <= WALLPAPER_MAX_BYTES
+}
+
+/// The file name the copied wallpaper gets in the profile folder: `newtab-wallpaper.<ext>` with
+/// the chosen file's extension in lowercase; a HEIC image is converted to a JPEG. `None` for a
+/// type that is not allowed (png, jpg, jpeg, heic, webp).
+#[must_use]
+pub fn wallpaper_file_name(source: &Path) -> Option<String> {
+    let ext = source.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" => Some(format!("newtab-wallpaper.{ext}")),
+        "heic" => Some("newtab-wallpaper.jpg".to_owned()),
+        _ => None,
+    }
+}
+
+/// What the layout needs to know besides the window's size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Show {
+    /// The date, clock and greeting show.
+    pub clock: bool,
+    /// The blocked chip shows (it takes the top right).
+    pub chip: bool,
+    /// Width kept free at the right (the Customize sheet); 0 for none.
+    pub reserve_right: f32,
+}
+
+impl Default for Show {
+    fn default() -> Self {
+        Self {
+            clock: true,
+            chip: false,
+            reserve_right: 0.0,
+        }
+    }
+}
+
+/// Width the page keeps free at the right while the sheet is open as a side panel (the sheet's
+/// 330 px, its 16 px margin and a gap), and the window width from which the sheet is a side panel
+/// (below it, a bottom sheet).
+pub const SHEET_RESERVE: f32 = 380.0;
+/// See [`SHEET_RESERVE`].
+pub const SHEET_SIDE_MIN_W: f32 = 760.0;
 
 /// What kind of window the page is in; it decides which cards show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -377,7 +644,8 @@ fn favicon_of(host: &str, tabs: &[TabView]) -> Option<Favicon> {
 
 /// The page's content for a window of `kind` at time `now_ms` (`utc_offset_ms` is the local
 /// zone's offset). Private and protected windows get no reading list, no closed tabs and no
-/// blocked count, whatever `data` holds.
+/// blocked count, whatever `data` and the switches in `prefs` say; in a normal window a card
+/// switched off in `prefs` is left out entirely.
 #[must_use]
 pub fn view(
     kind: WindowKind,
@@ -385,6 +653,7 @@ pub fn view(
     tabs: &[TabView],
     now_ms: i64,
     utc_offset_ms: i64,
+    prefs: &Prefs,
 ) -> View {
     let letter_of = |host: &str, title: &str| {
         let source = if host.is_empty() { title } else { host };
@@ -393,6 +662,7 @@ pub fn view(
     let sites = data
         .sites
         .iter()
+        .filter(|_| prefs.shortcuts)
         .map(|s| {
             let (letter, color) = letter_of(&s.host, &s.host);
             SiteTile {
@@ -408,6 +678,7 @@ pub fn view(
         let reading = data
             .reading
             .iter()
+            .filter(|_| prefs.reading)
             .map(|r| {
                 let (letter, color) = letter_of(&r.host, &r.title);
                 LinkRow {
@@ -424,6 +695,7 @@ pub fn view(
         let closed = data
             .closed
             .iter()
+            .filter(|_| prefs.closed)
             .map(|c| {
                 let (letter, color) = letter_of(&c.host, &c.title);
                 LinkRow {
@@ -437,7 +709,11 @@ pub fn view(
                 }
             })
             .collect();
-        (reading, closed, data.blocked)
+        (
+            reading,
+            closed,
+            if prefs.blocked { data.blocked } else { 0 },
+        )
     } else {
         (Vec::new(), Vec::new(), 0)
     };
@@ -472,10 +748,14 @@ pub enum Shelf {
 /// past the bottom or two blocks overlap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
-    /// Left and right margin.
+    /// Left margin.
     pub pad_x: f32,
+    /// Right margin (wider while the Customize sheet is a side panel).
+    pub pad_r: f32,
     /// Width between the margins.
     pub content_w: f32,
+    /// Whether the date, clock and greeting show.
+    pub show_clock: bool,
     /// The window is narrow: the chip uses its short text.
     pub compact: bool,
     /// Top of the date line and of the chip.
@@ -510,7 +790,14 @@ pub struct Layout {
     pub reading_rows: usize,
     /// How many recently closed rows show.
     pub closed_rows: usize,
+    /// Top of the Customize button row (its right edge is the content's right edge).
+    pub foot_y: f32,
 }
+
+/// Height of the Customize button.
+pub const FOOT_H: f32 = 28.0;
+/// Room the button row takes at the bottom: the button and the gap above it.
+const FOOT_ROOM: f32 = FOOT_H + 12.0;
 
 /// Width of a tile cell and the gap between two.
 pub const TILE_W: f32 = 64.0;
@@ -534,14 +821,31 @@ const SHELF_MAX_ROWS: usize = 4;
 #[must_use]
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 pub fn layout(w: f32, h: f32, sites: usize, reading: usize, closed: usize) -> Layout {
-    let pad_x = if w >= 760.0 {
+    layout_with(w, h, sites, reading, closed, Show::default())
+}
+
+/// [`layout`] with the clock switched off, the chip's room and a free strip at the right
+/// ([`Show`]). Without the clock the search bar moves up to where the date was (below the chip
+/// when it shows).
+#[must_use]
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+pub fn layout_with(
+    w: f32,
+    h: f32,
+    sites: usize,
+    reading: usize,
+    closed: usize,
+    show: Show,
+) -> Layout {
+    let pad_x: f32 = if w >= 760.0 {
         64.0
     } else if w >= 560.0 {
         40.0
     } else {
         24.0
     };
-    let content_w = (w - 2.0 * pad_x).max(0.0);
+    let pad_r = pad_x.max(show.reserve_right.max(0.0));
+    let content_w = (w - pad_x - pad_r).max(0.0);
     let tier = if h >= 560.0 {
         0
     } else if h >= 440.0 {
@@ -553,7 +857,7 @@ pub fn layout(w: f32, h: f32, sites: usize, reading: usize, closed: usize) -> La
     };
     let pad_top = [56.0, 36.0, 24.0, 16.0][tier];
     let pad_bottom = [28.0, 22.0, 16.0, 12.0][tier];
-    let show_date = h >= 400.0;
+    let show_date = h >= 400.0 && show.clock;
     let clock_size = [132.0_f32, 104.0, 76.0, 52.0][tier]
         .min(content_w / 2.8)
         .max(32.0);
@@ -564,16 +868,27 @@ pub fn layout(w: f32, h: f32, sites: usize, reading: usize, closed: usize) -> La
 
     let mut y = pad_top;
     let top_y = y;
-    if show_date {
-        y += 22.0;
+    let (clock_y, greeting_y, search_y);
+    if show.clock {
+        if show_date {
+            y += 22.0;
+        }
+        clock_y = y;
+        y += clock_size * 0.95;
+        greeting_y = y + 6.0;
+        y = greeting_y + 24.0;
+        search_y = y + search_gap;
+    } else {
+        // Nothing above the search bar but the chip, when it shows.
+        clock_y = y;
+        greeting_y = y;
+        if show.chip {
+            y += 38.0;
+        }
+        search_y = y + search_gap;
     }
-    let clock_y = y;
-    y += clock_size * 0.95;
-    let greeting_y = y + 6.0;
-    y = greeting_y + 24.0;
-    let search_y = y + search_gap;
     y = search_y + search_h;
-    let limit = h - pad_bottom;
+    let limit = h - pad_bottom - FOOT_ROOM;
 
     // The shortcut tiles: one or two rows, as many as fit.
     let tile_cols = (((content_w + TILE_GAP) / (TILE_W + TILE_GAP)).floor() as usize).max(1);
@@ -652,7 +967,9 @@ pub fn layout(w: f32, h: f32, sites: usize, reading: usize, closed: usize) -> La
     let (shelf, reading_rows, closed_rows, shelf_h) = chosen.unwrap_or((Shelf::Hidden, 0, 0, 0.0));
     Layout {
         pad_x,
+        pad_r,
         content_w,
+        show_clock: show.clock,
         compact: w < 620.0,
         top_y,
         show_date,
@@ -670,6 +987,7 @@ pub fn layout(w: f32, h: f32, sites: usize, reading: usize, closed: usize) -> La
         shelf_h,
         reading_rows,
         closed_rows,
+        foot_y: h - pad_bottom - FOOT_H,
     }
 }
 
@@ -824,7 +1142,14 @@ mod tests {
 
     #[test]
     fn a_normal_window_shows_every_card() {
-        let v = view(WindowKind::Normal, &data(), &[], 1_100_000, 0);
+        let v = view(
+            WindowKind::Normal,
+            &data(),
+            &[],
+            1_100_000,
+            0,
+            &Prefs::default(),
+        );
         assert_eq!(v.sites.len(), 2);
         assert_eq!(v.sites[0].label, "github.com");
         assert_eq!(v.sites[0].letter, "G");
@@ -841,7 +1166,7 @@ mod tests {
     #[test]
     fn private_and_protected_windows_only_show_clock_greeting_search_and_shortcuts() {
         for kind in [WindowKind::Private, WindowKind::Protected] {
-            let v = view(kind, &data(), &[], 1_100_000, 0);
+            let v = view(kind, &data(), &[], 1_100_000, 0, &Prefs::default());
             assert_eq!(v.sites.len(), 2, "{kind:?}");
             assert!(v.reading.is_empty(), "{kind:?}");
             assert!(v.closed.is_empty(), "{kind:?}");
@@ -868,7 +1193,7 @@ mod tests {
     fn empty_columns_are_hidden_and_the_other_takes_the_shelf() {
         let mut d = data();
         let l = |d: &NewTabData| {
-            let v = view(WindowKind::Normal, d, &[], 0, 0);
+            let v = view(WindowKind::Normal, d, &[], 0, 0, &Prefs::default());
             layout(
                 1200.0,
                 800.0,
@@ -958,7 +1283,7 @@ mod tests {
         let mut open = tab("https://www.github.com/rust");
         open.favicon = Some(icon.clone());
         let tabs = [tab(""), open];
-        let v = view(WindowKind::Normal, &data(), &tabs, 0, 0);
+        let v = view(WindowKind::Normal, &data(), &tabs, 0, 0, &Prefs::default());
         assert_eq!(v.sites[0].favicon, Some(icon));
         assert_eq!(v.sites[1].favicon, None);
     }
@@ -1005,6 +1330,13 @@ mod tests {
         } else {
             assert_eq!(l.shelf_h, 0.0);
         }
+        let last = if l.shelf == Shelf::Hidden {
+            bottom
+        } else {
+            l.shelf_y + l.shelf_h
+        };
+        assert!(last + 12.0 <= l.foot_y + 0.01, "{at}: Customize button");
+        assert!(l.foot_y + FOOT_H <= h, "{at}: Customize button inside");
     }
 
     #[test]
@@ -1054,5 +1386,231 @@ mod tests {
         let l = layout(520.0, 900.0, 4, 4, 4);
         assert_eq!(l.shelf, Shelf::Stacked);
         assert!(l.reading_rows >= 1 && l.closed_rows >= 1);
+    }
+
+    fn off(f: impl FnOnce(&mut Prefs)) -> Prefs {
+        let mut p = Prefs::default();
+        f(&mut p);
+        p
+    }
+
+    #[test]
+    fn a_card_switched_off_is_absent_from_a_normal_window() {
+        let d = data();
+        let at = |p: &Prefs| view(WindowKind::Normal, &d, &[], 1_100_000, 0, p);
+        assert!(at(&off(|p| p.shortcuts = false)).sites.is_empty());
+        assert!(at(&off(|p| p.reading = false)).reading.is_empty());
+        assert!(!at(&off(|p| p.reading = false)).closed.is_empty());
+        assert!(at(&off(|p| p.closed = false)).closed.is_empty());
+        assert!(!at(&off(|p| p.closed = false)).reading.is_empty());
+        assert_eq!(at(&off(|p| p.blocked = false)).blocked, 0);
+        // The others stay.
+        let v = at(&off(|p| p.shortcuts = false));
+        assert_eq!((v.reading.len(), v.closed.len(), v.blocked), (1, 1, 1284));
+        // All off: only the clock is left.
+        let v = at(&off(|p| {
+            p.shortcuts = false;
+            p.reading = false;
+            p.closed = false;
+            p.blocked = false;
+        }));
+        assert!(v.sites.is_empty() && v.reading.is_empty() && v.closed.is_empty());
+        assert_eq!(v.blocked, 0);
+    }
+
+    #[test]
+    fn private_and_protected_rules_win_over_the_switches() {
+        let d = data();
+        let on = Prefs::default();
+        for kind in [WindowKind::Private, WindowKind::Protected] {
+            let v = view(kind, &d, &[], 1_100_000, 0, &on);
+            assert!(v.reading.is_empty() && v.closed.is_empty() && v.blocked == 0);
+            assert_eq!(v.sites.len(), 2);
+            // A switch that is off removes the shortcuts there too.
+            let v = view(kind, &d, &[], 1_100_000, 0, &off(|p| p.shortcuts = false));
+            assert!(v.sites.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_layout_reflows_without_the_cards_that_are_off() {
+        let all = layout(1200.0, 800.0, 8, 4, 4);
+        let no_tiles = layout(1200.0, 800.0, 0, 4, 4);
+        assert_eq!(no_tiles.tiles, 0);
+        assert!(
+            no_tiles.shelf_h > 0.0 && no_tiles.shelf_y >= no_tiles.search_y + no_tiles.search_h
+        );
+        let no_shelf = layout(1200.0, 800.0, 8, 0, 0);
+        assert_eq!(no_shelf.shelf, Shelf::Hidden);
+        assert_eq!(no_shelf.tiles, all.tiles);
+        let no_clock = layout_with(
+            1200.0,
+            800.0,
+            8,
+            4,
+            4,
+            Show {
+                clock: false,
+                ..Show::default()
+            },
+        );
+        assert!(!no_clock.show_clock && !no_clock.show_date);
+        assert!(no_clock.search_y < all.search_y);
+        let chip = layout_with(
+            1200.0,
+            800.0,
+            0,
+            0,
+            0,
+            Show {
+                clock: false,
+                chip: true,
+                reserve_right: 0.0,
+            },
+        );
+        assert!(chip.search_y >= chip.top_y + 38.0, "search clears the chip");
+    }
+
+    #[test]
+    fn the_sheet_keeps_a_strip_free_and_nothing_overflows() {
+        for (w, h) in [(760.0, 302.0), (900.0, 500.0), (1400.0, 900.0)] {
+            let l = layout_with(
+                w,
+                h,
+                8,
+                4,
+                4,
+                Show {
+                    reserve_right: SHEET_RESERVE,
+                    ..Show::default()
+                },
+            );
+            assert!(l.pad_x + l.content_w + l.pad_r <= w + 0.01, "{w}x{h}");
+            assert!(l.pad_r >= SHEET_RESERVE, "{w}x{h}");
+            assert!(l.search_y + l.search_h <= h, "{w}x{h}");
+            assert!(l.search_w <= l.content_w + 0.01, "{w}x{h}");
+        }
+        let plain = layout(1400.0, 900.0, 8, 4, 4);
+        assert_eq!(plain.pad_r, plain.pad_x);
+    }
+
+    fn exists_only(path: &'static str) -> impl Fn(&Path) -> bool {
+        move |p| p == Path::new(path)
+    }
+
+    #[test]
+    fn the_wallpaper_value_reads_auto_presets_paths_and_a_missing_file_as_auto() {
+        let none = |_: &Path| false;
+        assert_eq!(Wallpaper::parse("auto", &none), Wallpaper::Auto);
+        assert_eq!(Wallpaper::parse("", &none), Wallpaper::Auto);
+        assert_eq!(Wallpaper::parse("dusk", &none), Wallpaper::Dusk);
+        assert_eq!(Wallpaper::parse("Daylight", &none), Wallpaper::Daylight);
+        assert_eq!(Wallpaper::parse("deep-sea", &none), Wallpaper::DeepSea);
+        assert_eq!(Wallpaper::parse("sunset", &none), Wallpaper::Sunset);
+        assert_eq!(Wallpaper::parse("mist", &none), Wallpaper::Mist);
+        assert_eq!(Wallpaper::parse("nonsense", &none), Wallpaper::Auto);
+        let here = exists_only("/data/newtab-wallpaper.png");
+        assert_eq!(
+            Wallpaper::parse("/data/newtab-wallpaper.png", &here),
+            Wallpaper::Image(PathBuf::from("/data/newtab-wallpaper.png"))
+        );
+        // The file is gone: auto. A relative path is never an image.
+        assert_eq!(Wallpaper::parse("/data/other.png", &here), Wallpaper::Auto);
+        assert_eq!(Wallpaper::parse("wall.png", &|_| true), Wallpaper::Auto);
+        assert_eq!(Wallpaper::Sunset.setting(), "sunset");
+        assert_eq!(
+            Wallpaper::Image(PathBuf::from("/a/b.png")).setting(),
+            "/a/b.png"
+        );
+    }
+
+    #[test]
+    fn the_wallpaper_picks_its_swatch_tone_and_dunes() {
+        assert_eq!(Wallpaper::Auto.swatch(true), "dusk");
+        assert_eq!(Wallpaper::Auto.swatch(false), "daylight");
+        assert_eq!(Wallpaper::Mist.swatch(true), "mist");
+        assert_eq!(
+            Wallpaper::Image(PathBuf::from("/x.png")).swatch(true),
+            "image"
+        );
+        assert!(Wallpaper::Auto.dark_tone(true) && !Wallpaper::Auto.dark_tone(false));
+        assert!(Wallpaper::DeepSea.dark_tone(false) && Wallpaper::Sunset.dark_tone(false));
+        assert!(!Wallpaper::Mist.dark_tone(true) && !Wallpaper::Daylight.dark_tone(true));
+        assert!(Wallpaper::Auto.dark_dunes(true) && !Wallpaper::Auto.dark_dunes(false));
+        assert!(Wallpaper::Dusk.dark_dunes(false) && !Wallpaper::Daylight.dark_dunes(true));
+        assert!(Wallpaper::Dusk.gradient().is_none() && Wallpaper::Mist.gradient().is_some());
+    }
+
+    #[test]
+    fn the_glass_level_maps_to_clear_the_default_look_and_frosted() {
+        assert!((glass_alpha(0, true) - GLASS_CLEAR).abs() < 1e-6);
+        assert!((glass_alpha(0, false) - GLASS_CLEAR).abs() < 1e-6);
+        assert!((glass_alpha(GLASS_DEFAULT, true) - 0.36).abs() < 1e-6);
+        assert!((glass_alpha(GLASS_DEFAULT, false) - 0.46).abs() < 1e-6);
+        assert!((glass_alpha(100, true) - GLASS_FROSTED).abs() < 1e-6);
+        assert!((glass_alpha(100, false) - GLASS_FROSTED).abs() < 1e-6);
+        // Beyond the range is the end; the map only ever rises.
+        assert!((glass_alpha(255, true) - GLASS_FROSTED).abs() < 1e-6);
+        let mut last = 0.0;
+        for level in 0..=100 {
+            let a = glass_alpha(level, true);
+            assert!(a >= last);
+            last = a;
+        }
+        assert!((sheet_alpha(0) - 0.55).abs() < 1e-6);
+        assert!((sheet_alpha(100) - 0.95).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_preferences_read_from_setting_values() {
+        let defaults = Prefs::from_values(&|_| String::new());
+        assert_eq!(defaults, Prefs::default());
+        let values = |k: &str| {
+            match k {
+                "appearance.mode" => "dark",
+                "newtab.wallpaper" => "mist",
+                "newtab.glass" => "80",
+                "newtab.show_clock" => "off",
+                "newtab.show_blocked" => "off",
+                _ => "",
+            }
+            .to_owned()
+        };
+        let p = Prefs::from_values(&values);
+        assert_eq!(p.mode_id(), "dark");
+        assert_eq!(p.wallpaper, Wallpaper::Mist);
+        assert_eq!(p.glass, 80);
+        assert!(!p.clock && !p.blocked && p.shortcuts && p.reading && p.closed);
+        // Unusable values fall back.
+        let bad = |k: &str| {
+            match k {
+                "newtab.glass" => "300",
+                "appearance.mode" => "sepia",
+                "newtab.wallpaper" => "/no/such/file.png",
+                _ => "",
+            }
+            .to_owned()
+        };
+        let p = Prefs::from_values(&bad);
+        assert_eq!((p.glass, p.mode_id()), (GLASS_DEFAULT, "auto"));
+        assert_eq!(p.wallpaper, Wallpaper::Auto);
+    }
+
+    #[test]
+    fn a_chosen_image_is_limited_in_size_and_type() {
+        assert!(wallpaper_size_ok(1));
+        assert!(wallpaper_size_ok(WALLPAPER_MAX_BYTES));
+        assert!(!wallpaper_size_ok(WALLPAPER_MAX_BYTES + 1));
+        assert!(!wallpaper_size_ok(0));
+        let name = |p: &str| wallpaper_file_name(Path::new(p));
+        assert_eq!(
+            name("/a/Photo.PNG").as_deref(),
+            Some("newtab-wallpaper.png")
+        );
+        assert_eq!(name("/a/b.jpeg").as_deref(), Some("newtab-wallpaper.jpeg"));
+        assert_eq!(name("/a/b.webp").as_deref(), Some("newtab-wallpaper.webp"));
+        assert_eq!(name("/a/b.HEIC").as_deref(), Some("newtab-wallpaper.jpg"));
+        assert_eq!(name("/a/b.gif"), None);
+        assert_eq!(name("/a/noext"), None);
     }
 }

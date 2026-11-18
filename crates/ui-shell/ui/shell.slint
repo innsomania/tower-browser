@@ -1967,6 +1967,36 @@ export component ShellWindow inherits Window {
     // area while the active tab is blank; the native page view is hidden then.
     in property <bool> newtab-visible: false;
     in property <bool> newtab-dark: true;
+    // The Customize sheet and the page's look (ui/newtab.slint, values from src/newtab.rs).
+    in-out property <bool> newtab-sheet-open: false;
+    in property <bool> newtab-tone-dark: true;
+    in property <float> newtab-glass-alpha: 0.36;
+    in property <float> newtab-sheet-alpha: 0.75;
+    in property <int> newtab-wall-kind: 0;
+    in property <color> newtab-wall-from: #0f2027;
+    in property <color> newtab-wall-to: #2c5364;
+    in property <image> newtab-wall-image;
+    in property <string> newtab-wall-selected: "dusk";
+    in property <string> newtab-wall-note;
+    in property <string> newtab-mode: "auto";
+    in property <int> newtab-glass: 50;
+    in property <bool> newtab-show-clock: true;
+    in property <bool> newtab-show-shortcuts: true;
+    in property <bool> newtab-show-reading: true;
+    in property <bool> newtab-show-closed: true;
+    in property <bool> newtab-show-blocked: true;
+    in property <length> newtab-pad-r: 64px;
+    in property <length> newtab-foot-y: 0px;
+    callback newtab-pick-wall(string);
+    callback newtab-pick-image();
+    callback newtab-set-mode(string);
+    callback newtab-glass-preview(int);
+    callback newtab-glass-set(int);
+    callback newtab-toggle(int);
+    // Raised from a worker thread when the chosen image was copied (its path) or refused.
+    callback newtab-image-copied(string);
+    callback newtab-image-refused(string);
+    changed newtab-sheet-open => { root.newtab-resized(); }
     in property <string> newtab-clock;
     in property <string> newtab-date;
     in property <string> newtab-greeting;
@@ -2193,6 +2223,10 @@ export component ShellWindow inherits Window {
                 root.dismiss-pop();
                 return accept;
             }
+            if (event.text == Key.Escape && root.newtab-sheet-open && !root.editing && !root.menu-open) {
+                root.newtab-sheet-open = false;
+                return accept;
+            }
             if (event.text == Key.Escape && root.editing) {
                 root.edit-end();
                 fs.focus();
@@ -2263,6 +2297,31 @@ export component ShellWindow inherits Window {
             height: root.newtab-h;
             visible: root.newtab-visible;
             dark: root.newtab-dark;
+            tone-dark: root.newtab-tone-dark;
+            glass-alpha: root.newtab-glass-alpha;
+            sheet-alpha: root.newtab-sheet-alpha;
+            wall-kind: root.newtab-wall-kind;
+            wall-from: root.newtab-wall-from;
+            wall-to: root.newtab-wall-to;
+            wall-image: root.newtab-wall-image;
+            wall-selected: root.newtab-wall-selected;
+            wall-note: root.newtab-wall-note;
+            mode: root.newtab-mode;
+            glass-level: root.newtab-glass;
+            show-clock: root.newtab-show-clock;
+            show-shortcuts: root.newtab-show-shortcuts;
+            show-reading: root.newtab-show-reading;
+            show-closed: root.newtab-show-closed;
+            show-blocked: root.newtab-show-blocked;
+            sheet-open <=> root.newtab-sheet-open;
+            pad-r: root.newtab-pad-r;
+            foot-y: root.newtab-foot-y;
+            pick-wall(id) => { root.newtab-pick-wall(id); }
+            pick-image => { root.newtab-pick-image(); }
+            set-mode(id) => { root.newtab-set-mode(id); }
+            glass-preview(v) => { root.newtab-glass-preview(v); }
+            glass-set(v) => { root.newtab-glass-set(v); }
+            toggle(i) => { root.newtab-toggle(i); }
             clock: root.newtab-clock;
             date: root.newtab-date;
             greeting: root.newtab-greeting;
