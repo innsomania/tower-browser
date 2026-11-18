@@ -336,6 +336,11 @@ pub(crate) enum Request {
     BlockedCounts {
         reply: Reply<(u64, Vec<(TabId, u64)>)>,
     },
+    ShieldInfo {
+        tab: TabId,
+        top: usize,
+        reply: Reply<crate::ShieldInfo>,
+    },
     UpdateFilters {
         force: bool,
         reply: Reply<UpdateReport>,
@@ -1591,6 +1596,9 @@ impl Actor {
                     .collect();
                 let _ = reply.send(Ok((self.privacy.blocked_total(), per_tab)));
             }
+            Request::ShieldInfo { tab, top, reply } => {
+                let _ = reply.send(self.shield_info(tab, top));
+            }
             Request::UpdateFilters { force, reply } => self.spawn_update(force, Some(reply)),
             Request::Downloads { limit, reply } => {
                 let _ = reply.send(self.download_infos(limit));
@@ -1672,6 +1680,43 @@ impl Actor {
             }
         }
         Ok(())
+    }
+
+    /// What the shield popover shows for `tab`. Counts are read from the engine
+    /// without changing them. The mode is the effective one for the tab's host:
+    /// `site_override` when the exact host has its own entry, `inherited_override`
+    /// when only a parent domain does. Pages without a host (`about:`, `file:`,
+    /// `data:`) have no host and no mode.
+    fn shield_info(&self, tab: TabId, top: usize) -> Result<crate::ShieldInfo, AppError> {
+        let protected = self.windows.is_protected_view(tab.view());
+        let url = self
+            .windows
+            .tab(tab)
+            .ok_or(TabError::UnknownTab(tab))?
+            .url
+            .clone();
+        let host = zoom::host_of(&url);
+        let (mut site_override, mut inherited_override, mut mode) = (false, false, None);
+        if let Some(h) = &host {
+            mode = Some(self.privacy.site_mode(h));
+            site_override = self.privacy_sites.contains_key(h);
+            inherited_override = !site_override
+                && h.match_indices('.').any(|(i, _)| {
+                    let parent = &h[i + 1..];
+                    !parent.is_empty() && self.privacy_sites.contains_key(parent)
+                });
+        }
+        Ok(crate::ShieldInfo {
+            host,
+            protected,
+            blocked_page: self.privacy.blocked_for(tab.view()),
+            blocked_total: self.privacy.blocked_total(),
+            top: self.privacy.top_blocked_for(tab.view(), top),
+            mode,
+            default_mode: self.privacy_default,
+            site_override,
+            inherited_override,
+        })
     }
 
     fn clear_privacy(&mut self, host: &str) -> Result<(), AppError> {

@@ -34,6 +34,13 @@
 //!   click on a site group's tile lists its tabs (✕ per row), a click on the
 //!   "+N" tile lists the collapsed groups ([`PopMode::Groups`]); the rows
 //!   come from the view model ([`crate::view_model::GroupListRow`]);
+//! * the shield popover ([`ShieldView`], [`shield_view`], [`mode_action`],
+//!   [`ModeAction`]): the shield icon in the right pill opens the blocked
+//!   counts of the page and the browser, the most blocked domains and this
+//!   site's privacy mode ([`PopMode::Shield`]). The data is read on the worker
+//!   ([`Request::Shield`] / [`Reply::Shield`]) when it opens and again about
+//!   every 500 ms while it is open, and a mode pick runs there too
+//!   ([`Request::SetSiteMode`]: store, then reload the tab);
 //! * the panel sizes ([`layout`]) the native host and the tests share;
 //! * the worker ([`spawn_worker`]) that talks to app-core on the core thread,
 //!   never on the UI thread. It polls the downloads about every 500 ms while
@@ -44,7 +51,7 @@
 //! ([`history_available`], [`downloads_available`]); their panels only show a
 //! note ([`PRIVATE_HISTORY_NOTE`], [`PRIVATE_DOWNLOADS_NOTE`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
@@ -52,7 +59,8 @@ use std::time::Duration;
 
 use app_core::{
     AppError, BrowserHandle, DownloadInfo, DownloadState, HistoryEntry, HistoryRange, ImportError,
-    ImportReport, ImportSource, ImportWhat, LoginEntry, PermissionKind, WindowId,
+    ImportReport, ImportSource, ImportWhat, LoginEntry, PermissionKind, PrivacyMode, ShieldInfo,
+    WindowId,
 };
 use tokio::sync::mpsc;
 
@@ -90,6 +98,9 @@ pub enum PopMode {
     /// The tabs of a site group (a click on its tile) or the groups the "+N"
     /// tile collapsed (a click on that tile), under the island.
     Groups,
+    /// The shield in the right pill: blocked counts, top blocked domains and
+    /// this site's privacy mode, under the shield.
+    Shield,
 }
 
 /// The open group list: which list, and the row the keyboard selected.
@@ -155,6 +166,180 @@ pub fn groups_title(kind: &GroupListKind) -> String {
 #[must_use]
 pub fn groups_stay_open(rows: usize) -> bool {
     rows > 0
+}
+
+// ------------------------------------------------------------------ shield
+
+/// How many blocked domains the shield popover lists.
+pub const SHIELD_TOP_DOMAINS: usize = 5;
+/// Shown when no request was blocked on the page.
+pub const SHIELD_EMPTY: &str = "Nothing blocked on this page yet";
+/// Why the mode picker is off on a page without a host.
+pub const SHIELD_NO_HOST_NOTE: &str = "Not available for this page";
+/// Why the mode picker is off in a protected window.
+pub const SHIELD_PROTECTED_NOTE: &str = "Fixed in protected windows";
+/// Said under the picker after a mode was picked (the page reloads).
+pub const SHIELD_RELOAD_HINT: &str = "Page reloaded to apply the new mode";
+/// Said under the picker while the page can still use its old mode.
+pub const SHIELD_PICK_HINT: &str = "The page reloads to apply a new mode";
+
+/// What a pick in the mode picker does to the stored per-site setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeAction {
+    /// Remove the site's override: the default mode applies again.
+    Clear,
+    /// Store this mode for the site.
+    Set(PrivacyMode),
+}
+
+/// Why the mode picker is disabled for `info`, if it is: no host (new tab
+/// page, `about:`, `file:`) or a protected window (its policy is fixed).
+#[must_use]
+pub fn picker_disabled_reason(info: &ShieldInfo) -> Option<&'static str> {
+    if info.protected {
+        Some(SHIELD_PROTECTED_NOTE)
+    } else if info.host.is_none() {
+        Some(SHIELD_NO_HOST_NOTE)
+    } else {
+        None
+    }
+}
+
+/// What picking `picked` does for the site of `info`; `None` when nothing
+/// should happen (the picker is disabled, or the site already has that mode).
+///
+/// Picking the default mode removes the site's override ([`ModeAction::Clear`])
+/// unless only a parent domain's override applies: removing the site's own
+/// (missing) override would change nothing, so the default is stored for the
+/// site instead.
+#[must_use]
+pub fn mode_action(info: &ShieldInfo, picked: PrivacyMode) -> Option<ModeAction> {
+    if picker_disabled_reason(info).is_some() {
+        return None;
+    }
+    let redundant_override = info.site_override && picked == info.default_mode;
+    if info.mode == Some(picked) && !redundant_override {
+        return None;
+    }
+    if picked == info.default_mode && !info.inherited_override {
+        Some(ModeAction::Clear)
+    } else {
+        Some(ModeAction::Set(picked))
+    }
+}
+
+/// One listed blocked domain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShieldDomainRow {
+    /// The request host.
+    pub domain: String,
+    /// How many requests were blocked, as text.
+    pub count: String,
+}
+
+/// One segment of the mode picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShieldModeButton {
+    /// "Strict", "Balanced" or "Off".
+    pub label: &'static str,
+    /// The site's current mode.
+    pub selected: bool,
+    /// Whether a click does anything.
+    pub enabled: bool,
+}
+
+/// Everything the shield popover shows, ready for the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShieldView {
+    /// The site (or "This page" without a host).
+    pub title: String,
+    /// "Blocked on this page: N".
+    pub page_line: String,
+    /// "Total blocked: N".
+    pub total_line: String,
+    /// The most blocked domains (at most [`SHIELD_TOP_DOMAINS`]).
+    pub domains: Vec<ShieldDomainRow>,
+    /// The empty-state line when `domains` is empty (and the data is here).
+    pub empty_text: String,
+    /// Strict, Balanced, Off.
+    pub modes: [ShieldModeButton; 3],
+    /// Why the picker is off, or the "reloads" hint, or empty.
+    pub note: String,
+}
+
+/// A number with thousands separators ("12 345").
+#[must_use]
+pub fn count_text(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The popover's content: `info` is `None` until the worker answered (zero
+/// counts, picker off). `changed` says a mode was just picked.
+#[must_use]
+pub fn shield_view(info: Option<&ShieldInfo>, changed: bool) -> ShieldView {
+    let labels = [
+        ("Strict", PrivacyMode::Strict),
+        ("Balanced", PrivacyMode::Balanced),
+        ("Off", PrivacyMode::Off),
+    ];
+    let Some(info) = info else {
+        return ShieldView {
+            title: "Shield".to_owned(),
+            page_line: "Blocked on this page: …".to_owned(),
+            total_line: "Total blocked: …".to_owned(),
+            domains: Vec::new(),
+            empty_text: String::new(),
+            modes: labels.map(|(label, _)| ShieldModeButton {
+                label,
+                selected: false,
+                enabled: false,
+            }),
+            note: String::new(),
+        };
+    };
+    let reason = picker_disabled_reason(info);
+    let note = match reason {
+        Some(reason) => reason,
+        None if changed => SHIELD_RELOAD_HINT,
+        None => SHIELD_PICK_HINT,
+    };
+    ShieldView {
+        title: info
+            .host
+            .as_deref()
+            .map_or_else(|| "This page".to_owned(), short_host),
+        page_line: format!("Blocked on this page: {}", count_text(info.blocked_page)),
+        total_line: format!("Total blocked: {}", count_text(info.blocked_total)),
+        domains: info
+            .top
+            .iter()
+            .take(SHIELD_TOP_DOMAINS)
+            .map(|(domain, n)| ShieldDomainRow {
+                domain: domain.clone(),
+                count: count_text(*n),
+            })
+            .collect(),
+        empty_text: SHIELD_EMPTY.to_owned(),
+        modes: labels.map(|(label, mode)| ShieldModeButton {
+            label,
+            selected: info.mode == Some(mode),
+            enabled: reason.is_none(),
+        }),
+        note: note.to_owned(),
+    }
+}
+
+/// The host without a leading "www.".
+fn short_host(host: &str) -> String {
+    host.strip_prefix("www.").unwrap_or(host).to_owned()
 }
 
 /// Whether a window lists the history (not private, not protected).
@@ -353,6 +538,28 @@ pub mod layout {
     pub const GROUPS_VISIBLE: usize = 8;
     /// Padding under the group list.
     pub const GROUPS_PAD_BOTTOM: f64 = 8.0;
+    /// Width of the shield popover.
+    pub const SHIELD_WIDTH: f64 = 320.0;
+    /// Distance of the shield popover from the window's top edge.
+    pub const SHIELD_TOP: f64 = 56.0;
+    /// Distance of the shield popover from the window's right edge.
+    pub const SHIELD_RIGHT: f64 = 14.0;
+    /// Header (the site) of the shield popover.
+    pub const SHIELD_HEADER: f64 = 46.0;
+    /// The two count lines.
+    pub const SHIELD_STATS: f64 = 48.0;
+    /// The "Most blocked" label.
+    pub const SHIELD_SECTION: f64 = 28.0;
+    /// One listed domain (the empty-state line is one row too).
+    pub const SHIELD_DOMAIN_ROW: f64 = 26.0;
+    /// The mode label and its three segments.
+    pub const SHIELD_MODES: f64 = 68.0;
+    /// The hint line under the picker.
+    pub const SHIELD_NOTE: f64 = 26.0;
+    /// The "Privacy settings…" row.
+    pub const SHIELD_LINK: f64 = 40.0;
+    /// Padding under the shield popover.
+    pub const SHIELD_PAD_BOTTOM: f64 = 8.0;
     /// History panel's widest width.
     pub const HISTORY_MAX_WIDTH: f64 = 640.0;
     /// Distance of the history panel from the window's top edge.
@@ -406,6 +613,23 @@ pub mod layout {
                     top: MENU_TOP,
                     width,
                     height: MENU_HEADER + rows as f64 * MENU_ROW + MENU_PAD_BOTTOM,
+                }
+            }
+            PopMode::Shield => {
+                let width = SHIELD_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
+                let domains = rows.clamp(1, super::SHIELD_TOP_DOMAINS) as f64;
+                Frame {
+                    left: (win_w - SHIELD_RIGHT - width).max(0.0),
+                    top: SHIELD_TOP,
+                    width,
+                    height: SHIELD_HEADER
+                        + SHIELD_STATS
+                        + SHIELD_SECTION
+                        + domains * SHIELD_DOMAIN_ROW
+                        + SHIELD_MODES
+                        + SHIELD_NOTE
+                        + SHIELD_LINK
+                        + SHIELD_PAD_BOTTOM,
                 }
             }
             PopMode::Groups => {
@@ -1307,6 +1531,21 @@ pub enum Request {
         /// The tab's address.
         url: String,
     },
+    /// Start (`Some(tab)`) or stop (`None`) showing the shield data of `tab`:
+    /// answered at once with [`Reply::Shield`] to the asking window, and again
+    /// whenever it changes (checked about every 500 ms while it is watched).
+    Shield(Option<u64>),
+    /// Apply a pick of the shield's mode picker for `host`: store it, reload
+    /// the tab so the new mode applies, then answer with fresh
+    /// [`Reply::Shield`] data.
+    SetSiteMode {
+        /// The tab the shield belongs to (the one that reloads).
+        tab: u64,
+        /// The site the mode is for.
+        host: String,
+        /// What to store.
+        action: ModeAction,
+    },
     /// Which browsers can be imported from (the dots menu opened); answered
     /// with [`Reply::ImportSources`] to the asking window.
     ImportSources,
@@ -1348,6 +1587,13 @@ pub enum Reply {
         /// The saved user names, never the passwords.
         entries: Vec<LoginEntry>,
     },
+    /// The shield data of a tab (only to the window that watches it).
+    Shield {
+        /// The tab's id, as asked.
+        tab: u64,
+        /// What the popover shows.
+        info: ShieldInfo,
+    },
     /// The browsers found on this Mac (only to the window that asked).
     ImportSources(Vec<ImportSource>),
     /// An import ended (only to the window that asked).
@@ -1388,6 +1634,8 @@ pub fn spawn_worker(
         let mut visible: BTreeSet<WindowId> = BTreeSet::new();
         let mut live = false;
         let mut last: Option<Vec<DownloadInfo>> = None;
+        // The shield popovers that are open: the tab each shows and the last data sent.
+        let mut shields: BTreeMap<WindowId, (u64, Option<ShieldInfo>)> = BTreeMap::new();
         loop {
             let wait = if live || !visible.is_empty() {
                 POLL
@@ -1420,6 +1668,36 @@ pub fn spawn_worker(
                         let view = app_core::TabId(tab).view();
                         let entries = handle.logins_for(view, &url).await.unwrap_or_default();
                         sink(Some(window), Reply::Logins { tab, url, entries });
+                        continue;
+                    }
+                    Request::Shield(None) => {
+                        shields.remove(&window);
+                        continue;
+                    }
+                    Request::Shield(Some(tab)) => {
+                        shields.insert(window, (tab, None));
+                        send_shield(&handle, &sink, &mut shields, window).await;
+                        continue;
+                    }
+                    Request::SetSiteMode { tab, host, action } => {
+                        let done = match action {
+                            ModeAction::Clear => handle.clear_privacy_mode(&host).await,
+                            ModeAction::Set(mode) => {
+                                handle.set_privacy_mode(Some(&host), mode).await
+                            }
+                        };
+                        match done {
+                            Ok(()) => {
+                                if let Err(err) = handle.reload(app_core::TabId(tab)).await {
+                                    eprintln!("oxira: reload after a privacy change failed: {err}");
+                                }
+                            }
+                            Err(err) => eprintln!("oxira: changing the privacy mode failed: {err}"),
+                        }
+                        if let Some(entry) = shields.get_mut(&window) {
+                            entry.1 = None;
+                        }
+                        send_shield(&handle, &sink, &mut shields, window).await;
                         continue;
                     }
                     Request::ImportSources => {
@@ -1484,6 +1762,10 @@ pub fn spawn_worker(
                 },
                 Err(_) => {}
             }
+            let watching: Vec<WindowId> = shields.keys().copied().collect();
+            for window in watching {
+                send_shield(&handle, &sink, &mut shields, window).await;
+            }
             match handle.downloads(DOWNLOAD_LIMIT).await {
                 Ok(list) => {
                     live = any_live(&list);
@@ -1497,6 +1779,30 @@ pub fn spawn_worker(
         }
     });
     RequestSender { tx }
+}
+
+/// Reads the shield data of the tab `window` watches and sends it when it
+/// differs from what was sent last. A tab that is gone sends nothing (the
+/// window closes the popover when its tab changes).
+async fn send_shield(
+    handle: &BrowserHandle,
+    sink: &impl Fn(Option<WindowId>, Reply),
+    shields: &mut BTreeMap<WindowId, (u64, Option<ShieldInfo>)>,
+    window: WindowId,
+) {
+    let Some((tab, last)) = shields.get_mut(&window) else {
+        return;
+    };
+    let Ok(info) = handle
+        .shield_info(app_core::TabId(*tab), SHIELD_TOP_DOMAINS)
+        .await
+    else {
+        return;
+    };
+    if last.as_ref() != Some(&info) {
+        *last = Some(info.clone());
+        sink(Some(window), Reply::Shield { tab: *tab, info });
+    }
 }
 
 #[cfg(test)]
@@ -2336,5 +2642,160 @@ mod group_list_tests {
         assert!(small.top + small.height <= 260.0);
         assert_eq!(small.width, 260.0);
         assert_eq!(small.left, 20.0);
+    }
+
+    fn shield(host: Option<&str>) -> ShieldInfo {
+        ShieldInfo {
+            host: host.map(str::to_owned),
+            protected: false,
+            blocked_page: 12,
+            blocked_total: 12_345,
+            top: vec![("ads.example".to_owned(), 9), ("t.example".to_owned(), 3)],
+            mode: host.map(|_| PrivacyMode::Balanced),
+            default_mode: PrivacyMode::Balanced,
+            site_override: false,
+            inherited_override: false,
+        }
+    }
+
+    #[test]
+    fn shield_counts_have_separators() {
+        assert_eq!(count_text(0), "0");
+        assert_eq!(count_text(999), "999");
+        assert_eq!(count_text(1000), "1 000");
+        assert_eq!(count_text(1_234_567), "1 234 567");
+    }
+
+    #[test]
+    fn shield_view_rows_and_lines() {
+        let v = shield_view(Some(&shield(Some("www.news.test"))), false);
+        assert_eq!(v.title, "news.test");
+        assert_eq!(v.page_line, "Blocked on this page: 12");
+        assert_eq!(v.total_line, "Total blocked: 12 345");
+        assert_eq!(
+            v.domains,
+            [
+                ShieldDomainRow {
+                    domain: "ads.example".into(),
+                    count: "9".into()
+                },
+                ShieldDomainRow {
+                    domain: "t.example".into(),
+                    count: "3".into()
+                }
+            ]
+        );
+        let selected: Vec<_> = v.modes.iter().map(|m| m.selected).collect();
+        assert_eq!(selected, [false, true, false]);
+        assert!(v.modes.iter().all(|m| m.enabled));
+        assert_eq!(v.note, SHIELD_PICK_HINT);
+        assert_eq!(
+            shield_view(Some(&shield(Some("a.test"))), true).note,
+            SHIELD_RELOAD_HINT
+        );
+    }
+
+    #[test]
+    fn shield_view_lists_at_most_five_domains() {
+        let mut info = shield(Some("a.test"));
+        info.top = (0..9).map(|i| (format!("d{i}.example"), 9 - i)).collect();
+        assert_eq!(
+            shield_view(Some(&info), false).domains.len(),
+            SHIELD_TOP_DOMAINS
+        );
+    }
+
+    #[test]
+    fn shield_view_before_data_has_nothing_enabled() {
+        let v = shield_view(None, false);
+        assert!(v.modes.iter().all(|m| !m.enabled && !m.selected));
+        assert!(v.domains.is_empty());
+    }
+
+    #[test]
+    fn shield_picker_is_off_without_host_and_in_protected_windows() {
+        let none = shield(None);
+        assert_eq!(picker_disabled_reason(&none), Some(SHIELD_NO_HOST_NOTE));
+        let v = shield_view(Some(&none), false);
+        assert!(v.modes.iter().all(|m| !m.enabled && !m.selected));
+        assert_eq!(v.title, "This page");
+        assert_eq!(v.note, SHIELD_NO_HOST_NOTE);
+        assert_eq!(mode_action(&none, PrivacyMode::Off), None);
+
+        let mut room = shield(Some("a.test"));
+        room.protected = true;
+        assert_eq!(picker_disabled_reason(&room), Some(SHIELD_PROTECTED_NOTE));
+        assert_eq!(mode_action(&room, PrivacyMode::Off), None);
+        // Counts still show.
+        assert_eq!(
+            shield_view(Some(&room), false).page_line,
+            "Blocked on this page: 12"
+        );
+        assert_eq!(picker_disabled_reason(&shield(Some("a.test"))), None);
+    }
+
+    #[test]
+    fn shield_mode_pick_maps_to_commands() {
+        let mut info = shield(Some("a.test"));
+        // The default mode is already in effect: nothing to do.
+        assert_eq!(mode_action(&info, PrivacyMode::Balanced), None);
+        assert_eq!(
+            mode_action(&info, PrivacyMode::Strict),
+            Some(ModeAction::Set(PrivacyMode::Strict))
+        );
+        assert_eq!(
+            mode_action(&info, PrivacyMode::Off),
+            Some(ModeAction::Set(PrivacyMode::Off))
+        );
+        // With an override, picking the default clears it.
+        info.mode = Some(PrivacyMode::Off);
+        info.site_override = true;
+        assert_eq!(
+            mode_action(&info, PrivacyMode::Balanced),
+            Some(ModeAction::Clear)
+        );
+        assert_eq!(mode_action(&info, PrivacyMode::Off), None);
+        assert_eq!(
+            mode_action(&info, PrivacyMode::Strict),
+            Some(ModeAction::Set(PrivacyMode::Strict))
+        );
+        // An override that equals the default is removed by picking it.
+        info.mode = Some(PrivacyMode::Balanced);
+        assert_eq!(
+            mode_action(&info, PrivacyMode::Balanced),
+            Some(ModeAction::Clear)
+        );
+        // A changed default: Strict is the default, so Strict clears.
+        let mut strict_default = shield(Some("a.test"));
+        strict_default.default_mode = PrivacyMode::Strict;
+        strict_default.mode = Some(PrivacyMode::Balanced);
+        strict_default.site_override = true;
+        assert_eq!(
+            mode_action(&strict_default, PrivacyMode::Strict),
+            Some(ModeAction::Clear)
+        );
+        // Only a parent domain has an override: the default is stored for the site.
+        let mut inherited = shield(Some("www.a.test"));
+        inherited.mode = Some(PrivacyMode::Off);
+        inherited.inherited_override = true;
+        assert_eq!(
+            mode_action(&inherited, PrivacyMode::Balanced),
+            Some(ModeAction::Set(PrivacyMode::Balanced))
+        );
+    }
+
+    #[test]
+    fn shield_height_follows_the_domain_rows() {
+        let empty = layout::frame(PopMode::Shield, 0, 1100.0, 760.0);
+        let one = layout::frame(PopMode::Shield, 1, 1100.0, 760.0);
+        let five = layout::frame(PopMode::Shield, SHIELD_TOP_DOMAINS, 1100.0, 760.0);
+        let many = layout::frame(PopMode::Shield, 50, 1100.0, 760.0);
+        assert_eq!(empty, one, "the empty line takes one row");
+        assert!((five.height - one.height - 4.0 * layout::SHIELD_DOMAIN_ROW).abs() < 1e-9);
+        assert_eq!(many, five, "at most five domains are listed");
+        assert!((one.left + one.width - (1100.0 - layout::SHIELD_RIGHT)).abs() < 1e-9);
+        assert_eq!(one.top, layout::SHIELD_TOP);
+        let narrow = layout::frame(PopMode::Shield, 3, 300.0, 400.0);
+        assert!(narrow.left >= 0.0 && narrow.left + narrow.width <= 300.0);
     }
 }

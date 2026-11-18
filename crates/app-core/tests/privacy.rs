@@ -321,3 +321,65 @@ async fn update_filters_swaps_rules_live_and_keeps_modes_and_counters() {
         PrivacyMode::Off
     );
 }
+
+#[tokio::test]
+async fn shield_info_reports_counts_top_hosts_and_mode() {
+    let dir = TempDir::new();
+    seed_filters(&dir, "||ads.example^\n||tracker.example^\n");
+    let (handle, _) = start(&dir).await;
+    let tab = handle.open_tab("https://news.test/", true).await.unwrap();
+
+    let info = handle.shield_info(tab, 5).await.unwrap();
+    assert_eq!(info.host.as_deref(), Some("news.test"));
+    assert!(!info.protected);
+    assert_eq!((info.blocked_page, info.blocked_total), (2, 2));
+    assert_eq!(
+        info.top,
+        [
+            ("ads.example".to_owned(), 1),
+            ("tracker.example".to_owned(), 1)
+        ]
+    );
+    assert_eq!(handle.shield_info(tab, 1).await.unwrap().top.len(), 1);
+    assert_eq!(info.mode, Some(PrivacyMode::Balanced));
+    assert_eq!(info.default_mode, PrivacyMode::Balanced);
+    assert!(!info.site_override && !info.inherited_override);
+
+    handle
+        .set_privacy_mode(Some("news.test"), PrivacyMode::Off)
+        .await
+        .unwrap();
+    let info = handle.shield_info(tab, 5).await.unwrap();
+    assert_eq!(info.mode, Some(PrivacyMode::Off));
+    assert!(info.site_override);
+
+    // A parent-domain override is inherited, not the site's own.
+    handle
+        .set_privacy_mode(Some("test"), PrivacyMode::Strict)
+        .await
+        .unwrap();
+    handle.clear_privacy_mode("news.test").await.unwrap();
+    let info = handle.shield_info(tab, 5).await.unwrap();
+    assert_eq!(info.mode, Some(PrivacyMode::Strict));
+    assert!(!info.site_override && info.inherited_override);
+
+    // Reload with the new mode resets the page counts and top hosts, not the total.
+    handle.reload(tab).await.unwrap();
+    let info = handle.shield_info(tab, 5).await.unwrap();
+    assert_eq!(info.blocked_page, 2);
+    assert!(info.blocked_total >= 2);
+}
+
+#[tokio::test]
+async fn shield_info_without_host_and_unknown_tab() {
+    let dir = TempDir::new();
+    let (handle, _) = start(&dir).await;
+    let tab = handle.open_tab("about:blank", true).await.unwrap();
+    let info = handle.shield_info(tab, 5).await.unwrap();
+    assert_eq!(info.host, None);
+    assert_eq!(info.mode, None);
+    assert!(info.top.is_empty());
+    let gone = handle.open_tab("about:blank", false).await.unwrap();
+    handle.close_tab(gone).await.unwrap();
+    assert!(handle.shield_info(gone, 5).await.is_err());
+}

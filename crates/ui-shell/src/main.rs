@@ -94,6 +94,16 @@
 //! collapsed groups (site name, tab count; a pick activates the group's last active tab, no ✕).
 //! It works in normal, private and protected windows (it lists this window's tabs only); full
 //! screen hides it like the other panels.
+//!
+//! The shield in the right pill opens the shield popover (`PopMode::Shield`) under it: the site, the
+//! requests blocked on this page and in total, the five most blocked domains (or "Nothing blocked on
+//! this page yet"), a Strict / Balanced / Off picker for this site and a "Privacy settings…" row
+//! that opens the settings window. The icon itself never shows a number. A pick stores the mode
+//! (the default mode clears the site's override), reloads the tab and says so in a hint line. The
+//! data is read on the panel worker when it opens and refreshed about every 500 ms while it is
+//! open. Pages without a host and protected windows show the counts with the picker off; private
+//! windows use the same per-site modes as normal ones. A second click, Esc or a click outside
+//! close it; full screen hides it like the other panels.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

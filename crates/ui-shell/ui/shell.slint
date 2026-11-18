@@ -569,6 +569,17 @@ component PopButton inherits Rectangle {
 }
 
 // A text button in a pill (the history panel's "Clear history…" and its choices).
+export struct ShieldDomainItem {
+    domain: string,
+    count: string,
+}
+
+export struct ShieldModeItem {
+    label: string,
+    selected: bool,
+    enabled: bool,
+}
+
 component PopChip inherits Rectangle {
     in property <string> label;
     in property <bool> strong: false;
@@ -595,7 +606,8 @@ component PopChip inherits Rectangle {
 // (mode 3, the key button's list), the dots menu (mode 4) and the permission
 // prompt (mode 5, "<site> wants to use your camera ...": Allow / Block and a
 // "remember" checkbox) and the group list (mode 6: the tabs of a site group
-// with a ✕ per row, or the groups the island's "+N" tile collapsed) panels: ONE borderless,
+// with a ✕ per row, or the groups the island's "+N" tile collapsed) and the
+// shield popover (mode 7: blocked counts, most blocked domains, the site's mode) panels: ONE borderless,
 // transparent window above the live page, hosted like the suggestion panel
 // (src/chrome_native.rs, `pop_install`) but taking the mouse and the keyboard
 // itself. The native host sizes it (`panels::layout`); content follows the
@@ -639,6 +651,16 @@ export component PopWindow inherits Window {
     in property <string> groups-title;
     in property <[GroupRowItem]> group-rows;
     in property <int> groups-selected: 0;
+    // Shield popover (mode 7): the site, the two count lines, the most blocked
+    // domains (or the empty-state line), the mode picker's three segments and the
+    // line under it (why it is off, or that the page reloads).
+    in property <string> shield-title;
+    in property <string> shield-page;
+    in property <string> shield-total;
+    in property <string> shield-empty;
+    in property <string> shield-note;
+    in property <[ShieldDomainItem]> shield-domains;
+    in property <[ShieldModeItem]> shield-modes;
     in-out property <string> query;
     // 0 nothing, 1 choosing the range, 2 asking to confirm it.
     in-out property <int> clear-step: 0;
@@ -670,6 +692,10 @@ export component PopWindow inherits Window {
     callback groups-close-row(int);
     callback groups-step(int);
     callback groups-enter();
+    // The shield's mode picker (0 Strict, 1 Balanced, 2 Off) and its
+    // "Privacy settings…" row.
+    callback shield-pick(int);
+    callback shield-settings();
     callback open-settings();
     // Esc or a click outside (the save prompt then counts as "Not now").
     callback dismiss();
@@ -1440,6 +1466,164 @@ export component PopWindow inherits Window {
             }
         }
 
+        // ---------------------------------------------------------- shield
+        // Heights mirror `panels::layout` (SHIELD_*): header 46, counts 48,
+        // section 28, domain rows 26 each, picker 68, note 26, link 40.
+        VerticalLayout {
+            visible: root.mode == 7;
+            padding: 8px;
+            padding-top: 0px;
+            alignment: start;
+            Rectangle {
+                height: 46px;
+                Text {
+                    text: root.shield-title;
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    x: 10px;
+                    width: parent.width - 20px;
+                    y: 14px;
+                    overflow: elide;
+                }
+            }
+            Rectangle {
+                height: 48px;
+                VerticalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: root.shield-page;
+                        color: Theme.text;
+                        font-size: 13px;
+                        font-weight: 500;
+                        height: 24px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.shield-total;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        height: 24px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+            Rectangle {
+                height: 28px;
+                Text {
+                    text: "Most blocked";
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    font-weight: 600;
+                    x: 10px;
+                    y: 6px;
+                }
+            }
+            if root.shield-domains.length == 0 : Rectangle {
+                height: 26px;
+                Text {
+                    text: root.shield-empty;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            for d in root.shield-domains : Rectangle {
+                height: 26px;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    Text {
+                        text: d.domain;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: d.count;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle {
+                height: 68px;
+                Text {
+                    text: "Privacy mode for this site";
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    font-weight: 600;
+                    x: 10px;
+                    y: 6px;
+                }
+                HorizontalLayout {
+                    x: 10px;
+                    y: 28px;
+                    width: parent.width - 20px;
+                    height: 34px;
+                    spacing: 4px;
+                    for m[i] in root.shield-modes : Rectangle {
+                        border-radius: 10px;
+                        background: m.selected ? Theme.accent : (seg-area.has-hover && m.enabled ? Theme.accent-soft.with-alpha(0.5) : Theme.accent-soft);
+                        Text {
+                            text: m.label;
+                            color: m.selected ? Theme.accent-on : Theme.text;
+                            opacity: m.enabled ? 1.0 : 0.4;
+                            font-size: 12px;
+                            font-weight: m.selected ? 600 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        seg-area := TouchArea {
+                            enabled: m.enabled;
+                            clicked => { root.shield-pick(i); }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                height: 26px;
+                Text {
+                    text: root.shield-note;
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            Rectangle {
+                height: 40px;
+                border-radius: 10px;
+                background: link-area.has-hover ? Theme.accent-soft : transparent;
+                Text {
+                    text: "Privacy settings…";
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    overflow: elide;
+                }
+                link-area := TouchArea { clicked => { root.shield-settings(); } }
+            }
+        }
+
         // ------------------------------------------------------- dots menu
         VerticalLayout {
             visible: root.mode == 4;
@@ -1658,6 +1842,8 @@ export component ShellWindow inherits Window {
     callback toggle-downloads();
     // The right pill's dots button: opens (or closes) the import menu.
     callback show-import-menu();
+    // The right pill's shield: opens (or closes) the shield popover.
+    callback show-shield();
     // Esc while the history / downloads panel is open (and the main window has the keyboard).
     callback dismiss-pop();
     // The key button: list the saved logins of the page.
@@ -2086,7 +2272,7 @@ export component ShellWindow inherits Window {
             clicked => { root.new-tab(); }
         }
 
-        // Right pill: star (bookmark), shield (or zoom badge), private-window button, download arrow and dots menu. The star, the badge, the private-window button and the download button (it opens the downloads panel; a ring around it shows the progress of the live downloads) act; the dots button opens the import menu (import from other browsers); the shield does nothing yet.
+        // Right pill: star (bookmark), shield (or zoom badge), private-window button, download arrow and dots menu. The star, the badge, the private-window button and the download button (it opens the downloads panel; a ring around it shows the progress of the live downloads) act; the dots button opens the import menu (import from other browsers); the shield opens the shield popover (blocked counts, most blocked domains, this site's privacy mode; design rule 14: the icon itself never shows a number).
         Rectangle {
             x: root.width - 176px;
             y: 10px;
@@ -2122,7 +2308,7 @@ export component ShellWindow inherits Window {
                 }
             }
             // Zoom badge: shown while the site is not at 100 %, in place of the
-            // shield (which does nothing yet); a click goes back to 100 %.
+            // shield; a click goes back to 100 %.
             if root.zoom-percent != 100 : Rectangle {
                 x: 35px;
                 y: 8px;
@@ -2140,15 +2326,25 @@ export component ShellWindow inherits Window {
                 }
                 badge-area := TouchArea { clicked => { root.zoom-reset(); } }
             }
-            Image {
-                visible: root.zoom-percent == 100;
-                source: @image-url("icons/shield.svg");
-                colorize: Theme.text;
-                image-fit: contain;
-                x: 45px;
+            // Shield: opens the shield popover. 28 px round hover area around the
+            // 15 px icon (its centre stays 52.5 px in).
+            if root.zoom-percent == 100 : Rectangle {
+                x: 38.5px;
                 y: (parent.height - self.height) / 2;
-                width: 15px;
-                height: 15px;
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: shield-area.has-hover ? Theme.accent-soft : transparent;
+                Image {
+                    source: @image-url("icons/shield.svg");
+                    colorize: Theme.text;
+                    image-fit: contain;
+                    width: 15px;
+                    height: 15px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+                shield-area := TouchArea { clicked => { root.show-shield(); } }
             }
             // Private window: same as Cmd+Shift+N. 28 px round hover area
             // around a 15 px icon (the icon's centre stays 81.5 px in).

@@ -118,7 +118,14 @@ pub struct PrivacyEngine {
     modes: RwLock<Modes>,
     total: AtomicU64,
     per_view: Mutex<HashMap<ViewId, u64>>,
+    /// Per view: blocked requests per request host (at most [`MAX_HOSTS_PER_VIEW`]).
+    per_host: Mutex<HashMap<ViewId, HashMap<String, u64>>>,
 }
+
+/// How many distinct request hosts are tracked per view. When a new host arrives
+/// and the map is full, the host with the fewest blocks makes room, so heavy
+/// hitters stay while the memory stays bounded.
+pub const MAX_HOSTS_PER_VIEW: usize = 50;
 
 fn normalize_host(host: &str) -> String {
     host.trim().trim_end_matches('.').to_ascii_lowercase()
@@ -144,6 +151,7 @@ impl PrivacyEngine {
             modes: RwLock::new(Modes::default()),
             total: AtomicU64::new(0),
             per_view: Mutex::new(HashMap::new()),
+            per_host: Mutex::new(HashMap::new()),
         }
     }
 
@@ -279,10 +287,50 @@ impl PrivacyEngine {
         map.get(&view).copied().unwrap_or(0)
     }
 
-    /// Reset the counter of `view` (the total is kept).
+    /// The `n` request hosts blocked most often for `view` since start or its
+    /// last reset, as `(host, count)` sorted by count descending, then host
+    /// ascending. At most [`MAX_HOSTS_PER_VIEW`] hosts are tracked per view.
+    #[must_use]
+    pub fn top_blocked_for(&self, view: ViewId, n: usize) -> Vec<(String, u64)> {
+        let map = self.per_host.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rows: Vec<(String, u64)> = map
+            .get(&view)
+            .map(|hosts| hosts.iter().map(|(h, c)| (h.clone(), *c)).collect())
+            .unwrap_or_default();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        rows.truncate(n);
+        rows
+    }
+
+    /// Reset the counters of `view`, including its per-host counts (the total
+    /// is kept).
     pub fn reset_view(&self, view: ViewId) {
         let mut map = self.per_view.lock().unwrap_or_else(|e| e.into_inner());
         map.remove(&view);
+        drop(map);
+        let mut hosts = self.per_host.lock().unwrap_or_else(|e| e.into_inner());
+        hosts.remove(&view);
+    }
+
+    fn count_host(&self, view: ViewId, host: &str) {
+        let mut map = self.per_host.lock().unwrap_or_else(|e| e.into_inner());
+        let hosts = map.entry(view).or_default();
+        let host = normalize_host(host);
+        if let Some(count) = hosts.get_mut(&host) {
+            *count += 1;
+            return;
+        }
+        if hosts.len() >= MAX_HOSTS_PER_VIEW {
+            // Evict the least-blocked host (ties: the greatest name) for the new one.
+            let victim = hosts
+                .iter()
+                .min_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+                .map(|(h, _)| h.clone());
+            if let Some(victim) = victim {
+                hosts.remove(&victim);
+            }
+        }
+        hosts.insert(host, 1);
     }
 }
 
@@ -293,6 +341,10 @@ impl RequestPolicy for PrivacyEngine {
             self.total.fetch_add(1, Ordering::Relaxed);
             let mut map = self.per_view.lock().unwrap_or_else(|e| e.into_inner());
             *map.entry(request.view).or_insert(0) += 1;
+            drop(map);
+            if let Some(host) = request.url.host_str().filter(|h| !h.is_empty()) {
+                self.count_host(request.view, host);
+            }
         }
         verdict.decision
     }
@@ -591,6 +643,69 @@ mod tests {
         e.reset_view(ViewId(1));
         assert_eq!(e.blocked_for(ViewId(1)), 0);
         assert_eq!(e.blocked_total(), 3);
+    }
+
+    #[test]
+    fn top_blocked_hosts_sorted_bounded_and_reset() {
+        let e = PrivacyEngine::from_lists(&["||b.example^", "||a.example^", "||c.example^"]);
+        let hit = |view: u64, host: &str| {
+            let r = req(
+                view,
+                &format!("https://{host}/x.js"),
+                ResourceType::Script,
+                PAGE,
+            );
+            e.decide(&r);
+        };
+        for _ in 0..3 {
+            hit(1, "c.example");
+        }
+        hit(1, "b.example");
+        hit(1, "a.example");
+        hit(2, "a.example");
+        // Count first, then host name.
+        assert_eq!(
+            e.top_blocked_for(ViewId(1), 5),
+            [
+                ("c.example".to_owned(), 3),
+                ("a.example".to_owned(), 1),
+                ("b.example".to_owned(), 1)
+            ]
+        );
+        assert_eq!(e.top_blocked_for(ViewId(1), 1).len(), 1);
+        assert_eq!(e.top_blocked_for(ViewId(2), 5).len(), 1);
+        assert!(e.top_blocked_for(ViewId(9), 5).is_empty());
+        e.reset_view(ViewId(1));
+        assert!(e.top_blocked_for(ViewId(1), 5).is_empty());
+        assert_eq!(e.top_blocked_for(ViewId(2), 5).len(), 1);
+        assert_eq!(e.blocked_total(), 6, "total is kept");
+    }
+
+    #[test]
+    fn per_host_map_is_bounded_and_keeps_heavy_hosts() {
+        let e = PrivacyEngine::from_lists(&["||example^"]);
+        let hit = |host: &str| {
+            let r = req(
+                1,
+                &format!("https://{host}/x.js"),
+                ResourceType::Script,
+                PAGE,
+            );
+            e.decide(&r);
+        };
+        for _ in 0..5 {
+            hit("heavy.example");
+        }
+        for i in 0..(MAX_HOSTS_PER_VIEW * 2) {
+            hit(&format!("h{i}.example"));
+        }
+        let all = e.top_blocked_for(ViewId(1), usize::MAX);
+        assert_eq!(all.len(), MAX_HOSTS_PER_VIEW);
+        assert_eq!(all[0], ("heavy.example".to_owned(), 5));
+        assert_eq!(
+            e.blocked_for(ViewId(1)),
+            5 + (MAX_HOSTS_PER_VIEW as u64) * 2
+        );
     }
 
     #[test]

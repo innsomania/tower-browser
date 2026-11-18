@@ -94,6 +94,18 @@ struct PopState {
     groups: Option<panels::GroupsPanel>,
     /// The rows the group list shows now (a pick or ✕ resolves a row index here).
     group_rows: Vec<GroupListRow>,
+    /// The shield popover: the tab it shows and what the worker last said.
+    /// Set while `mode` is [`PopMode::Shield`].
+    shield: Option<ShieldState>,
+}
+
+/// What the shield popover knows.
+struct ShieldState {
+    tab: TabId,
+    /// `None` until the worker answered.
+    info: Option<app_core::ShieldInfo>,
+    /// A mode was picked in this popover (the hint says the page reloaded).
+    changed: bool,
 }
 
 /// Opens a native file chooser for a password CSV file; `None` when the user
@@ -112,6 +124,8 @@ struct Pop {
     login_rows: Rc<VecModel<LoginRowItem>>,
     menu_rows: Rc<VecModel<MenuRowItem>>,
     group_rows: Rc<VecModel<GroupRowItem>>,
+    shield_domains: Rc<VecModel<ShieldDomainItem>>,
+    shield_modes: Rc<VecModel<ShieldModeItem>>,
     /// The native CSV file chooser.
     picker: Rc<RefCell<Option<FilePicker>>>,
     icons: Rc<RefCell<IconCache>>,
@@ -142,6 +156,7 @@ impl Pop {
 
     fn open(&self, mode: PopMode, tabs: &[TabView]) {
         let was_open = self.is_open();
+        let mut stop_shield = false;
         let first = {
             let mut st = self.state.borrow_mut();
             st.mode = Some(mode);
@@ -149,7 +164,16 @@ impl Pop {
                 st.groups = None;
                 st.group_rows.clear();
             }
+            // Another panel replaces the shield: its data is not watched any more.
+            let left_shield = mode != PopMode::Shield && st.shield.take().is_some();
+            if left_shield {
+                stop_shield = true;
+            }
             match mode {
+                PopMode::Shield => st
+                    .shield
+                    .as_ref()
+                    .map(|s| panels::Request::Shield(Some(s.tab))),
                 PopMode::History if panels::history_available(st.private) => {
                     Some(panels::Request::History(st.history.open()))
                 }
@@ -166,6 +190,9 @@ impl Pop {
         if let Some(window) = self.window.upgrade() {
             window.set_query(SharedString::default());
             window.set_clear_step(0);
+        }
+        if stop_shield {
+            (self.ask)(panels::Request::Shield(None));
         }
         if let Some(first) = first {
             (self.ask)(first);
@@ -190,6 +217,9 @@ impl Pop {
             let mut st = self.state.borrow_mut();
             st.groups = None;
             st.group_rows.clear();
+            if st.shield.take().is_some() {
+                (self.ask)(panels::Request::Shield(None));
+            }
             st.mode.take().is_some()
         };
         if !was_open {
@@ -233,6 +263,37 @@ impl Pop {
             st.group_rows = rows;
         }
         self.open(PopMode::Groups, vm.tabs());
+    }
+
+    /// A click on the shield: opens the shield popover of `tab`, or closes it
+    /// when it is the open panel. The data arrives with [`Pop::on_shield`].
+    fn toggle_shield(&self, tab: TabId, tabs: &[TabView]) {
+        if self.state.borrow().mode == Some(PopMode::Shield) {
+            self.close();
+            return;
+        }
+        self.state.borrow_mut().shield = Some(ShieldState {
+            tab,
+            info: None,
+            changed: false,
+        });
+        self.open(PopMode::Shield, tabs);
+    }
+
+    /// The worker's shield data for `tab` (ignored when the popover is not
+    /// open for that tab any more).
+    fn on_shield(&self, tab: TabId, info: app_core::ShieldInfo, tabs: &[TabView]) {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.mode != Some(PopMode::Shield) {
+                return;
+            }
+            let Some(shield) = st.shield.as_mut().filter(|s| s.tab == tab) else {
+                return;
+            };
+            shield.info = Some(info);
+        }
+        self.render(tabs);
     }
 
     /// The island row's width in px (decides which groups the "+N" tile holds).
@@ -568,6 +629,44 @@ impl Pop {
                 rows_for_host = rows.len();
                 set_model(&self.group_rows, rows);
             }
+            PopMode::Shield => {
+                window.set_mode(7);
+                window.set_note(SharedString::default());
+                let (info, changed) = st
+                    .shield
+                    .as_ref()
+                    .map_or((None, false), |s| (s.info.as_ref(), s.changed));
+                let view = panels::shield_view(info, changed);
+                window.set_shield_title(SharedString::from(view.title.as_str()));
+                window.set_shield_page(SharedString::from(view.page_line.as_str()));
+                window.set_shield_total(SharedString::from(view.total_line.as_str()));
+                window.set_shield_empty(SharedString::from(if info.is_some() {
+                    view.empty_text.as_str()
+                } else {
+                    ""
+                }));
+                window.set_shield_note(SharedString::from(view.note.as_str()));
+                rows_for_host = view.domains.len();
+                let domains: Vec<ShieldDomainItem> = view
+                    .domains
+                    .iter()
+                    .map(|d| ShieldDomainItem {
+                        domain: SharedString::from(d.domain.as_str()),
+                        count: SharedString::from(d.count.as_str()),
+                    })
+                    .collect();
+                set_model(&self.shield_domains, domains);
+                let modes: Vec<ShieldModeItem> = view
+                    .modes
+                    .iter()
+                    .map(|m| ShieldModeItem {
+                        label: SharedString::from(m.label),
+                        selected: m.selected,
+                        enabled: m.enabled,
+                    })
+                    .collect();
+                set_model(&self.shield_modes, modes);
+            }
             PopMode::Menu => {
                 window.set_mode(4);
                 window.set_note(SharedString::default());
@@ -895,6 +994,59 @@ impl Ctx {
         }
     }
 
+    /// A click on the shield in the right pill: opens (or closes) the shield
+    /// popover of the active page.
+    fn toggle_shield(&self) {
+        self.leave_editing();
+        let vm = self.vm.borrow();
+        if let Some(tab) = vm.active_id() {
+            self.pop.toggle_shield(tab, vm.tabs());
+        }
+    }
+
+    /// A pick of segment `index` (0 Strict, 1 Balanced, 2 Off) of the shield's
+    /// mode picker. The worker stores it and reloads the page
+    /// ([`panels::Request::SetSiteMode`]); nothing runs here.
+    fn shield_pick(&self, index: i32) {
+        let picked = match index {
+            0 => app_core::PrivacyMode::Strict,
+            1 => app_core::PrivacyMode::Balanced,
+            2 => app_core::PrivacyMode::Off,
+            _ => return,
+        };
+        let request = {
+            let mut st = self.pop.state.borrow_mut();
+            if st.mode != Some(PopMode::Shield) {
+                return;
+            }
+            let Some(shield) = st.shield.as_mut() else {
+                return;
+            };
+            let Some(info) = shield.info.as_ref() else {
+                return;
+            };
+            let (Some(host), Some(action)) = (info.host.clone(), panels::mode_action(info, picked))
+            else {
+                return;
+            };
+            shield.changed = true;
+            panels::Request::SetSiteMode {
+                tab: shield.tab,
+                host,
+                action,
+            }
+        };
+        (self.pop.ask)(request);
+        self.pop.render(self.vm.borrow().tabs());
+    }
+
+    /// "Privacy settings…": closes the popover and opens the settings window
+    /// (it opens on its last section; the settings window cannot be told one).
+    fn shield_settings(&self) {
+        self.pop.close();
+        (self.sink)(Command::ShowSettings);
+    }
+
     /// Esc, a click outside or "Not now": closes the open panel; the save
     /// prompt also drops the login it offered.
     fn cancel_pop(&self) {
@@ -1210,6 +1362,10 @@ fn wire_pop(window: &PopWindow, ctx: &Ctx) {
     let c = ctx.clone();
     window.on_open_settings(move || c.open_full_disk_settings());
     let c = ctx.clone();
+    window.on_shield_pick(move |index| c.shield_pick(index));
+    let c = ctx.clone();
+    window.on_shield_settings(move || c.shield_settings());
+    let c = ctx.clone();
     window.on_toggle_history(move || {
         let vm = c.vm.borrow();
         c.pop.toggle(PopMode::History, vm.tabs());
@@ -1292,6 +1448,10 @@ impl Shell {
         let menu_rows = Rc::new(VecModel::<MenuRowItem>::default());
         let group_rows = Rc::new(VecModel::<GroupRowItem>::default());
         pop_window.set_group_rows(ModelRc::from(group_rows.clone()));
+        let shield_domains = Rc::new(VecModel::<ShieldDomainItem>::default());
+        let shield_modes = Rc::new(VecModel::<ShieldModeItem>::default());
+        pop_window.set_shield_domains(ModelRc::from(shield_domains.clone()));
+        pop_window.set_shield_modes(ModelRc::from(shield_modes.clone()));
         pop_window.set_login_rows(ModelRc::from(login_rows.clone()));
         pop_window.set_menu_rows(ModelRc::from(menu_rows.clone()));
         pop_window.set_history_rows(ModelRc::from(history_rows.clone()));
@@ -1315,12 +1475,15 @@ impl Shell {
                 menu: panels::ImportMenu::default(),
                 groups: None,
                 group_rows: Vec::new(),
+                shield: None,
             })),
             history_rows,
             download_rows,
             login_rows,
             menu_rows,
             group_rows,
+            shield_domains,
+            shield_modes,
             picker: Rc::new(RefCell::new(None)),
             icons: Rc::new(RefCell::new(IconCache::default())),
             ask: Rc::new(on_panels),
@@ -1505,6 +1668,8 @@ impl Shell {
         window.on_show_logins(move || c.open_logins());
         let c = ctx.clone();
         window.on_show_import_menu(move || c.toggle_menu());
+        let c = ctx.clone();
+        window.on_show_shield(move || c.toggle_shield());
         wire_pop(&pop_window, &ctx);
         let c = ctx.clone();
         window.on_zoom_in(move || c.act(|m| m.zoom(ZoomAction::In)));
@@ -1602,6 +1767,7 @@ impl Shell {
             panels::Reply::Logins { tab, entries, .. } => {
                 self.pop.on_logins(tab, &entries, vm.tabs());
             }
+            panels::Reply::Shield { tab, info } => self.pop.on_shield(tab, info, vm.tabs()),
             panels::Reply::ImportSources(sources) => {
                 self.pop.on_import_sources(sources, vm.tabs());
             }

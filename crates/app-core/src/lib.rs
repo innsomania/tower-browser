@@ -297,6 +297,30 @@ pub struct StartReport {
     pub recovered_db: Option<PathBuf>,
 }
 
+/// What the shield popover of one tab shows (in memory only, never stored).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShieldInfo {
+    /// The tab's site (lowercase host); `None` for pages without one (`about:`, `file:`).
+    pub host: Option<String>,
+    /// Whether the tab is in a protected room (its privacy policy is fixed).
+    pub protected: bool,
+    /// Requests blocked since the tab's last top-level navigation.
+    pub blocked_page: u64,
+    /// Requests blocked since start.
+    pub blocked_total: u64,
+    /// The request hosts blocked most on this page, most first (see `top` of
+    /// [`BrowserHandle::shield_info`]).
+    pub top: Vec<(String, u64)>,
+    /// The effective mode of the site; `None` without a host.
+    pub mode: Option<PrivacyMode>,
+    /// The mode of sites without an override.
+    pub default_mode: PrivacyMode,
+    /// The exact host has its own override.
+    pub site_override: bool,
+    /// Only a parent domain of the host has an override.
+    pub inherited_override: bool,
+}
+
 /// Public view of one tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabInfo {
@@ -1458,6 +1482,18 @@ impl BrowserHandle {
     /// [`AppError::Closed`] after shutdown.
     pub async fn blocked_counts(&self) -> Result<(u64, Vec<(TabId, u64)>), AppError> {
         self.call(|reply| Request::BlockedCounts { reply }).await
+    }
+
+    /// The shield popover data of `tab`: counts, the `top` most-blocked request hosts
+    /// of its page, and the effective privacy mode of its site. Modes are shared by
+    /// normal and private windows (one per-site table); a protected tab reports
+    /// `protected` and its mode is not changed by the UI.
+    ///
+    /// # Errors
+    /// [`AppError::Tab`] for an unknown tab, or [`AppError::Closed`].
+    pub async fn shield_info(&self, tab: TabId, top: usize) -> Result<ShieldInfo, AppError> {
+        self.call(|reply| Request::ShieldInfo { tab, top, reply })
+            .await
     }
 
     /// Update the configured filter lists ([`BrowserConfig::filter_lists`]) and, when the
