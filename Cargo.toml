@@ -42,3 +42,6 @@ security-framework = "3.7.0"
 core-import = { path = "crates/core-import" }
 plist = "1.10.4"
 csv = "1.4.0"
+core-update = { path = "crates/core-update" }
+sha2 = "0.11.1"
+ed25519-dalek = { version = "3.0.0", default-features = false }
