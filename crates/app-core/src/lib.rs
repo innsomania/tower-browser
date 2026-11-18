@@ -118,8 +118,8 @@ pub use search::{SearchChoice, SearchEngine, builtin_engines, default_engine, fi
 pub use settings::{
     ACCENT_KEY, BAND_MOTION_KEY, MODE_KEY, NEWTAB_BLOCKED_KEY, NEWTAB_CLOCK_KEY, NEWTAB_CLOSED_KEY,
     NEWTAB_GLASS_KEY, NEWTAB_READING_KEY, NEWTAB_SHORTCUTS_KEY, NEWTAB_SPONSORED_KEY,
-    NEWTAB_WALLPAPER_KEY, SUGGEST_KEY, SettingDef, SettingInfo, THEME_KEY, WALLPAPER_PRESETS,
-    known_settings,
+    NEWTAB_WALLPAPER_KEY, SUGGEST_KEY, SettingDef, SettingInfo, THEME_KEY, UPDATE_AUTO_CHECK_KEY,
+    WALLPAPER_PRESETS, known_settings,
 };
 pub use suggest::{parse_suggestions, suggest_endpoint};
 pub use zoom::{DEFAULT_PERCENT, STEPS as ZOOM_STEPS, ZoomAction, step_down, step_up};

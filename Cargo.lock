@@ -6269,6 +6269,7 @@ dependencies = [
  "app-core",
  "block2 0.6.2",
  "core-profiles",
+ "core-update",
  "engine-api",
  "engine-cef",
  "engine-mock",

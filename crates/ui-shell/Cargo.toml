@@ -34,6 +34,7 @@ slint = { version = "1.18.1", features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6.2"
 app-core = { path = "../app-core" }
 core-profiles.workspace = true
+core-update.workspace = true
 engine-api.workspace = true
 engine-mock.workspace = true
 engine-cef = { path = "../engine-cef", optional = true }

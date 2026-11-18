@@ -310,6 +310,20 @@ impl SettingsUi {
             };
             ui.set(app_core::NEWTAB_SPONSORED_KEY, next);
         });
+        on!(on_toggle_update_auto_check, |ui| {
+            let next = if ui
+                .state
+                .borrow()
+                .snapshot
+                .value(app_core::UPDATE_AUTO_CHECK_KEY)
+                == "off"
+            {
+                "on"
+            } else {
+                "off"
+            };
+            ui.set(app_core::UPDATE_AUTO_CHECK_KEY, next);
+        });
         on!(on_toggle_suggestions, |ui| {
             let next = if ui.state.borrow().snapshot.value(SUGGEST_KEY) == "off" {
                 "on"
@@ -550,6 +564,7 @@ impl SettingsUi {
         w.set_suggestions(snap.value(SUGGEST_KEY) != "off");
         w.set_band_motion(snap.value(app_core::BAND_MOTION_KEY) != "off");
         w.set_sponsored_shortcuts(snap.value(app_core::NEWTAB_SPONSORED_KEY) != "off");
+        w.set_update_auto_check(snap.value(app_core::UPDATE_AUTO_CHECK_KEY) != "off");
 
         // Privacy.
         let default_mode = snap.value(PRIVACY_KEY);

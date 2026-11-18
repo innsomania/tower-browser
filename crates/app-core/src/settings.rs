@@ -20,6 +20,9 @@
 //! ships with the app is empty). A wallpaper path whose
 //! file is gone reads as `auto`. A key that is not stored (or whose stored value is unusable) reads as its
 //! default, exactly as the running browser treats it.
+//!
+//! `update.auto_check` (`on` default, or `off`) is whether the browser looks for a new signed
+//! version about once a day (nothing about the user is sent).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -150,6 +153,11 @@ const REGISTRY: &[SettingDef] = &[
         description: "New tab: show sponsored shortcuts, a few tiles labelled Sponsored at the end of the shortcuts row (on or off; never shown in private or protected windows; nothing is tracked or sent)",
         default: "on",
     },
+    SettingDef {
+        key: UPDATE_AUTO_CHECK_KEY,
+        description: "Updates: check for a new signed version automatically, about once a day (on or off; nothing about you is sent)",
+        default: "on",
+    },
 ];
 
 /// Settings key holding the new tab wallpaper.
@@ -175,6 +183,9 @@ pub const NEWTAB_BLOCKED_KEY: &str = "newtab.show_blocked";
 
 /// Settings key for showing the labelled sponsored shortcut tiles on the new tab page.
 pub const NEWTAB_SPONSORED_KEY: &str = "newtab.show_sponsored";
+
+/// Settings key for checking for updates automatically (`on` or `off`).
+pub const UPDATE_AUTO_CHECK_KEY: &str = "update.auto_check";
 
 /// The wallpaper ids besides `auto` and an image path.
 pub const WALLPAPER_PRESETS: [&str; 5] = ["dusk", "daylight", "deep-sea", "sunset", "mist"];
@@ -246,8 +257,13 @@ fn validate(key: &'static str, value: &str) -> Result<String, AppError> {
         THEME_KEY => one_of(key, value, &["obsidian", "graphite", "polar"]),
         MODE_KEY => one_of(key, value, &["auto", "light", "dark"]),
         BAND_MOTION_KEY => one_of(key, value, &["on", "off"]),
-        NEWTAB_CLOCK_KEY | NEWTAB_SHORTCUTS_KEY | NEWTAB_READING_KEY | NEWTAB_CLOSED_KEY
-        | NEWTAB_BLOCKED_KEY | NEWTAB_SPONSORED_KEY => one_of(key, value, &["on", "off"]),
+        NEWTAB_CLOCK_KEY
+        | NEWTAB_SHORTCUTS_KEY
+        | NEWTAB_READING_KEY
+        | NEWTAB_CLOSED_KEY
+        | NEWTAB_BLOCKED_KEY
+        | NEWTAB_SPONSORED_KEY
+        | UPDATE_AUTO_CHECK_KEY => one_of(key, value, &["on", "off"]),
         NEWTAB_GLASS_KEY => match value.trim().parse::<u8>() {
             Ok(n) if n <= 100 => Ok(n.to_string()),
             _ => Err(invalid(
@@ -411,7 +427,8 @@ mod tests {
                 "newtab.show_reading",
                 "newtab.show_closed",
                 "newtab.show_blocked",
-                "newtab.show_sponsored"
+                "newtab.show_sponsored",
+                "update.auto_check"
             ]
         );
         assert!(all.iter().all(|i| i.is_default && i.value == i.default));
@@ -547,6 +564,7 @@ mod tests {
                 "appearance.band_motion" => "off",
                 "newtab.wallpaper" => "sunset",
                 "newtab.glass" => "80",
+                "update.auto_check" => "off",
                 k if k.starts_with("newtab.show_") => "off",
                 _ => std::env::temp_dir().to_str().unwrap().to_owned().leak(),
             };
@@ -632,6 +650,20 @@ mod tests {
             assert_eq!(get(&s, key).unwrap().value, "off", "{key}");
             assert!(set(&s, key, "on").unwrap().is_default);
         }
+    }
+
+    #[test]
+    fn update_auto_check_defaults_on_validates_and_round_trips() {
+        let s = storage();
+        let info = get(&s, "update.auto_check").unwrap();
+        assert!(info.is_default && info.value == "on" && !info.description.is_empty());
+        assert_eq!(set(&s, "update.auto_check", " OFF ").unwrap().value, "off");
+        assert!(!get(&s, "update.auto_check").unwrap().is_default);
+        for bad in ["", "yes", "1", "true", "daily"] {
+            assert!(is_invalid(set(&s, "update.auto_check", bad)), "{bad}");
+        }
+        assert_eq!(get(&s, "update.auto_check").unwrap().value, "off");
+        assert!(set(&s, "update.auto_check", "on").unwrap().is_default);
     }
 
     #[test]

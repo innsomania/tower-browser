@@ -14,6 +14,7 @@ use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
 use crate::settings_logic::Section;
 use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind, SearchAction};
 use crate::theme::{Palette, Rgba};
+use crate::update_notice::UpdateNotice;
 use crate::view_model::{
     Command, GroupListKind, GroupListRow, LoginOfferView, PermissionPromptView, TabId, TabView,
     ViewModel, short_domain,
@@ -58,6 +59,8 @@ pub struct Shell {
     fullscreen_host: RefCell<Option<FullscreenHost>>,
     /// The new tab page (shown while the active tab is blank).
     newtab: NewTab,
+    /// The "restart to update" notice of this window (hidden until `update_ready`).
+    notice: Rc<RefCell<UpdateNotice>>,
     /// Updates the page's clock and the "ago" texts while it shows.
     _clock: slint::Timer,
 }
@@ -2212,6 +2215,15 @@ fn wire_pop(window: &PopWindow, ctx: &Ctx) {
     window.on_open_file(move |row| c.pop.open_file(row));
 }
 
+/// Copies the notice state into the shell window's properties.
+fn apply_notice(window: &slint::Weak<ShellWindow>, notice: &UpdateNotice) {
+    if let Some(w) = window.upgrade() {
+        w.set_update_ready(notice.is_visible());
+        w.set_update_version(SharedString::from(notice.version().unwrap_or_default()));
+        w.set_update_text(SharedString::from(notice.text().unwrap_or_default()));
+    }
+}
+
 impl Shell {
     /// Creates the window. `on_command` receives every command produced by
     /// user input (called on the UI thread).
@@ -2550,6 +2562,21 @@ impl Shell {
             }
         });
 
+        // The update notice: "Later" hides it until a newer version is ready. "Restart" only
+        // hides it for now; the real restart and install come with the update installer.
+        let notice = Rc::new(RefCell::new(UpdateNotice::new()));
+        let (n, w) = (notice.clone(), window.as_weak());
+        window.on_update_later(move || {
+            n.borrow_mut().dismiss();
+            apply_notice(&w, &n.borrow());
+        });
+        let (n, w) = (notice.clone(), window.as_weak());
+        window.on_update_restart(move || {
+            n.borrow_mut()
+                .press(crate::update_notice::NoticeAction::Restart);
+            apply_notice(&w, &n.borrow());
+        });
+
         render(&window, &vm.borrow(), &tiles, &icons);
         Ok(Self {
             window,
@@ -2566,8 +2593,20 @@ impl Shell {
             fullscreen: Cell::new(false),
             fullscreen_host: RefCell::new(None),
             newtab,
+            notice,
             _clock: clock,
         })
+    }
+
+    /// A new version is ready to install: shows the "restart to update" notice in the top bar.
+    /// Ignored in a protected window (a private window may show it), for a version text that is
+    /// not `x.y.z`, and for a version the user already dismissed.
+    pub fn update_ready(&self, version: &str) {
+        if self.vm.borrow().tabs().iter().any(|t| t.protected) {
+            return;
+        }
+        self.notice.borrow_mut().on_update_ready(version);
+        apply_notice(&self.window.as_weak(), &self.notice.borrow());
     }
 
     /// The native host of the new tab page: called with `true` when the page starts showing

@@ -2071,6 +2071,16 @@ export component ShellWindow inherits Window {
     // the window buttons and the navigation pill (the Rust side then moves
     // `nav-x` right by `marker-w` + `marker-gap`, so everything after follows).
     in property <bool> private: false;
+    // The "restart to update" notice (hidden by default): a pill in the band, left of the right
+    // pill, only while it fits clear of the island. `update-restart` and `update-later` are
+    // answered by the Rust side; "Restart" does not install anything yet.
+    in property <bool> update-ready: false;
+    in property <string> update-version;
+    in property <string> update-text;
+    callback update-restart();
+    callback update-later();
+    property <length> update-w: 280px;
+    property <bool> update-fits: root.island-x + root.island-w + 12px <= root.width - 176px - 6px - root.update-w;
     property <length> marker-w: 70px;
     property <length> marker-gap: 6px;
     // Width of the pill: 15 + 15 + 14 + 15 + 14 + 15 + 15 (mirrored in src/groups.rs).
@@ -2677,6 +2687,61 @@ export component ShellWindow inherits Window {
             y: 10px;
             glyph: @image-url("icons/plus.svg");
             clicked => { root.new-tab(); }
+        }
+
+        // Update notice: "Version x is ready. Restart to update." with Restart and Later.
+        if root.update-ready && root.update-fits : Rectangle {
+            x: root.width - 176px - 6px - root.update-w;
+            y: 10px;
+            width: root.update-w;
+            height: 38px;
+            border-radius: 19px;
+            background: Theme.native ? transparent : Theme.glass-solid;
+            border-width: Theme.native ? 0px : 1px;
+            border-color: Theme.glass-border;
+            Text {
+                x: 14px;
+                width: parent.width - 14px - 120px;
+                height: parent.height;
+                text: root.update-text;
+                color: Theme.text;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle {
+                x: parent.width - 116px;
+                y: 5px;
+                width: 62px;
+                height: 28px;
+                border-radius: 14px;
+                background: restart-area.has-hover ? Theme.accent : Theme.accent-soft;
+                Text {
+                    text: "Restart";
+                    color: Theme.text;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                restart-area := TouchArea { clicked => { root.update-restart(); } }
+            }
+            Rectangle {
+                x: parent.width - 50px;
+                y: 5px;
+                width: 44px;
+                height: 28px;
+                border-radius: 14px;
+                background: later-area.has-hover ? Theme.accent-soft : transparent;
+                Text {
+                    text: "Later";
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                later-area := TouchArea { clicked => { root.update-later(); } }
+            }
         }
 
         // Right pill: star (bookmark), shield (or zoom badge), private-window button, download arrow and dots menu. The star, the badge, the private-window button and the download button (it opens the downloads panel; a ring around it shows the progress of the live downloads) act; the dots button opens the dots menu (the actions of the app and the import from other browsers); the shield opens the shield popover (blocked counts, most blocked domains, this site's privacy mode; design rule 14: the icon itself never shows a number).

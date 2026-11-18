@@ -441,6 +441,7 @@ export component SettingsWindow inherits Window {
     in property <bool> accent-default;
     in property <bool> band-motion;
     in property <bool> sponsored-shortcuts;
+    in property <bool> update-auto-check;
 
     in property <[RowItem]> import-rows;
     in property <string> import-status;
@@ -470,6 +471,7 @@ export component SettingsWindow inherits Window {
     callback reset-accent();
     callback toggle-band-motion();
     callback toggle-sponsored-shortcuts();
+    callback toggle-update-auto-check();
     callback import-pick(int);
     callback open-full-disk-settings();
     callback make-default();
@@ -595,6 +597,11 @@ export component SettingsWindow inherits Window {
                                     title: "Search suggestions";
                                     detail: "Ask the search engine for suggestions while you type in the address bar.";
                                     Toggle { on: root.suggestions; toggled => { root.toggle-suggestions(); } }
+                                }
+                                Line {
+                                    title: "Check for updates automatically";
+                                    detail: "Looks for a new signed version about once a day. Nothing about you is sent.";
+                                    Toggle { on: root.update-auto-check; toggled => { root.toggle-update-auto-check(); } }
                                 }
                             }
                         }
