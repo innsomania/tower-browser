@@ -11,10 +11,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 /// A fresh directory under the system temp folder, removed on drop.
-pub(crate) struct TempDir(PathBuf);
+pub struct TempDir(PathBuf);
 
 impl TempDir {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         static N: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "oxira-installer-test-{}-{}",
@@ -25,7 +25,7 @@ impl TempDir {
         Self(path)
     }
 
-    pub(crate) fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -36,11 +36,11 @@ impl Drop for TempDir {
     }
 }
 
-pub(crate) fn signing_key() -> SigningKey {
+pub fn signing_key() -> SigningKey {
     SigningKey::from_bytes(&[5u8; 32])
 }
 
-pub(crate) fn public_key() -> [u8; 32] {
+pub fn public_key() -> [u8; 32] {
     signing_key().verifying_key().to_bytes()
 }
 
@@ -48,24 +48,24 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(crate) fn plain_client() -> reqwest::Client {
+pub fn plain_client() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
 
 /// Host named in test manifests (https, as the format requires); mapped to
 /// the local server through `InstallOptions::url_prefix_map`.
-pub(crate) const FAKE_HOST: &str = "https://updates.test";
+pub const FAKE_HOST: &str = "https://updates.test";
 
 /// One manifest file line source.
-pub(crate) struct Package {
-    pub(crate) kind: &'static str,
-    pub(crate) bytes: Vec<u8>,
+pub struct Package {
+    pub kind: &'static str,
+    pub bytes: Vec<u8>,
     /// Hash advertised in the manifest (the real one unless overridden).
-    pub(crate) advertised: Option<[u8; 32]>,
+    pub advertised: Option<[u8; 32]>,
 }
 
 impl Package {
-    pub(crate) fn new(kind: &'static str, bytes: Vec<u8>) -> Self {
+    pub fn new(kind: &'static str, bytes: Vec<u8>) -> Self {
         Self {
             kind,
             bytes,
@@ -76,7 +76,7 @@ impl Package {
 
 /// Starts a fake server serving a signed manifest for `version` and the
 /// packages. Returns the base URL.
-pub(crate) async fn serve(version: &str, packages: Vec<Package>) -> String {
+pub async fn serve(version: &str, packages: Vec<Package>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut routes: HashMap<String, Vec<u8>> = HashMap::new();
@@ -136,7 +136,7 @@ pub(crate) async fn serve(version: &str, packages: Vec<Package>) -> String {
 }
 
 /// Zips `<src_parent>/<item>` with `ditto -c -k --keepParent` (keeps links).
-pub(crate) fn ditto_zip(src_parent: &Path, item: &str) -> Vec<u8> {
+pub fn ditto_zip(src_parent: &Path, item: &str) -> Vec<u8> {
     let out = src_parent.join("out.zip");
     let status = std::process::Command::new("/usr/bin/ditto")
         .args(["-c", "-k", "--keepParent"])
@@ -152,7 +152,7 @@ pub(crate) fn ditto_zip(src_parent: &Path, item: &str) -> Vec<u8> {
 
 /// Builds an app zip. `marker` ends up in `Contents/marker`; `version`
 /// (if any) in `Info.plist`.
-pub(crate) fn app_zip(marker: &str, version: Option<&str>) -> Vec<u8> {
+pub fn app_zip(marker: &str, version: Option<&str>) -> Vec<u8> {
     let t = TempDir::new();
     let app = t.path().join(crate::APP_BUNDLE_NAME);
     std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
@@ -164,7 +164,7 @@ pub(crate) fn app_zip(marker: &str, version: Option<&str>) -> Vec<u8> {
     ditto_zip(t.path(), crate::APP_BUNDLE_NAME)
 }
 
-pub(crate) fn info_plist(version: &str) -> String {
+pub fn info_plist(version: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
          <key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>\n"
@@ -173,7 +173,7 @@ pub(crate) fn info_plist(version: &str) -> String {
 
 /// Builds an engine zip shaped like a macOS framework (with a relative
 /// `Versions/Current` link). `extra_link` adds one more symlink at the top.
-pub(crate) fn engine_zip(extra_link: Option<(&str, &str)>) -> Vec<u8> {
+pub fn engine_zip(extra_link: Option<(&str, &str)>) -> Vec<u8> {
     use std::os::unix::fs::symlink;
     let t = TempDir::new();
     let fw = t.path().join(crate::ENGINE_FRAMEWORK_NAME);
@@ -204,7 +204,7 @@ fn crc32(data: &[u8]) -> u32 {
 
 /// A hand-built stored zip with the given raw entry names (empty files),
 /// for names that `ditto` would never produce.
-pub(crate) fn raw_zip(names: &[&str]) -> Vec<u8> {
+pub fn raw_zip(names: &[&str]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for name in names {

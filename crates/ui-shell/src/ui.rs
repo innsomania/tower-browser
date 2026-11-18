@@ -61,11 +61,17 @@ pub struct Shell {
     newtab: NewTab,
     /// The "restart to update" notice of this window (hidden until `update_ready`).
     notice: Rc<RefCell<UpdateNotice>>,
+    /// What "Restart" does besides hiding the notice (set by the application, see
+    /// [`Shell::set_update_restart`]).
+    update_restart: RestartSlot,
     /// Updates the page's clock and the "ago" texts while it shows.
     _clock: slint::Timer,
 }
 
 type Sink = Rc<dyn Fn(Command)>;
+
+/// The handler of the update notice's "Restart" button, when the application set one.
+type RestartSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 /// What the native host of the panel is told: the row count (0 hides).
 type PanelHost = Rc<dyn Fn(usize)>;
@@ -2562,8 +2568,10 @@ impl Shell {
             }
         });
 
-        // The update notice: "Later" hides it until a newer version is ready. "Restart" only
-        // hides it for now; the real restart and install come with the update installer.
+        // The update notice: "Later" hides it until a newer version is ready. "Restart" hides it
+        // and calls the handler the application set (`set_update_restart`: install the prepared
+        // update and relaunch, off the UI thread); with no handler it only hides the notice.
+        let update_restart: RestartSlot = Rc::new(RefCell::new(None));
         let notice = Rc::new(RefCell::new(UpdateNotice::new()));
         let (n, w) = (notice.clone(), window.as_weak());
         window.on_update_later(move || {
@@ -2571,10 +2579,15 @@ impl Shell {
             apply_notice(&w, &n.borrow());
         });
         let (n, w) = (notice.clone(), window.as_weak());
+        let handler = update_restart.clone();
         window.on_update_restart(move || {
             n.borrow_mut()
                 .press(crate::update_notice::NoticeAction::Restart);
             apply_notice(&w, &n.borrow());
+            let call = handler.borrow().clone();
+            if let Some(call) = call {
+                call();
+            }
         });
 
         render(&window, &vm.borrow(), &tiles, &icons);
@@ -2594,6 +2607,7 @@ impl Shell {
             fullscreen_host: RefCell::new(None),
             newtab,
             notice,
+            update_restart,
             _clock: clock,
         })
     }
@@ -2607,6 +2621,12 @@ impl Shell {
         }
         self.notice.borrow_mut().on_update_ready(version);
         apply_notice(&self.window.as_weak(), &self.notice.borrow());
+    }
+
+    /// What "Restart" in the update notice does (the application installs the prepared update
+    /// and relaunches). Called on the UI thread after the notice was hidden; it must not block.
+    pub fn set_update_restart(&self, handler: impl Fn() + 'static) {
+        *self.update_restart.borrow_mut() = Some(Rc::new(handler));
     }
 
     /// The native host of the new tab page: called with `true` when the page starts showing

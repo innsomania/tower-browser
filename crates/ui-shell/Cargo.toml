@@ -35,11 +35,16 @@ raw-window-handle = "0.6.2"
 app-core = { path = "../app-core" }
 core-profiles.workspace = true
 core-update.workspace = true
+installer = { path = "../installer" }
 engine-api.workspace = true
 engine-mock.workspace = true
 engine-cef = { path = "../engine-cef", optional = true }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["time", "sync", "rt"] }
 psl.workspace = true
+
+[dev-dependencies]
+installer = { path = "../installer", features = ["test-support"] }
+tokio = { workspace = true, features = ["time", "sync", "rt", "net", "io-util"] }
 
 [build-dependencies]
 slint-build = "1.18.1"

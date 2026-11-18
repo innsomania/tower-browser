@@ -20,6 +20,7 @@ pub mod suggest;
 pub mod theme;
 pub mod ui;
 pub mod update_notice;
+pub mod updater;
 pub mod view_model;
 pub mod wallpaper;
 

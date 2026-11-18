@@ -235,3 +235,114 @@ async fn leftover_old_from_a_crash_is_restored_when_install_fails() {
     assert_eq!(marker(&dest), "survivor");
     assert_clean(&dest, &staging);
 }
+
+fn prep_opts(base: &str, dest: &std::path::Path) -> InstallOptions {
+    let mut o = opts(base, dest, dest);
+    o.installed_version = Some(Version::new(1, 0, 0));
+    o
+}
+
+#[tokio::test]
+async fn prepare_keeps_the_folder_and_apply_swaps_it() {
+    let t = TempDir::new();
+    let (dest, cache) = (t.path().join("dest"), t.path().join("cache/prepared"));
+    let live = dest.join(APP_BUNDLE_NAME).join("Contents");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("marker"), "old").unwrap();
+    let base = serve(
+        "2.0.0",
+        packages(app_zip("v2", Some("2.0.0")), engine_zip(None)),
+    )
+    .await;
+    let prepared = crate::prepare(&prep_opts(&base, &dest), &cache, &|_| {})
+        .await
+        .unwrap();
+    assert_eq!(prepared.version, Version::new(2, 0, 0));
+    assert!(prepared.app_path.starts_with(&cache));
+    assert!(prepared.app_path.join("Contents/marker").exists());
+    // Nothing was installed yet.
+    assert_eq!(marker(&dest), "old");
+
+    let report = crate::apply(&prepared, &dest).unwrap();
+    assert!(report.replaced_existing);
+    assert_eq!(report.version, Version::new(2, 0, 0));
+    assert_eq!(marker(&dest), "v2");
+    assert!(!cache.exists(), "prepared folder must be gone");
+    assert!(!dest.join(format!(".{APP_BUNDLE_NAME}.new")).exists());
+    assert!(!dest.join(format!(".{APP_BUNDLE_NAME}.old")).exists());
+}
+
+#[tokio::test]
+async fn apply_refuses_a_changed_or_missing_bundle() {
+    let t = TempDir::new();
+    let (dest, cache) = (t.path().join("dest"), t.path().join("cache"));
+    let live = dest.join(APP_BUNDLE_NAME).join("Contents");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("marker"), "old").unwrap();
+    let base = serve(
+        "2.0.0",
+        packages(app_zip("v2", Some("2.0.0")), engine_zip(None)),
+    )
+    .await;
+    let prepared = crate::prepare(&prep_opts(&base, &dest), &cache, &|_| {})
+        .await
+        .unwrap();
+
+    // Version changed after the check.
+    let plist = prepared.app_path.join("Contents/Info.plist");
+    std::fs::write(&plist, crate::testkit::info_plist("9.9.9")).unwrap();
+    let err = crate::apply(&prepared, &dest).unwrap_err();
+    assert!(matches!(err, InstallError::PreparedInvalid(_)), "{err:?}");
+    assert_eq!(marker(&dest), "old");
+    assert!(cache.exists());
+
+    // Plist gone.
+    std::fs::remove_file(&plist).unwrap();
+    assert!(matches!(
+        crate::apply(&prepared, &dest).unwrap_err(),
+        InstallError::PreparedInvalid(_)
+    ));
+    assert_eq!(marker(&dest), "old");
+
+    // Bundle gone.
+    std::fs::remove_dir_all(&prepared.app_path).unwrap();
+    assert!(matches!(
+        crate::apply(&prepared, &dest).unwrap_err(),
+        InstallError::PreparedInvalid(_)
+    ));
+    assert_eq!(marker(&dest), "old");
+    assert!(!dest.join(format!(".{APP_BUNDLE_NAME}.new")).exists());
+}
+
+#[tokio::test]
+async fn prepare_failure_removes_its_folder() {
+    let t = TempDir::new();
+    let (dest, cache) = (t.path().join("dest"), t.path().join("cache"));
+    let mut pkgs = packages(app_zip("v2", Some("2.0.0")), engine_zip(None));
+    pkgs[1].advertised = Some([9u8; 32]);
+    let base = serve("2.0.0", pkgs).await;
+    let err = crate::prepare(&prep_opts(&base, &dest), &cache, &|_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        InstallError::Update(core_update::UpdateError::HashMismatch)
+    ));
+    assert!(!cache.exists());
+}
+
+#[tokio::test]
+async fn prepare_not_newer_downloads_nothing() {
+    let t = TempDir::new();
+    let (dest, cache) = (t.path().join("dest"), t.path().join("cache"));
+    let base = serve(
+        "1.0.0",
+        packages(app_zip("v1", Some("1.0.0")), engine_zip(None)),
+    )
+    .await;
+    let err = crate::prepare(&prep_opts(&base, &dest), &cache, &|_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InstallError::NotNewer { .. }));
+    assert!(!cache.exists());
+}

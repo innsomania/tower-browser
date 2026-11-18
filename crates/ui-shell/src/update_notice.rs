@@ -8,8 +8,8 @@
 //!   ready. Dismissing hides it until a *different* version is ready; the same version stays
 //!   hidden. A version text is accepted only when it is `x.y.z` (see `core_update::Version`).
 //!
-//! The "Restart" button only produces [`NoticeAction::Restart`]; the real restart and install
-//! come with the update installer (M5e) and the final build. Nothing here starts a check.
+//! The "Restart" button only produces [`NoticeAction::Restart`] (and dismisses the notice); the
+//! check, the cache and the install-and-relaunch are in `updater`. Nothing here starts a check.
 
 use std::time::{Duration, SystemTime};
 
@@ -48,7 +48,7 @@ pub fn should_check(
 /// What a press on a notice button asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeAction {
-    /// Restart now to install (the real restart comes later; callers only record it for now).
+    /// Restart now to install (the caller installs the prepared update, see `updater`).
     Restart,
     /// Hide the notice until a newer version is ready.
     Later,
@@ -105,8 +105,8 @@ impl UpdateNotice {
         self.ready.as_deref().map(notice_text)
     }
 
-    /// A button was pressed: `Later` dismisses; `Restart` also dismisses for now (the install
-    /// itself is not wired yet) and is reported to the caller.
+    /// A button was pressed: `Later` dismisses; `Restart` dismisses too (a failed install keeps
+    /// the notice hidden) and is reported to the caller, which does the install.
     pub fn press(&mut self, action: NoticeAction) -> NoticeAction {
         self.dismiss();
         action

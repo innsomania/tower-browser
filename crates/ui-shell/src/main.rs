@@ -152,6 +152,16 @@
 //! open. Pages without a host and protected windows show the counts with the picker off; private
 //! windows use the same per-site modes as normal ones. A second click, Esc or a click outside
 //! close it; full screen hides it like the other panels.
+//!
+//! In-app update (`updater`, `update_notice`): once the core is up (never with `--smoke`) a task on the core
+//! thread looks hourly whether the `update.auto_check` setting is on and a daily check is due; the check runs
+//! on its own thread (`updater::spawn_check`), downloads a newer signed version into
+//! `<profile>/update-cache`, and then every window shows the "Restart to update" notice (a window opened
+//! later shows it too). "Restart" installs it on a worker thread over the running `Oxira.app` (rollback on
+//! failure), then quits the normal way (session saved); after the core and the engine have stopped, `main`
+//! starts the new app with `/usr/bin/open -n`. An unbundled development run only logs and hides the notice.
+//! The server address and the trusted keys are still placeholders, so a real check fails (logged, never
+//! shown) until the server exists.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -182,6 +192,7 @@ use ui_shell::settings_worker;
 use ui_shell::suggest::{self, RequestSender};
 use ui_shell::theme::{self, Appearance};
 use ui_shell::ui::Shell;
+use ui_shell::updater;
 use ui_shell::view_model::Command;
 
 mod chrome_native;
@@ -317,6 +328,80 @@ async fn read_newtab_prefs(handle: &BrowserHandle) -> newtab::Prefs {
     newtab::Prefs::from_values(&|key| values.get(key).cloned().unwrap_or_default())
 }
 
+/// The in-app update loop (a task on the core runtime): every `POLL_INTERVAL` it reads
+/// `update.auto_check` again, and when a check is due (`updater::check_and_prepare` decides) prepares
+/// a newer version in the cache. A ready update reaches every window as the "Restart to update"
+/// notice. While one waits, no further check runs. Errors are logged by the updater only.
+async fn update_checks(handle: BrowserHandle, profile: PathBuf) {
+    let bundle = updater::current_bundle();
+    let installed = bundle.as_deref().and_then(installer::read_bundle_version);
+    let mut tick = tokio::time::interval(updater::POLL_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        if updater::pending_version().is_some() {
+            continue;
+        }
+        let auto_check = handle
+            .get_setting(app_core::UPDATE_AUTO_CHECK_KEY)
+            .await
+            .is_ok_and(|s| updater::auto_check_enabled(&s.value));
+        if !auto_check {
+            continue;
+        }
+        let opts = updater::production_options(&profile, installed);
+        let now = std::time::SystemTime::now();
+        if let Some(prepared) = updater::spawn_check(profile.clone(), auto_check, now, opts).await {
+            let version = prepared.version.to_string();
+            updater::set_pending(prepared);
+            let _ = slint::invoke_from_event_loop(move || update_ready(&version));
+        }
+    }
+}
+
+/// A prepared update is ready: every open window shows the notice (a protected window ignores it).
+fn update_ready(version: &str) {
+    let all: Vec<Rc<WindowUi>> = WINDOWS.with(|w| w.borrow().values().cloned().collect());
+    for win in all {
+        win.shell.update_ready(version);
+    }
+}
+
+/// The bundle to start once the app has stopped (set after a successful install).
+static RELAUNCH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// "Restart" in the update notice (UI thread): installs the prepared update over the running app
+/// on a worker thread, then quits the normal way. The new app is started by `main` after the
+/// engine has stopped. Without a bundle (development run) or a prepared update it only logs.
+fn restart_update() {
+    let Some(bundle) = updater::current_bundle() else {
+        eprintln!("oxira: update: not running from an app bundle; nothing installed");
+        return;
+    };
+    let Some(prepared) = updater::take_pending() else {
+        eprintln!("oxira: update: nothing is prepared");
+        return;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("oxira-update-apply".into())
+        .spawn(move || {
+            let relaunch = |bundle: &std::path::Path| {
+                if let Ok(mut slot) = RELAUNCH.lock() {
+                    *slot = Some(bundle.to_path_buf());
+                }
+            };
+            match updater::apply_and_relaunch(Some(&prepared), Some(&bundle), &relaunch) {
+                updater::RestartOutcome::Relaunched => {
+                    let _ = slint::invoke_from_event_loop(quit_app);
+                }
+                other => eprintln!("oxira: update not installed: {other:?}"),
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("oxira: update: cannot start the install: {err}");
+    }
+}
+
 /// Builds the engine on the core thread once the event sink exists.
 type EngineFactory = Box<dyn FnOnce(Arc<dyn EventSink>) -> Arc<dyn BrowserEngine> + Send>;
 
@@ -404,6 +489,7 @@ fn start_core(
         .map_err(|e| e.to_string())?;
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let profile_dir = data_dir.clone();
+    let update_dir = data_dir.clone();
     let thread = std::thread::Builder::new()
         .name("oxira-core".into())
         .spawn(move || {
@@ -493,6 +579,10 @@ fn start_core(
                         }
                     });
                 });
+                // The in-app update check (never in a smoke run, which stays offline).
+                if !smoke {
+                    tokio::spawn(update_checks(handle.clone(), update_dir));
+                }
                 let bridge = Bridge::spawn(handle, |event| {
                     // Hand the event to the UI thread; no polling.
                     let _ = slint::invoke_from_event_loop(move || on_event(event));
@@ -559,7 +649,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(&options, data_dir) {
+    let result = run(&options, data_dir);
+    // An installed update: the engine and the core have stopped, start the new app now.
+    let relaunch = RELAUNCH.lock().ok().and_then(|mut slot| slot.take());
+    if let Some(bundle) = relaunch
+        && let Err(err) = updater::launch_new_instance(&bundle)
+    {
+        eprintln!("oxira: update installed, but the new app did not start: {err}");
+    }
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("oxira: {err}");
@@ -1085,6 +1183,10 @@ fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error
         move |request| panels.send(window, request),
     )?);
     shell.set_utc_offset_source(chrome_native::utc_offset_ms);
+    shell.set_update_restart(restart_update);
+    if let Some(version) = updater::pending_version() {
+        shell.update_ready(&version.to_string());
+    }
     shell.set_file_picker(chrome_native::pick_csv_file);
     // The Customize sheet: settings go to the settings worker (also private and protected windows:
     // they are app settings, not browsing data); the wallpaper copy goes to the profile folder.
