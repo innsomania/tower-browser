@@ -1888,14 +1888,6 @@ pub enum Request {
         /// What to store.
         action: ModeAction,
     },
-    /// The data of the new tab page (`crate::newtab`), answered with [`Reply::NewTab`] to
-    /// the asking window. `full` reads the bookmarks, the closed tabs of the window and
-    /// the blocked count too (a normal window); otherwise only the most visited sites
-    /// (private and protected windows). It only reads; nothing is stored.
-    NewTab {
-        /// Whether to read everything (a normal window).
-        full: bool,
-    },
     /// The data of the Launchpad (`crate::launchpad`), answered with [`Reply::Launchpad`] to
     /// the asking window: the most visited sites and the newest bookmarks (only when `full`,
     /// a normal window; otherwise empty). It only reads; nothing is stored.
@@ -1951,8 +1943,6 @@ pub enum Reply {
         /// What the popover shows.
         info: ShieldInfo,
     },
-    /// The new tab page's data (only to the window that asked).
-    NewTab(crate::newtab::NewTabData),
     /// The Launchpad's data (only to the window that asked).
     Launchpad(crate::launchpad::LaunchpadData),
     /// The browsers found on this Mac (only to the window that asked).
@@ -2059,29 +2049,6 @@ pub fn spawn_worker(
                             entry.1 = None;
                         }
                         send_shield(&handle, &sink, &mut shields, window).await;
-                        continue;
-                    }
-                    Request::NewTab { full } => {
-                        let top = handle
-                            .top_sites(crate::newtab::SITE_LIMIT)
-                            .await
-                            .unwrap_or_default();
-                        let (bookmarks, closed, blocked) = if full {
-                            (
-                                handle.bookmarks().await.unwrap_or_default(),
-                                handle
-                                    .closed_tabs(window, crate::newtab::CLOSED_LIMIT)
-                                    .await
-                                    .unwrap_or_default(),
-                                handle.blocked_counts().await.map_or(0, |(total, _)| total),
-                            )
-                        } else {
-                            (Vec::new(), Vec::new(), 0)
-                        };
-                        let data = crate::newtab::NewTabData::from_core(
-                            &top, &bookmarks, &closed, blocked,
-                        );
-                        sink(Some(window), Reply::NewTab(data));
                         continue;
                     }
                     Request::Launchpad { full } => {

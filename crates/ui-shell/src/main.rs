@@ -72,36 +72,16 @@
 //! and (a normal window, `newtab.show_sponsored` on, a non-empty list) sponsored tiles; empty sections are hidden and
 //! "Daha fazla" grows one to three rows. Typed text shows the search panel's result list. An open tab is switched to,
 //! every other tile or result opens in a NEW tab. A second press of the button or ⌘T, Esc or a click outside closes it.
-//! It works without a tab; private and protected windows only show the field, the open tabs and typed results. The old
-//! new tab page (`newtab`) still exists for a blank tab.
+//! It works without a tab; private and protected windows only show the field, the open tabs and typed results.
 //!
-//! A blank tab (`about:blank`, an empty address) shows the new tab page (`newtab`, `ui/newtab.slint`) in the page area
-//! instead of an empty page: a dusk (dark) or daylight (light) dunes wallpaper with glass cards, following the app's
-//! look. From top to bottom: the date, a big local clock (24 h, updated every few seconds), the greeting for the local
-//! hour, a chip with the requests blocked since launch (hidden at 0), a search bar (a click opens the search panel,
-//! like ⌘K), up to eight shortcuts to the most visited sites (`BrowserHandle::top_sites`; a site's own icon when an open
-//! tab on it has one, else a letter tile; a click opens it in this tab) and a shelf with the "Reading list" (the four
-//! newest bookmarks; "See all" opens the bookmark list) and "Recently closed" (up to four tabs this window could
-//! reopen, `BrowserHandle::closed_tabs`; a click reopens that exact tab, "Reopen all" all of them). Private and
-//! protected windows only show the clock, greeting, search bar and shortcuts. The page is a Slint surface UNDER the
-//! native page view, so the shell hides that window's page view while the ACTIVE tab is blank
-//! (`chrome_native::set_page_blank`, separate from full screen) and shows it again at the first navigation, tab
-//! switch or close. The data is read on the panel worker (`panels::Request::NewTab`) when a blank tab becomes active
-//! and when a tab closes while the page shows; showing the page writes nothing. At the smallest size the clock
-//! shrinks, shortcuts wrap or drop, the shelf stacks or goes away (`newtab::layout`).
-//!
-//! The page's "Customize" button (bottom right) opens a sheet (a side panel, or a bottom sheet in a window under 760 px
-//! wide; Escape or its round close button closes it, and so do opening another overlay panel and leaving the blank
-//! tab): wallpaper (the dunes of the current look, four presets or "Your image": `chrome_native::pick_image_file`, the
-//! image up to 20 MB is copied into the profile folder as `newtab-wallpaper.<ext>` on a worker thread by `wallpaper`),
-//! Appearance (Auto / Light / Dark: the same `appearance.mode` setting Settings writes), Glass (a slider saved when it
-//! is let go) and six switches (clock and greeting, shortcuts, reading list, recently closed, blocked trackers,
-//! sponsored shortcuts: labelled tiles from the compiled-in list `data/sponsored.json`, empty today, see `sponsored`;
-//! also a switch in Settings > Privacy).
-//! Everything is stored through the settings worker as `newtab.*` settings (`app_core` registry), also from private
-//! and protected windows (app settings, not browsing data); every snapshot the worker sends reaches all open windows
-//! (`settings_changed`), so every new tab page follows live. Private and protected windows never show the reading
-//! list, recently closed tabs, blocked chip or sponsored tiles, whatever the switches say.
+//! A blank tab (`about:blank`, an empty address) shows no page: the page area stays empty (the window's plain
+//! background; the shell hides that window's native page view while the ACTIVE tab is blank,
+//! `chrome_native::set_page_blank`, separate from full screen) and the Launchpad opens over it by itself, once each
+//! time a blank tab becomes the active one (`launchpad::auto_open`): at startup with a blank tab, after the last tab
+//! was closed (the core opens a blank one) and when switching to an existing blank tab. Esc or a click outside closes
+//! it and it stays closed until the next change; it never opens by itself in page full screen. The
+//! `newtab.show_sponsored` setting (stored through the settings worker, also from private and protected windows;
+//! also a switch in Settings > Privacy) reaches every open window (`settings_changed`).
 //!
 //! The settings window (`settings_ui`, `settings_worker`, `ui/settings.slint`, rules in `settings_logic`) is its own
 //! normal window, one for the whole app: Cmd+, or the dots menu's "Settings…" opens it, a second time brings it
@@ -198,7 +178,6 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use ui_shell::CHROME_HEIGHT;
 use ui_shell::bridge::{Bridge, CommandSender, Event};
 use ui_shell::launch::{Options, USAGE};
-use ui_shell::newtab;
 use ui_shell::panels;
 use ui_shell::settings_logic;
 use ui_shell::settings_ui::{self, SettingsUi};
@@ -260,10 +239,8 @@ struct Env {
     settings: settings_worker::RequestSender,
     /// The `appearance.*` settings in force (changes with the settings window).
     appearance: Cell<Appearance>,
-    /// What the new tab page's Customize sheet holds now (a new window starts with it).
-    newtab_prefs: RefCell<newtab::Prefs>,
-    /// The profile folder (a chosen wallpaper image is copied into it).
-    data_dir: PathBuf,
+    /// The `newtab.show_sponsored` setting now (a new window starts with it).
+    show_sponsored: Cell<bool>,
     system: Cell<SystemLook>,
     /// How many windows were opened so far (cascade offset, panel sequence base).
     opened: Cell<u64>,
@@ -310,10 +287,8 @@ struct Core {
     windows: Vec<(WindowId, bool)>,
     /// The `appearance.*` settings as stored when the core started.
     appearance: Appearance,
-    /// The Customize sheet's settings as stored when the core started.
-    newtab_prefs: newtab::Prefs,
-    /// The profile folder.
-    data_dir: PathBuf,
+    /// The `newtab.show_sponsored` setting as stored when the core started.
+    show_sponsored: bool,
     thread: std::thread::JoinHandle<()>,
 }
 
@@ -334,14 +309,14 @@ async fn read_appearance(handle: &BrowserHandle) -> Appearance {
     .with_band_motion(&get(app_core::BAND_MOTION_KEY).await)
 }
 
-/// Reads what the Customize sheet holds: the `newtab.*` settings and `appearance.mode` (an
-/// unreadable one means its default).
-async fn read_newtab_prefs(handle: &BrowserHandle) -> newtab::Prefs {
-    let mut values = BTreeMap::new();
-    for info in handle.list_settings().await.unwrap_or_default() {
-        values.insert(info.key, info.value);
-    }
-    newtab::Prefs::from_values(&|key| values.get(key).cloned().unwrap_or_default())
+/// Reads the `newtab.show_sponsored` setting (an unreadable one means on).
+async fn read_show_sponsored(handle: &BrowserHandle) -> bool {
+    let value = handle
+        .get_setting(app_core::NEWTAB_SPONSORED_KEY)
+        .await
+        .map(|s| s.value)
+        .unwrap_or_default();
+    ui_shell::launchpad::sponsored_on(&value)
 }
 
 /// The in-app update loop (a task on the core runtime): every `POLL_INTERVAL` it reads
@@ -504,7 +479,6 @@ fn start_core(
         .build()
         .map_err(|e| e.to_string())?;
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-    let profile_dir = data_dir.clone();
     let update_dir = data_dir.clone();
     let thread = std::thread::Builder::new()
         .name("oxira-core".into())
@@ -546,7 +520,7 @@ fn start_core(
                     tokio::spawn(open_test_window(handle.clone(), true, url));
                 }
                 let appearance = read_appearance(&handle).await;
-                let newtab_prefs = read_newtab_prefs(&handle).await;
+                let show_sponsored = read_show_sponsored(&handle).await;
                 let windows: Vec<(WindowId, bool)> = handle
                     .windows()
                     .await
@@ -584,7 +558,7 @@ fn start_core(
                     });
                 });
                 // The settings worker's answers go to the settings window (when it exists), and
-                // every snapshot also reaches the open windows' new tab pages (Customize sheet).
+                // every snapshot also reaches the open windows (the Launchpad's sponsored switch).
                 let settings = settings_worker::spawn_worker(handle.clone(), |reply| {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let settings_worker::Reply::Snapshot { snapshot, .. } = &reply {
@@ -610,7 +584,7 @@ fn start_core(
                     settings,
                     report.restored_tabs,
                     windows,
-                    (appearance, newtab_prefs),
+                    (appearance, show_sponsored),
                 )));
                 // Serve the windows' commands until the UI sends quit on close.
                 if let Err(err) = bridge.wait().await {
@@ -627,7 +601,7 @@ fn start_core(
             settings,
             restored,
             windows,
-            (appearance, newtab_prefs),
+            (appearance, show_sponsored),
         ))) => Ok(Core {
             sender,
             suggest,
@@ -636,8 +610,7 @@ fn start_core(
             restored,
             windows,
             appearance,
-            newtab_prefs,
-            data_dir: profile_dir,
+            show_sponsored,
             thread,
         }),
         Ok(Err(message)) => {
@@ -793,8 +766,7 @@ fn run_windows(
         panels: core.panels.clone(),
         settings: core.settings.clone(),
         appearance: Cell::new(core.appearance),
-        newtab_prefs: RefCell::new(core.newtab_prefs.clone()),
-        data_dir: core.data_dir.clone(),
+        show_sponsored: Cell::new(core.show_sponsored),
         system: Cell::new(SystemLook::read()),
         opened: Cell::new(0),
         #[cfg(feature = "cef")]
@@ -904,9 +876,9 @@ fn appearance_changed(appearance: Appearance) {
 }
 
 /// The settings worker sent a fresh snapshot (after any change, from the Settings window, the
-/// Customize sheet of any window or the first load): an `appearance.*` change repaints every window
-/// (also when the Settings window is not open), and every window's new tab page and sheet follow
-/// the `newtab.*` values.
+/// Launchpad's menu of any window or the first load): an `appearance.*` change repaints every window
+/// (also when the Settings window is not open), and every window's Launchpad follows
+/// `newtab.show_sponsored`.
 fn settings_changed(snapshot: &settings_worker::Snapshot) {
     let Some(env) = env() else { return };
     let appearance = Appearance::from_values(
@@ -918,11 +890,12 @@ fn settings_changed(snapshot: &settings_worker::Snapshot) {
     if appearance != env.appearance.get() {
         appearance_changed(appearance);
     }
-    let prefs = newtab::Prefs::from_values(&|key| snapshot.value(key).to_owned());
-    *env.newtab_prefs.borrow_mut() = prefs.clone();
+    let sponsored =
+        ui_shell::launchpad::sponsored_on(snapshot.value(app_core::NEWTAB_SPONSORED_KEY));
+    env.show_sponsored.set(sponsored);
     let all: Vec<Rc<WindowUi>> = WINDOWS.with(|w| w.borrow().values().cloned().collect());
     for win in all {
-        win.shell.set_newtab_prefs(prefs.clone());
+        win.shell.set_show_sponsored(sponsored);
     }
 }
 
@@ -1204,20 +1177,16 @@ fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error
         shell.update_ready(&version.to_string());
     }
     shell.set_file_picker(chrome_native::pick_csv_file);
-    // The Customize sheet: settings go to the settings worker (also private and protected windows:
-    // they are app settings, not browsing data); the wallpaper copy goes to the profile folder.
+    // The Launchpad's sponsored switch: settings go to the settings worker (also private and
+    // protected windows: they are app settings, not browsing data).
     let settings = env.settings.clone();
-    shell.set_newtab_settings(
-        move |key, value| {
-            settings.send(settings_worker::Request::Set {
-                key: key.to_owned(),
-                value: value.to_owned(),
-            });
-        },
-        env.data_dir.clone(),
-    );
-    shell.set_image_picker(chrome_native::pick_image_file);
-    shell.set_newtab_prefs(env.newtab_prefs.borrow().clone());
+    shell.set_settings_writer(move |key, value| {
+        settings.send(settings_worker::Request::Set {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        });
+    });
+    shell.set_show_sponsored(env.show_sponsored.get());
     let win = Rc::new(WindowUi {
         shell: shell.clone(),
         private,
@@ -1358,9 +1327,9 @@ fn attach_macos(
                 ui.on_drag_window(chrome_native::begin_window_drag);
                 ui.on_fit_window(move || chrome_native::zoom_window(key));
                 wire_fullscreen(&win.shell, key);
-                // A blank active tab shows the Slint new tab page, so the page view hides.
+                // A blank active tab shows no page, so the native page view hides.
                 win.shell
-                    .set_newtab_host(move |shown| chrome_native::set_page_blank(key, shown));
+                    .set_blank_host(move |shown| chrome_native::set_page_blank(key, shown));
             } else {
                 // No native band: Slint paints solid pills itself.
                 ui.global::<ui_shell::ui::Theme>().set_native(false);

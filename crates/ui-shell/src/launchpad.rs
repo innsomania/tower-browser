@@ -5,7 +5,7 @@
 //! as an opaque centered card: a search field and, while nothing is typed, up to four sections
 //! of icon tiles in five columns, each with a "Daha fazla" link that grows it to three rows:
 //!
-//! * "Öneriler": the most visited sites (the new tab page's `top_sites` source);
+//! * "Öneriler": the most visited sites (the core's `top_sites`);
 //! * "Yer imleri": the newest bookmarks;
 //! * "Açık sekmeler": the window's open tabs;
 //! * "Sponsorlu": the sponsored tiles of `sponsored` (labelled, at most
@@ -13,19 +13,24 @@
 //!   has among the suggestions is dropped with [`sponsored::without_hosts`]).
 //!
 //! A section without items is not shown. Private and protected windows never show "Öneriler",
-//! "Yer imleri" or "Sponsorlu" (the same rules as the new tab page: nothing from the history or
-//! the bookmarks, no sponsors); they keep the field, the open tabs and the typed results.
+//! "Yer imleri" or "Sponsorlu" (nothing from the history or the bookmarks, no sponsors); they keep the field, the open tabs and the typed results.
 //! "Sponsorlu" also needs the `newtab.show_sponsored` setting on. Typed text replaces the
 //! sections with the search panel's result list (`suggest::Panel`).
 //!
 //! What a tile does ([`tile_action`]): an open tab is switched to; every other tile opens in a
 //! NEW tab after the active one, so the page under the panel is never navigated. Opening the
 //! panel writes nothing; its data is read on the panel worker ([`LaunchpadData`]).
+//!
+//! A blank tab (`about:blank`, an empty address) shows no page: the page area stays empty and
+//! the Launchpad opens over it by itself, once each time a blank tab becomes the active one
+//! ([`auto_open`]): at startup with a blank tab, after the last tab was closed (the core
+//! opens a blank one), and when switching to an existing blank tab. Esc or a click outside
+//! closes it and it stays closed until the next change. It never opens by itself in page
+//! full screen, nor without a tab (a window without a tab only gets it from the button or ⌘T).
 
 use app_core::{Bookmark, HistoryEntry};
 use engine_api::Favicon;
 
-use crate::newtab::{ReadingData, SiteData, WindowKind};
 use crate::panels::{PopMode, layout};
 use crate::sponsored::{self, Sponsored};
 use crate::suggest::SearchAction;
@@ -134,6 +139,88 @@ impl Section {
     pub fn can_expand(&self) -> bool {
         self.tiles.len() > COLS
     }
+}
+
+/// What kind of window the panel is in; it decides which sections show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowKind {
+    /// An ordinary window: every section.
+    Normal,
+    /// A private window: no suggestions, bookmarks or sponsors.
+    Private,
+    /// A protected window (it saves nothing): like a private one.
+    Protected,
+}
+
+impl WindowKind {
+    /// The kind of a window from its flags (protected wins).
+    #[must_use]
+    pub fn of(private: bool, protected: bool) -> Self {
+        if protected {
+            Self::Protected
+        } else if private {
+            Self::Private
+        } else {
+            Self::Normal
+        }
+    }
+
+    /// Whether the worker should read the most visited sites and the bookmarks.
+    #[must_use]
+    pub fn full(self) -> bool {
+        self == Self::Normal
+    }
+}
+
+/// One frequently visited site (what the worker reads).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteData {
+    /// The site's home page; a click opens it.
+    pub url: String,
+    /// The site name shown under the tile (host without `www.`).
+    pub host: String,
+}
+
+/// One bookmark.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadingData {
+    /// The bookmark's title (the host when it has none).
+    pub title: String,
+    /// The address a click opens.
+    pub url: String,
+    /// The host shown after the title.
+    pub host: String,
+}
+
+/// Whether the page area is blank: the active tab has an empty address and its page is not in
+/// full screen. Without a tab there is nothing blank to show.
+#[must_use]
+pub fn blank_shown(active: Option<&TabView>, fullscreen: bool) -> bool {
+    !fullscreen && active.is_some_and(|t| t.url.trim().is_empty())
+}
+
+/// What the shell knew at one update, to decide about opening the panel by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The page area was blank ([`blank_shown`]).
+    pub blank: bool,
+    /// The active tab.
+    pub tab: Option<TabId>,
+}
+
+/// Whether the panel opens by itself: the page area is blank now and it was not before
+/// (a blank tab appeared, or leaving full screen) or another tab is the active one. It does not
+/// open again for the same blank tab, never in full screen or on a non-blank tab, and never
+/// without a tab.
+#[must_use]
+pub fn auto_open(before: Seen, now: Seen) -> bool {
+    now.blank && (!before.blank || before.tab != now.tab)
+}
+
+/// A `newtab.show_sponsored` value as on or off (anything but `off` is on).
+#[must_use]
+pub fn sponsored_on(value: &str) -> bool {
+    !value.trim().eq_ignore_ascii_case("off")
 }
 
 /// What the panel worker reads when the panel opens (reads only; nothing is stored).
@@ -576,5 +663,58 @@ mod tests {
             results_height(500),
             results_height(crate::suggest::MAX_ROWS)
         );
+    }
+
+    fn seen(blank: bool, tab: u64) -> Seen {
+        Seen {
+            blank,
+            tab: Some(tab),
+        }
+    }
+
+    #[test]
+    fn blank_page_area_rules() {
+        let blank = tab(1, "", "");
+        let page = tab(2, "A", "https://a.example/");
+        assert!(blank_shown(Some(&blank), false));
+        assert!(!blank_shown(Some(&blank), true), "never in full screen");
+        assert!(!blank_shown(Some(&page), false));
+        assert!(!blank_shown(None, false), "no tab, nothing blank");
+    }
+
+    #[test]
+    fn auto_open_once_per_blank_tab() {
+        // A blank tab becomes active (startup, last tab closed): opens.
+        assert!(auto_open(Seen::default(), seen(true, 1)));
+        assert!(auto_open(seen(false, 1), seen(true, 2)));
+        // The same blank tab on the next update (Esc closed the panel): not again.
+        assert!(!auto_open(seen(true, 1), seen(true, 1)));
+        // Another blank tab becomes active: opens again.
+        assert!(auto_open(seen(true, 1), seen(true, 2)));
+        // A page, no tab, or full screen: never.
+        assert!(!auto_open(seen(true, 1), seen(false, 2)));
+        assert!(!auto_open(Seen::default(), Seen::default()));
+        assert!(!auto_open(seen(false, 1), seen(false, 1)));
+        let fullscreen = Seen {
+            blank: blank_shown(Some(&tab(3, "", "")), true),
+            tab: Some(3),
+        };
+        assert!(!auto_open(seen(false, 2), fullscreen));
+    }
+
+    #[test]
+    fn sponsored_setting_values() {
+        assert!(sponsored_on("on"));
+        assert!(sponsored_on(""));
+        assert!(!sponsored_on("off"));
+        assert!(!sponsored_on(" OFF "));
+    }
+
+    #[test]
+    fn window_kind_from_flags() {
+        assert_eq!(WindowKind::of(false, false), WindowKind::Normal);
+        assert_eq!(WindowKind::of(true, false), WindowKind::Private);
+        assert_eq!(WindowKind::of(true, true), WindowKind::Protected);
+        assert_eq!(WindowKind::of(false, true), WindowKind::Protected);
     }
 }

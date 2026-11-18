@@ -618,7 +618,7 @@ export component SettingsWindow inherits Window {
                                 }
                                 Line {
                                     title: "Sponsored shortcuts";
-                                    detail: "A few tiles labelled Sponsored at the end of the shortcuts on the new tab page. Nothing is tracked or sent; never shown in private or protected windows.";
+                                    detail: "A few tiles labelled Sponsored at the end of the new tab panel's shortcuts. Nothing is tracked or sent; never shown in private or protected windows.";
                                     Toggle { on: root.sponsored-shortcuts; toggled => { root.toggle-sponsored-shortcuts(); } }
                                 }
                             }

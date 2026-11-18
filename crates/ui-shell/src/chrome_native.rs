@@ -20,8 +20,8 @@
 //!   buttons (they cannot be drawn by Slint).
 //! * The native page view (added by [`add_page_view`]) in the content view,
 //!   below the band. It sits ABOVE the Slint surface, so it is hidden
-//!   ([`set_page_blank`]) while the window's active tab is blank: the Slint new tab page
-//!   (`ui/newtab.slint`) shows in the page area then. That is separate from full screen
+//!   ([`set_page_blank`]) while the window's active tab is blank: the window's plain
+//!   background shows in the page area then and the Launchpad opens over it. That is separate from full screen
 //!   ([`set_page_fullscreen`]): a page in full screen always shows the page view, and
 //!   leaving full screen puts back whatever the blank state says.
 //! * The overlay host ([`panel_install`]): the suggestion panel's own Slint
@@ -58,7 +58,7 @@ const BAND_HEIGHT: f64 = 58.0;
 pub use imp::{
     Look, PanelEvents, PopEvents, WindowKey, add_page_view, apply, begin_window_drag,
     disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_install,
-    panel_set, pick_csv_file, pick_folder, pick_image_file, pop_install, pop_set, reduce_motion,
+    panel_set, pick_csv_file, pick_folder, pop_install, pop_set, reduce_motion,
     reduce_transparency, set_island, set_page_blank, set_page_fullscreen, system_is_dark,
     toggle_window_fullscreen, utc_offset_ms, window_is_fullscreen, zoom_window,
 };
@@ -69,7 +69,7 @@ pub use default_browser::{bundle_path, current_default_browser, set_default_brow
 #[cfg(not(target_os = "macos"))]
 pub use fallback::{
     bundle_path, current_default_browser, disable_window_tabbing, pick_csv_file, pick_folder,
-    pick_image_file, reduce_motion, set_default_browser, system_is_dark, utc_offset_ms,
+    reduce_motion, set_default_browser, system_is_dark, utc_offset_ms,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -88,11 +88,6 @@ mod fallback {
 
     /// No file chooser off macOS.
     pub fn pick_csv_file() -> Option<std::path::PathBuf> {
-        None
-    }
-
-    /// No file chooser off macOS.
-    pub fn pick_image_file() -> Option<std::path::PathBuf> {
         None
     }
 
@@ -1301,36 +1296,6 @@ mod imp {
         Some(std::path::PathBuf::from(path.to_string()))
     }
 
-    /// Shows the system "open" chooser for the new tab wallpaper (one image file: png, jpg, jpeg,
-    /// heic or webp, no folders) and returns the chosen path, or `None` when the user cancels (or
-    /// off the main thread). It blocks until the panel closes, like any modal panel.
-    pub fn pick_image_file() -> Option<std::path::PathBuf> {
-        let mtm = MainThreadMarker::new()?;
-        let panel = NSOpenPanel::openPanel(mtm);
-        panel.setCanChooseFiles(true);
-        panel.setCanChooseDirectories(false);
-        panel.setAllowsMultipleSelection(false);
-        panel.setMessage(Some(&NSString::from_str(
-            "Choose an image for the new tab wallpaper",
-        )));
-        panel.setPrompt(Some(&NSString::from_str("Choose")));
-        let types = NSArray::from_retained_slice(&[
-            NSString::from_str("png"),
-            NSString::from_str("jpg"),
-            NSString::from_str("jpeg"),
-            NSString::from_str("heic"),
-            NSString::from_str("webp"),
-        ]);
-        // As in `pick_csv_file`: the file type list only narrows what can be chosen.
-        #[allow(deprecated)]
-        panel.setAllowedFileTypes(Some(&types));
-        if panel.runModal() != NSModalResponseOK {
-            return None;
-        }
-        let path = panel.URL()?.path()?;
-        Some(std::path::PathBuf::from(path.to_string()))
-    }
-
     /// A native chooser for one folder (the downloads folder); `None` when cancelled. Main thread only.
     pub fn pick_folder() -> Option<std::path::PathBuf> {
         let mtm = MainThreadMarker::new()?;
@@ -1610,8 +1575,9 @@ mod imp {
         /// The top-bar views and whether each was hidden before full screen;
         /// `Some` while the page is in full screen.
         hidden: Option<Vec<(Retained<NSView>, bool)>>,
-        /// The window's active tab is blank: the new tab page shows instead of this view
-        /// (the view is hidden, unless the page is in full screen).
+        /// The window's active tab is blank: no page shows (the window's plain
+        /// background does, the Launchpad opens over it): this view is hidden, unless the page
+        /// is in full screen.
         blank: bool,
     }
 
@@ -1705,7 +1671,7 @@ mod imp {
                         .collect::<Vec<_>>()
                 });
                 page.hidden = Some(saved);
-                // A page in full screen is never covered by the new tab page.
+                // A page in full screen is never hidden for a blank tab.
                 page.view.setHidden(false);
                 page.view.setFrame(parent.bounds());
                 round_layer(&page.view, 0.0);
@@ -1723,9 +1689,9 @@ mod imp {
         });
     }
 
-    /// The new tab page of the window `key` shows (`blank`: its active tab is blank) or
-    /// not. While it shows, the native page view is hidden so the Slint page below it is
-    /// visible and takes the mouse; otherwise the page view shows again. Independent of
+    /// The page area of the window `key` is blank (`blank`: its active tab is blank) or
+    /// not. While it is, the native page view is hidden so the window's background below it
+    /// shows (and the Launchpad opens over it); otherwise the page view shows again. Independent of
     /// full screen ([`set_page_fullscreen`]): during a page's full screen the view stays
     /// shown and the state is applied when it ends. Does nothing for an unknown window
     /// or off the main thread.

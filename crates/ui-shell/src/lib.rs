@@ -11,7 +11,6 @@ pub mod fullscreen;
 pub mod groups;
 pub mod launch;
 pub mod launchpad;
-pub mod newtab;
 pub mod panels;
 pub mod settings_logic;
 pub mod settings_ui;
@@ -23,7 +22,6 @@ pub mod ui;
 pub mod update_notice;
 pub mod updater;
 pub mod view_model;
-pub mod wallpaper;
 
 /// Height of the top band in logical pixels (`design/tokens.md` section 4);
 /// must match `ui/shell.slint`. The native page view starts below it.

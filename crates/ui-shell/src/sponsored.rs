@@ -1,5 +1,5 @@
-//! The sponsored shortcuts of the new tab page: a few tiles labelled "Sponsored" at the end of
-//! the shortcuts row.
+//! The sponsored shortcuts of the Launchpad panel: a few tiles labelled "Sponsored" at the end of
+//! its sections.
 //!
 //! The list is compiled into the program from `data/sponsored.json` (an array of
 //! `{ "title": "...", "url": "https://..." }`). **It ships empty**: there is no sponsor
@@ -11,8 +11,8 @@
 //! not `https`, the title is empty or longer than [`TITLE_MAX`] characters, or another entry has
 //! the same site; at most [`MAX_TILES`] are kept. [`without_hosts`] drops a tile whose site the
 //! user already has as a shortcut. Whether the tiles show at all (never in private or protected
-//! windows, off with `newtab.show_sponsored` or `newtab.show_shortcuts`) is decided in
-//! `newtab::view`.
+//! windows, off with `newtab.show_sponsored`) is decided in
+//! `launchpad::sections`.
 
 use std::sync::OnceLock;
 

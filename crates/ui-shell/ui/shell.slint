@@ -10,9 +10,7 @@
 // content. Elsewhere (`Theme.native` false) Slint paints solid pills itself.
 
 import { Theme } from "theme.slint";
-import { NewTabPage, NewTabSite, NewTabRow } from "newtab.slint";
 export { Theme } from "theme.slint";
-export { NewTabSite, NewTabRow } from "newtab.slint";
 export { SettingsWindow, ChoiceItem, RowItem } from "settings.slint";
 
 export struct TileItem {
@@ -2354,74 +2352,11 @@ export component ShellWindow inherits Window {
     in property <int> download-ring: 0;
     // The history, downloads, save-password or saved-logins panel is open (Esc then closes it).
     in property <bool> pop-open: false;
-    // The new tab page (ui/newtab.slint, rules and layout in src/newtab.rs): shown in the page
-    // area while the active tab is blank; the native page view is hidden then.
-    in property <bool> newtab-visible: false;
-    in property <bool> newtab-dark: true;
-    // The Customize sheet and the page's look (ui/newtab.slint, values from src/newtab.rs).
-    in-out property <bool> newtab-sheet-open: false;
-    in property <bool> newtab-tone-dark: true;
-    in property <float> newtab-glass-alpha: 0.36;
-    in property <float> newtab-sheet-alpha: 0.75;
-    in property <int> newtab-wall-kind: 0;
-    in property <color> newtab-wall-from: #0f2027;
-    in property <color> newtab-wall-to: #2c5364;
-    in property <image> newtab-wall-image;
-    in property <string> newtab-wall-selected: "dusk";
-    in property <string> newtab-wall-note;
-    in property <string> newtab-mode: "auto";
-    in property <int> newtab-glass: 50;
-    in property <bool> newtab-show-clock: true;
-    in property <bool> newtab-show-shortcuts: true;
-    in property <bool> newtab-show-reading: true;
-    in property <bool> newtab-show-closed: true;
-    in property <bool> newtab-show-blocked: true;
-    in property <bool> newtab-show-sponsored: true;
-    in property <length> newtab-pad-r: 64px;
-    in property <length> newtab-foot-y: 0px;
-    callback newtab-pick-wall(string);
-    callback newtab-pick-image();
-    callback newtab-set-mode(string);
-    callback newtab-glass-preview(int);
-    callback newtab-glass-set(int);
-    callback newtab-toggle(int);
-    // Raised from a worker thread when the chosen image was copied (its path) or refused.
-    callback newtab-image-copied(string);
-    callback newtab-image-refused(string);
-    changed newtab-sheet-open => { root.newtab-resized(); }
-    in property <string> newtab-clock;
-    in property <string> newtab-date;
-    in property <string> newtab-greeting;
-    in property <string> newtab-blocked;
-    in property <[NewTabSite]> newtab-sites;
-    in property <[NewTabRow]> newtab-reading;
-    in property <[NewTabRow]> newtab-closed;
-    // Where everything goes for the current size (`newtab::layout`).
-    in property <length> newtab-pad-x: 64px;
-    in property <length> newtab-content-w: 600px;
-    in property <length> newtab-top-y: 56px;
-    in property <bool> newtab-show-date: true;
-    in property <length> newtab-clock-size: 132px;
-    in property <length> newtab-clock-y: 78px;
-    in property <length> newtab-greeting-y: 209px;
-    in property <length> newtab-search-y: 267px;
-    in property <length> newtab-search-h: 54px;
-    in property <length> newtab-search-w: 640px;
-    in property <length> newtab-tiles-y: 347px;
-    in property <int> newtab-tile-cols: 8;
-    in property <int> newtab-shelf: 0;
-    in property <length> newtab-shelf-y: 0px;
-    in property <length> newtab-shelf-h: 0px;
-    // The page area's size (below the 58 px band); the Rust side lays the page out for it.
-    out property <length> newtab-w: root.width;
-    out property <length> newtab-h: max(0px, root.height - 58px);
-    changed newtab-w => { root.newtab-resized(); }
-    changed newtab-h => { root.newtab-resized(); }
-    callback newtab-resized();
-    callback newtab-open-site(int);
-    callback newtab-open-reading(int);
-    callback newtab-reopen(int);
-    callback newtab-reopen-all();
+    // A blank active tab shows no page (the native page view is hidden, the window's plain
+    // background fills the page area and the Launchpad opens over it).
+    in property <bool> blank-visible: false;
+    // The app's light or dark look (the Launchpad card follows it).
+    in property <bool> app-dark: true;
 
     // The key button at the trailing end of the address field: the page has a
     // login form and saved logins exist for the site (never in a protected window).
@@ -2627,10 +2562,6 @@ export component ShellWindow inherits Window {
                 root.dismiss-pop();
                 return accept;
             }
-            if (event.text == Key.Escape && root.newtab-sheet-open && !root.editing && !root.menu-open) {
-                root.newtab-sheet-open = false;
-                return accept;
-            }
             if (event.text == Key.Escape && root.editing) {
                 root.edit-end();
                 fs.focus();
@@ -2693,68 +2624,15 @@ export component ShellWindow inherits Window {
             reject
         }
 
-        // The new tab page, under the band.
-        NewTabPage {
+        // A blank active tab shows no page: the window's plain background fills the page area
+        // (the native page view is hidden) and the Launchpad opens over it.
+        Rectangle {
             x: 0px;
             y: 58px;
-            width: root.newtab-w;
-            height: root.newtab-h;
-            visible: root.newtab-visible;
-            dark: root.newtab-dark;
-            tone-dark: root.newtab-tone-dark;
-            glass-alpha: root.newtab-glass-alpha;
-            sheet-alpha: root.newtab-sheet-alpha;
-            wall-kind: root.newtab-wall-kind;
-            wall-from: root.newtab-wall-from;
-            wall-to: root.newtab-wall-to;
-            wall-image: root.newtab-wall-image;
-            wall-selected: root.newtab-wall-selected;
-            wall-note: root.newtab-wall-note;
-            mode: root.newtab-mode;
-            glass-level: root.newtab-glass;
-            show-clock: root.newtab-show-clock;
-            show-shortcuts: root.newtab-show-shortcuts;
-            show-reading: root.newtab-show-reading;
-            show-closed: root.newtab-show-closed;
-            show-blocked: root.newtab-show-blocked;
-            show-sponsored: root.newtab-show-sponsored;
-            sheet-open <=> root.newtab-sheet-open;
-            pad-r: root.newtab-pad-r;
-            foot-y: root.newtab-foot-y;
-            pick-wall(id) => { root.newtab-pick-wall(id); }
-            pick-image => { root.newtab-pick-image(); }
-            set-mode(id) => { root.newtab-set-mode(id); }
-            glass-preview(v) => { root.newtab-glass-preview(v); }
-            glass-set(v) => { root.newtab-glass-set(v); }
-            toggle(i) => { root.newtab-toggle(i); }
-            clock: root.newtab-clock;
-            date: root.newtab-date;
-            greeting: root.newtab-greeting;
-            blocked: root.newtab-blocked;
-            sites: root.newtab-sites;
-            reading: root.newtab-reading;
-            closed: root.newtab-closed;
-            pad-x: root.newtab-pad-x;
-            content-w: root.newtab-content-w;
-            top-y: root.newtab-top-y;
-            show-date: root.newtab-show-date;
-            clock-size: root.newtab-clock-size;
-            clock-y: root.newtab-clock-y;
-            greeting-y: root.newtab-greeting-y;
-            search-y: root.newtab-search-y;
-            search-h: root.newtab-search-h;
-            search-w: root.newtab-search-w;
-            tiles-y: root.newtab-tiles-y;
-            tile-cols: root.newtab-tile-cols;
-            shelf: root.newtab-shelf;
-            shelf-y: root.newtab-shelf-y;
-            shelf-h: root.newtab-shelf-h;
-            search => { root.show-search(); }
-            open-site(i) => { root.newtab-open-site(i); }
-            open-reading(i) => { root.newtab-open-reading(i); }
-            see-all => { root.start-bookmarks(); }
-            reopen(i) => { root.newtab-reopen(i); }
-            reopen-all => { root.newtab-reopen-all(); }
+            width: root.width;
+            height: max(0px, root.height - 58px);
+            visible: root.blank-visible;
+            background: Theme.page;
         }
 
         // The empty band drags the window; everything on top of it handles its own clicks.
