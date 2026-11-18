@@ -38,6 +38,9 @@ pub(crate) struct MenuContext {
     pub edit: EditState,
     /// Display name of the app's search engine.
     pub search_engine: String,
+    /// Where the menu was opened (view coordinates). `Some` adds "Inspect" as
+    /// the last entry; `None` (a protected view) leaves it out.
+    pub inspect_at: Option<(i32, i32)>,
 }
 
 /// What a custom item does when chosen.
@@ -48,6 +51,11 @@ pub(crate) enum Action {
     Reload,
     /// Print the page (the system print dialog).
     Print,
+    /// Open the developer tools on the element at this view point.
+    Inspect {
+        x: i32,
+        y: i32,
+    },
     /// Open the address in a new tab (through `NewViewRequested`).
     OpenInNewTab(String),
     /// Open the address in a new protected window (through
@@ -263,6 +271,10 @@ pub(crate) fn build(ctx: &MenuContext) -> Vec<Entry> {
             out.push(Entry::Separator);
         }
         out.extend(group);
+    }
+    if let Some((x, y)) = ctx.inspect_at {
+        out.push(Entry::Separator);
+        out.push(custom("Inspect", Action::Inspect { x, y }));
     }
     out
 }
@@ -590,5 +602,82 @@ mod tests {
                     .any(|w| w[0] == Entry::Separator && w[1] == Entry::Separator)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod inspect_tests {
+    use super::*;
+
+    fn with_inspect(ctx: MenuContext) -> Vec<Entry> {
+        build(&MenuContext {
+            inspect_at: Some((12, 34)),
+            search_engine: "DuckDuckGo".to_owned(),
+            ..ctx
+        })
+    }
+
+    fn assert_ends_with_inspect(entries: &[Entry]) {
+        let n = entries.len();
+        assert_eq!(entries[n - 2], Entry::Separator);
+        assert!(matches!(
+            &entries[n - 1],
+            Entry::Custom { label, enabled: true, action: Action::Inspect { x: 12, y: 34 } }
+                if label == "Inspect"
+        ));
+    }
+
+    #[test]
+    fn every_kind_of_menu_ends_with_inspect() {
+        let contexts = [
+            MenuContext::default(),
+            MenuContext {
+                link: Some("https://a.example/".to_owned()),
+                ..MenuContext::default()
+            },
+            MenuContext {
+                image: Some("https://a.example/i.png".to_owned()),
+                ..MenuContext::default()
+            },
+            MenuContext {
+                selection: "some words".to_owned(),
+                ..MenuContext::default()
+            },
+            MenuContext {
+                editable: true,
+                ..MenuContext::default()
+            },
+        ];
+        for ctx in contexts {
+            assert_ends_with_inspect(&with_inspect(ctx));
+        }
+    }
+
+    #[test]
+    fn inspect_only_appends() {
+        let ctx = MenuContext {
+            link: Some("https://a.example/".to_owned()),
+            search_engine: "DuckDuckGo".to_owned(),
+            ..MenuContext::default()
+        };
+        let plain = build(&ctx);
+        let with = with_inspect(ctx);
+        assert_eq!(&with[..plain.len()], &plain[..]);
+        assert_eq!(with.len(), plain.len() + 2);
+    }
+
+    #[test]
+    fn protected_view_gets_no_inspect() {
+        let entries = build(&MenuContext {
+            inspect_at: None,
+            ..MenuContext::default()
+        });
+        assert!(!entries.iter().any(|e| matches!(
+            e,
+            Entry::Custom {
+                action: Action::Inspect { .. },
+                ..
+            }
+        )));
     }
 }

@@ -2,7 +2,7 @@
 //! `context_menu::build` decides, and the custom items are run here.
 //!
 //! Removed from CEF's menu (they open their own windows or do nothing in this
-//! app): View page source, Inspect, spell-check suggestions, "Add to
+//! app): View page source, CEF's own Inspect (replaced by our "Inspect" item, which opens the developer tools through `EngineCommand::ToggleDevTools`), spell-check suggestions, "Add to
 //! dictionary", Translate and the "Open in new window" items. Custom items are
 //! numbered from `MENU_ID_USER_FIRST`; the edit commands keep CEF's ids, which
 //! CEF runs itself. "Print…" is a custom item that queues `EngineCommand::Print`.
@@ -98,6 +98,9 @@ wrap_context_menu_handler! {
                 can_go_forward: browser.can_go_forward() == 1,
                 edit: edit_state(Edit::from(params.edit_state_flags()).0),
                 search_engine: lock(&self.inner.search_engine).clone(),
+                // A protected room gets no developer tools.
+                inspect_at: (!self.inner.is_protected_view(self.view))
+                    .then(|| (params.xcoord(), params.ycoord())),
             };
             model.clear();
             let mut actions = lock(&self.actions);
@@ -160,6 +163,10 @@ impl OxiraContextMenuHandler {
             Action::Forward => self.queue(EngineCommand::GoForward { view }),
             Action::Reload => self.queue(EngineCommand::Reload { view }),
             Action::Print => self.queue(EngineCommand::Print { view }),
+            Action::Inspect { x, y } => self.queue(EngineCommand::ToggleDevTools {
+                view,
+                inspect_at: Some((*x, *y)),
+            }),
             Action::OpenInNewTab(address) => match Url::parse(address) {
                 Ok(url) => self
                     .inner

@@ -3,7 +3,7 @@
 //! What works: starting CEF with an external message pump, one real browser
 //! per `CreateView` as a native child of a parent view the app provides,
 //! `Navigate`, `Reload`, `Stop`, `GoBack`, `GoForward`, `Find` / `StopFinding` (with the
-//! `FindResult` event), `SetZoom`, `Print` (the system print dialog), `SetMuted` (`set_audio_muted`), `ExitFullscreen` (with the `FullscreenChanged` event), `SetVisible` (needed so
+//! `FindResult` event), `SetZoom`, `Print` (the system print dialog), `ToggleDevTools` (see `dev_tools`), `SetMuted` (`set_audio_muted`), `ExitFullscreen` (with the `FullscreenChanged` event), `SetVisible` (needed so
 //! only the active tab shows), `CloseView` (needed for shutdown), and the events
 //! `ViewCreated`, `LoadStarted`, `LoadFinished`, `LoadFailed`, `UrlChanged`,
 //! `TitleChanged`, `FaviconChanged` (decoded page icon, see the README),
@@ -77,6 +77,7 @@ mod client;
 mod command_handler;
 mod context_menu;
 mod context_menu_handler;
+mod dev_tools;
 mod display_handler;
 mod download_handler;
 mod error_page;
@@ -291,6 +292,8 @@ impl CefShared {
         for (_, browser) in self.0.views.all() {
             use cef::{ImplBrowser, ImplBrowserHost};
             if let Some(host) = browser.host() {
+                // The tools window goes first; the browsers close next.
+                host.close_dev_tools();
                 host.close_browser(1);
             }
         }
@@ -367,6 +370,7 @@ impl BrowserEngine for CefEngine {
                 | EngineCommand::StopFinding { view }
                 | EngineCommand::SetZoom { view, .. }
                 | EngineCommand::Print { view }
+                | EngineCommand::ToggleDevTools { view, .. }
                 | EngineCommand::SetMuted { view, .. }
                 | EngineCommand::ExitFullscreen { view }
                 | EngineCommand::FillLogin { view, .. }

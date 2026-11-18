@@ -69,6 +69,8 @@ struct PopState {
     downloads: Vec<app_core::DownloadInfo>,
     /// Private and protected windows list nothing.
     private: bool,
+    /// The window is a protected room (no developer tools).
+    protected: bool,
     /// The login the save prompt shows (no password), while it is open.
     offer: Option<LoginOfferView>,
     /// The tab the save prompt or the saved logins list belongs to.
@@ -350,6 +352,8 @@ impl Pop {
         let Some(window) = self.window.upgrade() else {
             return;
         };
+        // A protected window's tabs say so; the dots menu disables developer tools by it.
+        self.state.borrow_mut().protected = tabs.iter().any(|t| t.protected);
         let st = self.state.borrow();
         let Some(mode) = st.mode else {
             return;
@@ -473,7 +477,7 @@ impl Pop {
                 window.set_note(SharedString::default());
                 let rows: Vec<MenuRowItem> = st
                     .menu
-                    .rows(st.private)
+                    .rows(st.private, st.protected)
                     .into_iter()
                     .map(|r| MenuRowItem {
                         label: SharedString::from(r.label.as_str()),
@@ -483,7 +487,7 @@ impl Pop {
                 window.set_menu_status(SharedString::from(st.menu.status_text(st.private)));
                 window.set_menu_hint(SharedString::from(st.menu.hint_text(st.private)));
                 window.set_menu_settings(st.menu.shows_settings_button(st.private));
-                rows_for_host = st.menu.host_rows(st.private);
+                rows_for_host = st.menu.host_rows(st.private, st.protected);
                 set_model(&self.menu_rows, rows);
             }
         }
@@ -811,7 +815,7 @@ impl Ctx {
             if st.mode != Some(PopMode::Menu) {
                 return;
             }
-            let rows = st.menu.rows(st.private);
+            let rows = st.menu.rows(st.private, st.protected);
             let Some(row) = usize::try_from(index)
                 .ok()
                 .and_then(|i| rows.get(i).cloned())
@@ -826,6 +830,11 @@ impl Ctx {
         if row.action == panels::MenuAction::Settings {
             self.pop.close();
             (self.sink)(Command::ShowSettings);
+            return;
+        }
+        if row.action == panels::MenuAction::DevTools {
+            self.pop.close();
+            self.act(ViewModel::toggle_dev_tools);
             return;
         }
         let tab = self.vm.borrow().active_id();
@@ -846,7 +855,7 @@ impl Ctx {
                     passwords: false,
                 },
             ),
-            panels::MenuAction::Settings => return,
+            panels::MenuAction::Settings | panels::MenuAction::DevTools => return,
             panels::MenuAction::Csv => {
                 let picker = self.pop.picker.borrow().clone();
                 let Some(path) = picker.and_then(|pick| pick()) else {
@@ -1098,6 +1107,7 @@ impl Shell {
                 history: HistoryView::new(seq_base),
                 downloads: Vec::new(),
                 private: false,
+                protected: false,
                 offer: None,
                 login_tab: None,
                 login_rows: Vec::new(),
@@ -1274,6 +1284,8 @@ impl Shell {
         window.on_find_end(move || c.act(ViewModel::close_find));
         let c = ctx.clone();
         window.on_print(move || c.act(ViewModel::print));
+        let c = ctx.clone();
+        window.on_toggle_dev_tools(move || c.act(ViewModel::toggle_dev_tools));
         let c = ctx.clone();
         window.on_toggle_bookmark(move || c.act(ViewModel::toggle_bookmark));
         let c = ctx.clone();

@@ -372,6 +372,7 @@ async fn execute(
         } => handle.find(to_core(tab), &text, forward, find_next).await,
         Command::StopFinding(id) => handle.stop_finding(to_core(id)).await,
         Command::Print(id) => handle.print(to_core(id)).await,
+        Command::ToggleDevTools(id) => handle.toggle_dev_tools(to_core(id)).await,
         Command::ToggleBookmark(id) => handle.toggle_bookmark(to_core(id)).await.map(|_| ()),
         Command::SaveLoginOffer(id) => handle.save_login_offer(to_core(id)).await.map(|_| ()),
         Command::DismissLoginOffer(id) => handle.dismiss_login_offer(to_core(id)).await,

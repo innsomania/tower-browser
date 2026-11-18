@@ -190,7 +190,7 @@ pub struct MockEngine {
     /// no event (the view's page and history stay as they were).
     refused: Mutex<Vec<(ViewId, Url)>>,
     downloads: Mutex<DownloadTable>,
-    /// `Find`, `StopFinding`, `SetZoom`, `Print`, `SetMuted`, `ExitFullscreen`, `FillLogin` and `ResolvePermission` commands in the order they arrived.
+    /// `Find`, `StopFinding`, `SetZoom`, `Print`, `ToggleDevTools`, `SetMuted`, `ExitFullscreen`, `FillLogin` and `ResolvePermission` commands in the order they arrived.
     page_commands: Mutex<Vec<EngineCommand>>,
     /// Last name given to `set_search_engine_name`.
     search_name: Mutex<Option<String>>,
@@ -240,7 +240,7 @@ impl MockEngine {
         lock(&self.search_name).clone()
     }
 
-    /// Test control: the `Find`, `StopFinding`, `SetZoom`, `Print`, `SetMuted`, `ExitFullscreen`, `FillLogin` and `ResolvePermission` commands this
+    /// Test control: the `Find`, `StopFinding`, `SetZoom`, `Print`, `ToggleDevTools`, `SetMuted`, `ExitFullscreen`, `FillLogin` and `ResolvePermission` commands this
     /// engine accepted, in order (a command for an unknown view is not kept).
     pub fn page_commands(&self) -> Vec<EngineCommand> {
         lock(&self.page_commands).clone()
@@ -687,6 +687,11 @@ impl BrowserEngine for MockEngine {
                 EngineCommand::Print { view } => {
                     get(&mut views, view)?;
                     lock(&self.page_commands).push(EngineCommand::Print { view });
+                }
+                EngineCommand::ToggleDevTools { view, inspect_at } => {
+                    get(&mut views, view)?;
+                    lock(&self.page_commands)
+                        .push(EngineCommand::ToggleDevTools { view, inspect_at });
                 }
                 EngineCommand::SetMuted { view, muted } => {
                     get(&mut views, view)?;
@@ -1504,6 +1509,18 @@ mod tests {
         assert_eq!(
             e.page_commands().last(),
             Some(&EngineCommand::Print { view: v })
+        );
+        e.execute(EngineCommand::ToggleDevTools {
+            view: v,
+            inspect_at: Some((3, 4)),
+        })
+        .unwrap();
+        assert_eq!(
+            e.page_commands().last(),
+            Some(&EngineCommand::ToggleDevTools {
+                view: v,
+                inspect_at: Some((3, 4))
+            })
         );
         assert_eq!(
             e.execute(EngineCommand::Print { view: ViewId(9) }),

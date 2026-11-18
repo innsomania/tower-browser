@@ -3,8 +3,8 @@
 use std::ffi::c_void;
 
 use cef::{
-    BrowserSettings, CefString, ImplBrowser, ImplBrowserHost, ImplFrame, ImplTaskManager, Rect,
-    RuntimeStyle, TaskInfo, TaskManager, WindowInfo, browser_host_create_browser_sync,
+    BrowserSettings, CefString, ImplBrowser, ImplBrowserHost, ImplFrame, ImplTaskManager, Point,
+    Rect, RuntimeStyle, TaskInfo, TaskManager, WindowInfo, browser_host_create_browser_sync,
     task_manager_get,
 };
 use engine_api::{EngineCommand, EngineEvent, Url, ViewId, WindowId};
@@ -50,6 +50,7 @@ impl Inner {
             | EngineCommand::StopFinding { view }
             | EngineCommand::SetZoom { view, .. }
             | EngineCommand::Print { view }
+            | EngineCommand::ToggleDevTools { view, .. }
             | EngineCommand::SetMuted { view, .. }
             | EngineCommand::ExitFullscreen { view }
             | EngineCommand::FillLogin { view, .. }
@@ -78,7 +79,10 @@ impl Inner {
         lock(&self.windows).close(window);
         for view in views {
             match self.views.browser(view).and_then(|b| b.host()) {
-                Some(host) => host.close_browser(1),
+                Some(host) => {
+                    host.close_dev_tools();
+                    host.close_browser(1);
+                }
                 None => self.emit(EngineEvent::ViewClosed { view }),
             }
         }
@@ -161,6 +165,9 @@ impl Inner {
                 // The system print dialog (with "Save as PDF") for this page.
                 self.with_browser_host(view, "print", |h| h.print());
             }
+            EngineCommand::ToggleDevTools { view, inspect_at } => {
+                self.toggle_dev_tools(view, inspect_at);
+            }
             EngineCommand::SetMuted { view, muted } => {
                 self.with_browser_host(view, "mute", |h| h.set_audio_muted(i32::from(muted)));
             }
@@ -190,7 +197,10 @@ impl Inner {
             }
             EngineCommand::CloseView { view } => {
                 match self.views.browser(view).and_then(|b| b.host()) {
-                    Some(host) => host.close_browser(1),
+                    Some(host) => {
+                        host.close_dev_tools();
+                        host.close_browser(1);
+                    }
                     // No browser (failed or never created): forget the view here.
                     None => self.emit(EngineEvent::ViewClosed { view }),
                 }
@@ -286,7 +296,47 @@ impl Inner {
         self.views.remove(view);
         resource::diag(|| format!("discard {view:?}"));
         if let Some(host) = browser.host() {
+            host.close_dev_tools();
             host.close_browser(1);
+        }
+    }
+
+    /// `ToggleDevTools`: opens the developer tools in their own window, or
+    /// closes them (see `dev_tools`). Refused in a protected view. No client
+    /// is passed, so the tools' browser sends the app no event; it uses the
+    /// inspected browser's own request context (a private view's tools stay
+    /// in its private store). A user closing the tools window needs nothing
+    /// here: `has_dev_tools` then reports false.
+    fn toggle_dev_tools(&self, view: ViewId, inspect_at: Option<(i32, i32)>) {
+        let protected = self.is_protected_view(view);
+        let Some(host) = self.views.browser(view).and_then(|b| b.host()) else {
+            tracing::warn!("developer tools: view {view:?} has no browser");
+            return;
+        };
+        match crate::dev_tools::step(protected, host.has_dev_tools() == 1, inspect_at) {
+            crate::dev_tools::Step::Refuse => {
+                tracing::info!("developer tools refused in a protected view");
+            }
+            crate::dev_tools::Step::Close => host.close_dev_tools(),
+            crate::dev_tools::Step::Open(at) => {
+                let window_info = WindowInfo {
+                    runtime_style: RuntimeStyle::ALLOY,
+                    bounds: Rect {
+                        x: 0,
+                        y: 0,
+                        width: crate::dev_tools::WINDOW_WIDTH,
+                        height: crate::dev_tools::WINDOW_HEIGHT,
+                    },
+                    ..WindowInfo::default()
+                };
+                let point = at.map(|(x, y)| Point { x, y });
+                host.show_dev_tools(
+                    Some(&window_info),
+                    None,
+                    Some(&BrowserSettings::default()),
+                    point.as_ref(),
+                );
+            }
         }
     }
 

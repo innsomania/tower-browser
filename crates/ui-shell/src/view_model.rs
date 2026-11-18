@@ -289,6 +289,9 @@ pub enum Command {
     StopFinding(TabId),
     /// Print the tab's page (system print dialog).
     Print(TabId),
+    /// Toggle the developer tools of the tab's page (a protected tab does
+    /// nothing, decided by the core).
+    ToggleDevTools(TabId),
     /// Reopen the most recently closed tab (in this window).
     ReopenClosed,
     /// Open a new window (⌘N), or a private one (⌘⇧N).
@@ -903,6 +906,17 @@ impl ViewModel {
     pub fn print(&mut self) -> Vec<Command> {
         match self.active {
             Some(tab) => vec![Command::Print(tab)],
+            None => Vec::new(),
+        }
+    }
+
+    // ---- developer tools ----
+
+    /// ⌘⌥I, ⌘⌥J or the dots menu's "Developer tools": toggle the developer tools of the
+    /// active tab. A protected tab is refused by the core (and the menu row is disabled there).
+    pub fn toggle_dev_tools(&mut self) -> Vec<Command> {
+        match self.active {
+            Some(tab) => vec![Command::ToggleDevTools(tab)],
             None => Vec::new(),
         }
     }
@@ -1788,6 +1802,14 @@ mod tests {
         vm.apply(Update::TabClosed(1));
         assert!(!vm.is_finding());
         assert!(vm.take_pending().is_empty());
+    }
+
+    #[test]
+    fn dev_tools_target_the_active_tab() {
+        let mut vm = ViewModel::new();
+        assert!(vm.toggle_dev_tools().is_empty());
+        open(&mut vm, 4, "https://a.example/", true);
+        assert_eq!(vm.toggle_dev_tools(), vec![Command::ToggleDevTools(4)]);
     }
 
     #[test]

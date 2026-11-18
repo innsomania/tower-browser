@@ -766,6 +766,17 @@ impl BrowserHandle {
         self.call(|reply| Request::Print { id, reply }).await
     }
 
+    /// Toggle the developer tools of the tab's page: they open in their own
+    /// window, or close when they are open. In a protected window this does
+    /// nothing and returns `Ok(())`: the protected room stays sealed.
+    ///
+    /// # Errors
+    /// [`AppError`] on unknown tab or engine failure, or closed core.
+    pub async fn toggle_dev_tools(&self, id: TabId) -> Result<(), AppError> {
+        self.call(|reply| Request::ToggleDevTools { id, reply })
+            .await
+    }
+
     /// Change the zoom of the tab's site. Every tab on the same host follows,
     /// a page opened later on that host starts at that level, and the level is
     /// stored in the profile (setting `zoom.sites`, 100 % is not stored). A

@@ -233,6 +233,18 @@ pub enum EngineCommand {
         /// Target view.
         view: ViewId,
     },
+    /// Developer tools of the page. With `inspect_at` `None` this toggles: it
+    /// closes the tools when they are open and opens them otherwise. With
+    /// `Some((x, y))` the tools open (or stay open) and select the element at
+    /// that point of the view (view coordinates, as the context menu reports
+    /// them). The tools live in their own window; they are not a view or a
+    /// tab and send no events. Views of a protected room refuse the command.
+    ToggleDevTools {
+        /// Target view.
+        view: ViewId,
+        /// Element point to inspect, or `None` to toggle.
+        inspect_at: Option<(i32, i32)>,
+    },
     /// Mute or unmute the page's sound. The engine applies it to this view
     /// only; a view that was discarded and revived starts unmuted.
     SetMuted {

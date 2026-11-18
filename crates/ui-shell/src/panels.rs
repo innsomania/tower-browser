@@ -877,6 +877,10 @@ pub fn run_open(args: &[OsString]) -> std::io::Result<()> {
 /// the normal profile, so the import rows are disabled there.
 pub const MENU_PRIVATE_NOTE: &str = "Open a normal window to import";
 
+/// The last row of the dots menu: opens the developer tools of the active tab (Chrome: More
+/// tools, Developer tools). Disabled in a protected window; a private window has it.
+pub const MENU_DEV_TOOLS_LABEL: &str = "Developer tools";
+
 /// The first row of the dots menu: opens the settings window (also in private and protected
 /// windows; the settings are app-wide).
 pub const MENU_SETTINGS_LABEL: &str = "Settings…";
@@ -922,6 +926,8 @@ pub enum MenuAction {
     Browser(ImportSource),
     /// Choose a CSV file and import its passwords.
     Csv,
+    /// Toggle the developer tools of the active tab.
+    DevTools,
 }
 
 /// One row of the dots menu.
@@ -936,10 +942,11 @@ pub struct MenuRow {
 }
 
 /// The rows of the dots menu: "Settings…" first (always enabled), then "Import from <Browser>"
-/// for each detected source in the given order, then the CSV row. The import rows are disabled
-/// in a private or protected window.
+/// for each detected source in the given order, then the CSV row, then "Developer tools". The
+/// import rows are disabled in a private or protected window; "Developer tools" only in a
+/// protected one.
 #[must_use]
-pub fn menu_rows(sources: &[ImportSource], private: bool) -> Vec<MenuRow> {
+pub fn menu_rows(sources: &[ImportSource], private: bool, protected: bool) -> Vec<MenuRow> {
     std::iter::once(MenuRow {
         label: MENU_SETTINGS_LABEL.to_owned(),
         enabled: true,
@@ -959,6 +966,11 @@ pub fn menu_rows(sources: &[ImportSource], private: bool) -> Vec<MenuRow> {
         label: MENU_CSV_LABEL.to_owned(),
         enabled: !private,
         action: MenuAction::Csv,
+    }))
+    .chain(std::iter::once(MenuRow {
+        label: MENU_DEV_TOOLS_LABEL.to_owned(),
+        enabled: !protected,
+        action: MenuAction::DevTools,
     }))
     .collect()
 }
@@ -1102,15 +1114,17 @@ impl ImportMenu {
 
     /// The rows of the menu (see [`menu_rows`]).
     #[must_use]
-    pub fn rows(&self, private: bool) -> Vec<MenuRow> {
-        menu_rows(&self.sources, private)
+    pub fn rows(&self, private: bool, protected: bool) -> Vec<MenuRow> {
+        menu_rows(&self.sources, private, protected)
     }
 
     /// Whether a row can be clicked: it is enabled and, for an import, none is running (the
     /// settings row always works).
     #[must_use]
     pub fn can_start(&self, row: &MenuRow) -> bool {
-        row.enabled && (row.action == MenuAction::Settings || self.status != MenuStatus::Importing)
+        row.enabled
+            && (matches!(row.action, MenuAction::Settings | MenuAction::DevTools)
+                || self.status != MenuStatus::Importing)
     }
 
     /// The note under the rows: the private-window note, else the status text.
@@ -1145,7 +1159,7 @@ impl ImportMenu {
     /// The row count the native host sizes the panel with: the rows plus the
     /// status block, counted in row heights ([`layout::MENU_ROW`]).
     #[must_use]
-    pub fn host_rows(&self, private: bool) -> usize {
+    pub fn host_rows(&self, private: bool, protected: bool) -> usize {
         let status = if private {
             2
         } else {
@@ -1157,7 +1171,7 @@ impl ImportMenu {
                 MenuStatus::NeedsAccess => 4,
             }
         };
-        self.rows(private).len() + status
+        self.rows(private, protected).len() + status
     }
 }
 
@@ -1906,7 +1920,7 @@ mod tests {
             ImportSource::Firefox,
             ImportSource::PasswordCsv(PathBuf::from("/x.csv")),
         ];
-        let rows = menu_rows(&sources, false);
+        let rows = menu_rows(&sources, false, false);
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -1915,20 +1929,29 @@ mod tests {
                 "Import from Chrome",
                 "Import from Safari",
                 "Import from Firefox",
-                "Import passwords from CSV file…"
+                "Import passwords from CSV file…",
+                "Developer tools"
             ]
         );
         assert!(rows.iter().all(|r| r.enabled));
         assert_eq!(rows[0].action, MenuAction::Settings);
         assert_eq!(rows[1].action, MenuAction::Browser(chrome()));
         assert_eq!(rows[4].action, MenuAction::Csv);
-        // No browser found: the settings row and the CSV row.
-        assert_eq!(menu_rows(&[], false).len(), 2);
-        // The settings row is first in a private window too, and enabled there.
-        let private = menu_rows(&sources, true);
+        assert_eq!(rows[5].action, MenuAction::DevTools);
+        // No browser found: the settings row, the CSV row and the developer tools row.
+        assert_eq!(menu_rows(&[], false, false).len(), 3);
+        // The settings row is first in a private window too, and enabled there; so is the
+        // developer tools row (last), while the import rows are disabled.
+        let private = menu_rows(&sources, true, false);
         assert_eq!(private[0].action, MenuAction::Settings);
         assert!(private[0].enabled);
-        assert!(private[1..].iter().all(|r| !r.enabled));
+        assert!(private[1..5].iter().all(|r| !r.enabled));
+        assert!(private[5].enabled);
+        // A protected window disables the developer tools row.
+        let protected = menu_rows(&sources, true, true);
+        assert_eq!(protected[5].action, MenuAction::DevTools);
+        assert!(!protected[5].enabled);
+        assert!(protected[0].enabled);
     }
 
     #[test]
@@ -1956,8 +1979,8 @@ mod tests {
             sources: vec![chrome(), ImportSource::Safari],
             ..ImportMenu::default()
         };
-        let rows = menu.rows(true);
-        assert_eq!(rows.len(), 4);
+        let rows = menu.rows(true, true);
+        assert_eq!(rows.len(), 5);
         assert_eq!(rows[0].action, MenuAction::Settings);
         assert!(rows[0].enabled && menu.can_start(&rows[0]));
         assert!(rows[1..].iter().all(|r| !r.enabled));
@@ -1967,7 +1990,7 @@ mod tests {
         menu.status = MenuStatus::NeedsAccess;
         assert_eq!(menu.status_text(true), MENU_PRIVATE_NOTE);
         assert!(!menu.shows_settings_button(true));
-        assert!(menu.rows(false).iter().all(|r| menu.can_start(r)));
+        assert!(menu.rows(false, false).iter().all(|r| menu.can_start(r)));
     }
 
     #[test]
@@ -1978,11 +2001,8 @@ mod tests {
         };
         menu.status = MenuStatus::Importing;
         assert_eq!(menu.status_text(false), "Importing…");
-        assert!(
-            menu.rows(false)
-                .iter()
-                .all(|r| menu.can_start(r) == (r.action == MenuAction::Settings))
-        );
+        assert!(menu.rows(false, false).iter().all(|r| menu.can_start(r)
+            == matches!(r.action, MenuAction::Settings | MenuAction::DevTools)));
         menu.reset();
         assert_eq!(menu.status_text(false), "");
     }
@@ -2120,12 +2140,12 @@ mod tests {
             sources: vec![chrome(), ImportSource::Safari],
             ..ImportMenu::default()
         };
-        let idle = layout::frame(PopMode::Menu, menu.host_rows(false), 1100.0, 760.0);
+        let idle = layout::frame(PopMode::Menu, menu.host_rows(false, false), 1100.0, 760.0);
         assert!((idle.left + idle.width - (1100.0 - layout::MENU_RIGHT)).abs() < f64::EPSILON);
         assert!((idle.top - layout::MENU_TOP).abs() < f64::EPSILON);
         assert!(
             (idle.height
-                - (layout::MENU_HEADER + 4.0 * layout::MENU_ROW + layout::MENU_PAD_BOTTOM))
+                - (layout::MENU_HEADER + 5.0 * layout::MENU_ROW + layout::MENU_PAD_BOTTOM))
                 .abs()
                 < f64::EPSILON
         );
@@ -2133,8 +2153,8 @@ mod tests {
             status: MenuStatus::NeedsAccess,
             ..menu.clone()
         };
-        assert!(access.host_rows(false) > menu.host_rows(false));
-        assert!(menu.host_rows(true) > menu.host_rows(false));
+        assert!(access.host_rows(false, false) > menu.host_rows(false, false));
+        assert!(menu.host_rows(true, false) > menu.host_rows(false, false));
         let narrow = layout::frame(PopMode::Menu, 3, 300.0, 400.0);
         assert!(narrow.left >= 0.0 && narrow.width <= 300.0 - 2.0 * layout::MARGIN);
     }
