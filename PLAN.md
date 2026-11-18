@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 at the final build; next M3 24-25 (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
+Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 and task 25 at the final build; M3 24 done; next M5 plan (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -68,8 +68,8 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - [x] 21. Spike: Slint window, prove a native child view (future CEF page) can be placed in it, measure idle RAM (check: runs, measurement written here) — worker: heavy
 - [x] 22. `ui-shell`: window, tab strip, address bar, back/forward/reload (check: builds, unit tests for view-model) — worker: heavy
 - [x] 23. Wire UI to app-core: tabs, navigation, session restore (check: integration tests) — worker: heavy
-- [ ] 24. Simple settings and downloads screens (check: unit tests) — worker: focused
-- [ ] 25. Click-through check in the running app (check: ui worker report) — worker: ui
+- [x] 24. Simple settings and downloads screens (check: unit tests) — worker: focused (covered by B17 settings window and B13 downloads panel)
+- [ ] 25. Click-through check in the running app (check: ui worker report) — worker: ui (runs at the final build, with D4)
 
 ## Log
 - 2026-11-01: Plan approved; commit + push after each task approved. Private repo created. Rust 1.99.1 installed (task 0 done). Task 1 done: 6 stub crates, CI; fmt + clippy + test passed. Apex controls enabled (baseline commit). Next: task 2. Task 2 done: runtime-agnostic engine-api (commands, events, EventSink, RequestPolicy) + deterministic MockEngine; 11 tests pass. Next: task 3. Task 3 done: synchronous TabManager returning engine commands, 4-state lifecycle, lazy restore; navigation thaws frozen tabs; 47 tests incl. 256-case proptest pass. Next: task 4.
@@ -185,6 +185,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-18: D3f done: band blobs drift via Core Animation (14 s), stop on Reduce Motion, Low Power Mode, hidden window or appearance.band_motion off; search panel and group list fades, toggle token. Cursor blink not controllable in Slint. 7 checks passed (674 tests). Not yet seen in the running app. D3g next.
 - 2026-11-18: D3g done: cosmetic filtering. RequestPolicy gains cosmetic_hiding/generic_hiding (core-privacy, adblock 0.13.5, mode off = none, unsafe selectors dropped, capped); engine-cef injects one style element in the main frame of http(s) pages and collects class/id names with a nonce-checked console report. 7 checks passed (681 tests, engine-cef 100+1). Not yet seen in real CEF. D4 next.
 - 2026-11-18: B10a done: sponsored shortcuts. New key newtab.show_sponsored (on/off, default on), switch in the Customize sheet and Settings > Privacy. Tiles come from compiled-in crates/ui-shell/data/sponsored.json, shipped empty (no sponsor yet); https only, title 1-40 chars, max 3, duplicate and already-shortcut hosts dropped, dropped before user shortcuts when space is short, never in private/protected windows or with shortcuts off; no network, no counting. 7 checks passed (696 tests, engine-cef 100+1). Label placement seen at the final build. D4 moved to the final build; next: M3 24-25.
+- 2026-11-18: M3 task 24 closed: already covered by B17 (settings window) and B13 (downloads panel). Task 25 (click-through in the running app) and M6 37d/37e need the running app, so they move to the final build. Next: M5 (updater, engine package download) needs a task list and the user's plan approval.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
