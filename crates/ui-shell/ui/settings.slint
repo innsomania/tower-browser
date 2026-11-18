@@ -73,7 +73,7 @@ component Toggle inherits Rectangle {
         height: 20px;
         border-radius: 10px;
         background: root.on ? Theme.accent-on : #ffffff;
-        animate x { duration: Theme.reduce-motion ? 0ms : 200ms; easing: ease-out; }
+        animate x { duration: Theme.toggle-ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     }
     TouchArea { clicked => { root.toggled(); } }
 }
@@ -439,6 +439,7 @@ export component SettingsWindow inherits Window {
     in property <[ChoiceItem]> mode-choices;
     in property <[ChoiceItem]> accent-choices;
     in property <bool> accent-default;
+    in property <bool> band-motion;
 
     in property <[RowItem]> import-rows;
     in property <string> import-status;
@@ -466,6 +467,7 @@ export component SettingsWindow inherits Window {
     callback change-downloads();
     callback use-default-downloads();
     callback reset-accent();
+    callback toggle-band-motion();
     callback import-pick(int);
     callback open-full-disk-settings();
     callback make-default();
@@ -777,6 +779,11 @@ export component SettingsWindow inherits Window {
                                         }
                                         Btn { label: "Theme default"; enabled: !root.accent-default; clicked => { root.reset-accent(); } }
                                     }
+                                }
+                                Line {
+                                    title: "Animated background";
+                                    detail: "The top bar's light blobs drift slowly. It stops by itself with Reduce Motion, Low Power Mode and while the window is hidden.";
+                                    Toggle { on: root.band-motion; toggled => { root.toggle-band-motion(); } }
                                 }
                             }
                         }

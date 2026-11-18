@@ -288,6 +288,14 @@ impl SettingsUi {
         }
         on!(on_choose, |ui, group, id| ui
             .choose(group.as_str(), id.as_str()));
+        on!(on_toggle_band_motion, |ui| {
+            let next = if ui.state.borrow().snapshot.value(app_core::BAND_MOTION_KEY) == "off" {
+                "on"
+            } else {
+                "off"
+            };
+            ui.set(app_core::BAND_MOTION_KEY, next);
+        });
         on!(on_toggle_suggestions, |ui| {
             let next = if ui.state.borrow().snapshot.value(SUGGEST_KEY) == "off" {
                 "on"
@@ -526,6 +534,7 @@ impl SettingsUi {
             w.set_custom_template(text(template));
         }
         w.set_suggestions(snap.value(SUGGEST_KEY) != "off");
+        w.set_band_motion(snap.value(app_core::BAND_MOTION_KEY) != "off");
 
         // Privacy.
         let default_mode = snap.value(PRIVACY_KEY);
@@ -722,6 +731,7 @@ fn appearance_of(snapshot: &Snapshot) -> Appearance {
         snapshot.value(app_core::MODE_KEY),
         snapshot.value(app_core::ACCENT_KEY),
     )
+    .with_band_motion(snapshot.value(app_core::BAND_MOTION_KEY))
 }
 
 #[cfg(test)]
@@ -742,6 +752,11 @@ mod tests {
             Appearance::from_values("polar", "light", "")
         );
         assert_eq!(appearance_of(&Snapshot::default()), Appearance::default());
+        assert!(appearance_of(&Snapshot::default()).band_motion);
+        snapshot
+            .values
+            .insert(app_core::BAND_MOTION_KEY.to_owned(), "off".to_owned());
+        assert!(!appearance_of(&snapshot).band_motion);
     }
 
     #[test]

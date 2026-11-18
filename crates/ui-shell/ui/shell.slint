@@ -684,6 +684,18 @@ export component PopWindow inherits Window {
     in property <string> search-hint;
     in property <string> search-placeholder;
     in-out property <string> search-query;
+    // Opening animations (tokens section 6): 0 while the panel is not shown, 1 once it is.
+    // The window itself is shown and hidden natively at once, so the closing side is not seen.
+    property <float> search-t: root.mode == 8 ? 1.0 : 0.0;
+    animate search-t {
+        duration: Theme.search-ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    property <float> groups-t: root.mode == 6 ? 1.0 : 0.0;
+    animate groups-t {
+        duration: Theme.groups-ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
     in-out property <string> query;
     // 0 nothing, 1 choosing the range, 2 asking to confirm it.
     in-out property <int> clear-step: 0;
@@ -1459,92 +1471,96 @@ export component PopWindow inherits Window {
         }
 
         // ------------------------------------------------------ group list
-        VerticalLayout {
+        Rectangle {
             visible: root.mode == 6;
-            padding: 8px;
-            padding-top: 0px;
-            Rectangle {
-                height: 46px;
-                Text {
-                    text: root.groups-title;
-                    color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
-                    x: 10px;
-                    width: parent.width - 20px;
-                    y: 14px;
-                    overflow: elide;
+            opacity: root.groups-t;
+            y: Theme.reduce-motion ? 0px : (1.0 - root.groups-t) * -8px;
+            VerticalLayout {
+                padding: 8px;
+                padding-top: 0px;
+                Rectangle {
+                    height: 46px;
+                    Text {
+                        text: root.groups-title;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        x: 10px;
+                        width: parent.width - 20px;
+                        y: 14px;
+                        overflow: elide;
+                    }
                 }
-            }
-            Flickable {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    alignment: start;
-                    for row[i] in root.group-rows : Rectangle {
-                        height: 44px;
-                        border-radius: 10px;
-                        background: row.active ? Theme.accent-soft : (grow-area.has-hover ? Theme.accent-soft.with-alpha(0.5) : transparent);
-                        border-width: (i == root.groups-selected) ? 1px : 0px;
-                        border-color: Theme.accent-ring;
-                        grow-area := TouchArea { clicked => { root.groups-pick(i); } }
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            spacing: 10px;
-                            Rectangle {
-                                width: 24px;
-                                height: 24px;
-                                y: (parent.height - self.height) / 2;
-                                border-radius: 8px;
-                                background: row.has-icon ? Theme.icon-tile : row.tile-color;
-                                if row.has-icon : Image {
-                                    source: row.icon;
-                                    width: 16px;
-                                    height: 16px;
-                                    x: 4px;
-                                    y: 4px;
-                                    image-fit: contain;
+                Flickable {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        for row[i] in root.group-rows : Rectangle {
+                            height: 44px;
+                            border-radius: 10px;
+                            background: row.active ? Theme.accent-soft : (grow-area.has-hover ? Theme.accent-soft.with-alpha(0.5) : transparent);
+                            border-width: (i == root.groups-selected) ? 1px : 0px;
+                            border-color: Theme.accent-ring;
+                            grow-area := TouchArea { clicked => { root.groups-pick(i); } }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                Rectangle {
+                                    width: 24px;
+                                    height: 24px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 8px;
+                                    background: row.has-icon ? Theme.icon-tile : row.tile-color;
+                                    if row.has-icon : Image {
+                                        source: row.icon;
+                                        width: 16px;
+                                        height: 16px;
+                                        x: 4px;
+                                        y: 4px;
+                                        image-fit: contain;
+                                    }
+                                    if !row.has-icon : Text {
+                                        text: row.letter;
+                                        color: #ffffff;
+                                        font-size: 9px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
                                 }
-                                if !row.has-icon : Text {
-                                    text: row.letter;
-                                    color: #ffffff;
-                                    font-size: 9px;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
+                                Text {
+                                    text: row.title;
+                                    color: Theme.text;
+                                    font-size: 13px;
+                                    font-weight: row.active ? 600 : 500;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                if !row.closable : Text {
+                                    text: row.count == 1 ? "1 tab" : row.count + " tabs";
+                                    color: Theme.text-secondary;
+                                    font-size: 11px;
                                     vertical-alignment: center;
                                 }
-                            }
-                            Text {
-                                text: row.title;
-                                color: Theme.text;
-                                font-size: 13px;
-                                font-weight: row.active ? 600 : 500;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-                            if !row.closable : Text {
-                                text: row.count == 1 ? "1 tab" : row.count + " tabs";
-                                color: Theme.text-secondary;
-                                font-size: 11px;
-                                vertical-alignment: center;
-                            }
-                            if row.closable : Rectangle {
-                                width: 22px;
-                                height: 22px;
-                                y: (parent.height - self.height) / 2;
-                                border-radius: 11px;
-                                background: gdel-area.has-hover ? Theme.accent : transparent;
-                                Image {
-                                    source: @image-url("icons/close.svg");
-                                    colorize: gdel-area.has-hover ? Theme.accent-on : Theme.text-secondary;
-                                    image-fit: contain;
-                                    width: 9px;
-                                    height: 9px;
-                                    x: (parent.width - self.width) / 2;
+                                if row.closable : Rectangle {
+                                    width: 22px;
+                                    height: 22px;
                                     y: (parent.height - self.height) / 2;
+                                    border-radius: 11px;
+                                    background: gdel-area.has-hover ? Theme.accent : transparent;
+                                    Image {
+                                        source: @image-url("icons/close.svg");
+                                        colorize: gdel-area.has-hover ? Theme.accent-on : Theme.text-secondary;
+                                        image-fit: contain;
+                                        width: 9px;
+                                        height: 9px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                    gdel-area := TouchArea { clicked => { root.groups-close-row(i); } }
                                 }
-                                gdel-area := TouchArea { clicked => { root.groups-close-row(i); } }
                             }
                         }
                     }
@@ -1716,9 +1732,12 @@ export component PopWindow inherits Window {
             // The dimmed page area: a click anywhere outside the card closes the panel.
             Rectangle {
                 background: Theme.dim;
+                opacity: root.search-t;
                 TouchArea { clicked => { root.dismiss(); } }
             }
             card := Rectangle {
+                opacity: root.search-t;
+                transform-scale: Theme.reduce-motion ? 1.0 : 0.96 + 0.04 * root.search-t;
                 property <int> shown: min(root.search-rows.length, 8);
                 property <length> top-y: max(parent.height * 14%, 24px);
                 property <length> wanted: 52px + (self.shown == 0 ? 44px : self.shown * 48px) + 8px;

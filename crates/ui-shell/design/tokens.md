@@ -151,5 +151,7 @@ Kullanıcı vurguyu seçince (Görünüm → Vurgu rengi) yalnızca şu belirte�
 
 Animasyonlu arka plan ayrıca şu durumlarda durur: pencere görünmezken, düşük pilde, Hareketi Azalt açıkken; kullanıcı arka planı seçebilir veya kapatabilir (Ayarlar → Görünüm).
 
+Uygulama notu: bant kayması çekirdek animasyonuyla (Core Animation) yapılır; mockup'taki 0°→8° dönüş, durağan kareyle (dinlenme konumu) sıçrama olmasın diye -4°→+4° olarak ortalanır (aynı 8° aralık). Animasyon durunca bloblar dinlenme konumuna döner. Pencere kapanırken ve grup listesi kapanırken solma gösterilmez (pencere doğrudan gizlenir); açılışlar animasyonludur.
+
 Mockup notu: statik mockup'ta yalnızca bant kayması, imleç ve anahtar hareketi canlıdır; diğer süreler bu tabloda belirtimdir (uygulama sırasında kodlanır).
 

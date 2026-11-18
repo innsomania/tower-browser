@@ -8,7 +8,9 @@
 //! `resource.mode` holds a [`ResourceMode`] string; `downloads.dir` holds an absolute
 //! path; `appearance.theme` holds `obsidian|graphite|polar`, `appearance.mode` holds
 //! `auto|light|dark` and `appearance.accent` holds nothing (theme accent) or `#rrggbb`
-//! in lowercase. The new tab page's Customize sheet keeps `newtab.wallpaper` (`auto`, a preset
+//! in lowercase; `appearance.band_motion` holds `on` (default) or `off`: whether the top bar's
+//! background drifts slowly (it also stops by itself under Reduce Motion, Low Power Mode and
+//! while the window is not visible). The new tab page's Customize sheet keeps `newtab.wallpaper` (`auto`, a preset
 //! id from [`WALLPAPER_PRESETS`], or the absolute path of an image file that exists),
 //! `newtab.glass` (an integer 0..=100, 0 clear and 100 frosted, default 50) and five card
 //! switches `newtab.show_clock`, `newtab.show_shortcuts`, `newtab.show_reading`,
@@ -101,6 +103,11 @@ const REGISTRY: &[SettingDef] = &[
         default: "",
     },
     SettingDef {
+        key: BAND_MOTION_KEY,
+        description: "Animated top bar background: on (slow drift of the light blobs; stops under Reduce Motion, Low Power Mode and in a hidden window) or off",
+        default: "on",
+    },
+    SettingDef {
         key: NEWTAB_WALLPAPER_KEY,
         description: "New tab wallpaper: auto (dunes that follow the light or dark look), a preset (dusk, daylight, deep-sea, sunset, mist) or the absolute path of an image file",
         default: "auto",
@@ -173,6 +180,9 @@ pub const MODE_KEY: &str = "appearance.mode";
 /// Settings key holding the custom accent color (`#rrggbb`, or nothing).
 pub const ACCENT_KEY: &str = "appearance.accent";
 
+/// Settings key holding the animated band background choice (`on` or `off`).
+pub const BAND_MOTION_KEY: &str = "appearance.band_motion";
+
 /// Every known setting, in a fixed order.
 #[must_use]
 pub fn known_settings() -> &'static [SettingDef] {
@@ -224,6 +234,7 @@ fn validate(key: &'static str, value: &str) -> Result<String, AppError> {
         SUGGEST_KEY => one_of(key, value, &["on", "off"]),
         THEME_KEY => one_of(key, value, &["obsidian", "graphite", "polar"]),
         MODE_KEY => one_of(key, value, &["auto", "light", "dark"]),
+        BAND_MOTION_KEY => one_of(key, value, &["on", "off"]),
         NEWTAB_CLOCK_KEY | NEWTAB_SHORTCUTS_KEY | NEWTAB_READING_KEY | NEWTAB_CLOSED_KEY
         | NEWTAB_BLOCKED_KEY => one_of(key, value, &["on", "off"]),
         NEWTAB_GLASS_KEY => match value.trim().parse::<u8>() {
@@ -381,6 +392,7 @@ mod tests {
                 "appearance.theme",
                 "appearance.mode",
                 "appearance.accent",
+                "appearance.band_motion",
                 "newtab.wallpaper",
                 "newtab.glass",
                 "newtab.show_clock",
@@ -520,6 +532,7 @@ mod tests {
                 "appearance.theme" => "polar",
                 "appearance.mode" => "dark",
                 "appearance.accent" => "#3a6ea5",
+                "appearance.band_motion" => "off",
                 "newtab.wallpaper" => "sunset",
                 "newtab.glass" => "80",
                 k if k.starts_with("newtab.show_") => "off",
@@ -666,6 +679,41 @@ mod tests {
         assert_eq!(get(&s, "newtab.glass").unwrap().value, "80");
         assert_eq!(get(&s, "newtab.show_reading").unwrap().value, "off");
         assert!(get(&s, "newtab.show_clock").unwrap().is_default);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn band_motion_defaults_to_on_and_takes_on_or_off() {
+        let s = storage();
+        let info = get(&s, "appearance.band_motion").unwrap();
+        assert!(info.is_default && info.value == "on");
+        assert!(!info.description.is_empty());
+        assert_eq!(
+            set(&s, "appearance.band_motion", " OFF ").unwrap().value,
+            "off"
+        );
+        for bad in ["", "yes", "1", "true", "auto"] {
+            assert!(is_invalid(set(&s, "appearance.band_motion", bad)), "{bad}");
+        }
+        assert_eq!(get(&s, "appearance.band_motion").unwrap().value, "off");
+        assert!(set(&s, "appearance.band_motion", "on").unwrap().is_default);
+        // An unusable stored value reads as the default.
+        s.set_setting("appearance.band_motion", "maybe").unwrap();
+        assert!(get(&s, "appearance.band_motion").unwrap().is_default);
+    }
+
+    #[test]
+    fn band_motion_persists_across_reopening_storage() {
+        let dir = std::env::temp_dir().join(format!("oxira-band-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("oxira.db");
+        {
+            let (s, _) = Storage::open(&path).unwrap();
+            set(&s, "appearance.band_motion", "off").unwrap();
+        }
+        let (s, _) = Storage::open(&path).unwrap();
+        assert_eq!(get(&s, "appearance.band_motion").unwrap().value, "off");
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -7,6 +7,15 @@
 //!   blobs) and the glass (`NSVisualEffectView`) of the navigation pill, the
 //!   pinned-tabs pill (hidden without pinned tabs), the island, the search pill, the new-tab pill and the right pill (star, shield or zoom badge, private-window button, download, menu). Slint draws icons, tiles and
 //!   text above them; the glass blurs the band under it.
+//!   The two blobs drift slowly (the mockup's `drift`: 14 s, ease-in-out, endless, back and
+//!   forth, centred on their resting place) with a Core Animation group on their layers, so
+//!   the render server does the work and neither the UI thread nor a Slint timer draws a
+//!   frame. The drift stops (the animation is removed: the blobs rest) when
+//!   [`ui_shell::theme::band_motion_on`] says so: `appearance.band_motion` is off, macOS
+//!   Reduce Motion is on, Low Power Mode is on, or the window is not visible
+//!   (`NSWindow.occlusionState`, per window). Each window re-decides on occlusion, power-state
+//!   and resize notifications and on every `apply` (which also runs when Reduce Motion
+//!   changes); it starts again when all conditions are clear.
 //! * ABOVE the Slint surface: the left pill, which holds the real window
 //!   buttons (they cannot be drawn by Slint).
 //! * The native page view (added by [`add_page_view`]) in the content view,
@@ -118,12 +127,12 @@ mod imp {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::ptr::NonNull;
-    use std::rc::Rc;
+    use std::rc::{Rc, Weak};
 
     use block2::RcBlock;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
-    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, msg_send};
+    use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, class, msg_send};
     use objc2_app_kit::{
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
         NSApplication, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSEvent, NSEventMask,
@@ -131,19 +140,26 @@ mod imp {
         NSOpenPanel, NSTitlePosition, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
         NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
         NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification,
-        NSWindowDidEndLiveResizeNotification, NSWindowDidEnterFullScreenNotification,
-        NSWindowDidExitFullScreenNotification, NSWindowDidResizeNotification, NSWindowOrderingMode,
+        NSWindowDidChangeOcclusionStateNotification, NSWindowDidEndLiveResizeNotification,
+        NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+        NSWindowDidResizeNotification, NSWindowOcclusionState, NSWindowOrderingMode,
         NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
     };
     use objc2_foundation::{
-        NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSRunLoop,
-        NSRunLoopCommonModes, NSSize, NSString, NSTimeZone, NSTimer,
+        NSArray, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSProcessInfo,
+        NSProcessInfoPowerStateDidChangeNotification, NSRect, NSRunLoop, NSRunLoopCommonModes,
+        NSSize, NSString, NSTimeZone, NSTimer,
     };
 
     use super::BAND_HEIGHT;
     use ui_shell::panels::{self, PopMode};
     use ui_shell::suggest::{layout, release_row};
-    use ui_shell::theme::{ModeChoice, Palette, Rgba};
+    use ui_shell::theme::{ModeChoice, Palette, Rgba, band_motion_on};
+
+    // Core Animation is reached through the Objective-C runtime (`class!`); make sure the
+    // framework is linked and loaded.
+    #[link(name = "QuartzCore", kind = "framework")]
+    unsafe extern "C" {}
 
     const PILL_TOP: f64 = 10.0;
     const PILL_HEIGHT: f64 = 38.0;
@@ -170,6 +186,9 @@ mod imp {
         pub mode: ModeChoice,
         /// macOS "Reduce Transparency": opaque `glass-solid` instead of blur.
         pub reduce_transparency: bool,
+        /// `appearance.band_motion`: the user lets the band background drift. Reduce Motion,
+        /// Low Power Mode and window visibility are read natively ([`band_motion_on`]).
+        pub band_motion: bool,
     }
 
     struct Glass {
@@ -193,6 +212,7 @@ mod imp {
         base: Retained<NSBox>,
         blob_1: Retained<NSImageView>,
         blob_2: Retained<NSImageView>,
+        motion: Rc<Motion>,
         nav: Glass,
         pinned: Glass,
         island: Glass,
@@ -321,6 +341,8 @@ mod imp {
         let view = NSImageView::initWithFrame(NSImageView::alloc(mtm), frame);
         view.setImageScaling(NSImageScaling::ScaleAxesIndependently);
         view.setEditable(false);
+        // Layer-backed, so the drift can run as a layer animation.
+        view.setWantsLayer(true);
         view.setAutoresizingMask(pin_top(
             band,
             NSAutoresizingMaskOptions::ViewWidthSizable
@@ -328,6 +350,176 @@ mod imp {
                 | NSAutoresizingMaskOptions::ViewMaxXMargin,
         ));
         view
+    }
+
+    /// Period of one drift leg, as in the mockup (`@keyframes drift`, 14 s).
+    const DRIFT_SECONDS: f64 = 14.0;
+    /// Drift distance as a part of the blob's own size, and its turn in degrees (the mockup's
+    /// `translate(-6%,-4%)` to `translate(6%,4%)` and 8 degrees, here centred on the rest).
+    const DRIFT_X: f64 = 0.06;
+    const DRIFT_Y: f64 = 0.04;
+    const DRIFT_TURN_DEGREES: f64 = 4.0;
+    const DRIFT_KEY: &str = "oxira.band.drift";
+
+    /// macOS "Low Power Mode".
+    fn low_power_mode() -> bool {
+        NSProcessInfo::processInfo().isLowPowerModeEnabled()
+    }
+
+    /// One window's band animation: starts and stops the blobs' drift.
+    struct Motion {
+        window: Retained<NSWindow>,
+        blobs: [Retained<NSImageView>; 2],
+        /// `appearance.band_motion`.
+        setting: Cell<bool>,
+        /// The blob size (width, height) the running animation was made for; `None` while
+        /// the blobs rest.
+        running: Cell<Option<(f64, f64)>>,
+    }
+
+    impl Motion {
+        /// Decides again (see [`band_motion_on`]) and starts, restarts for a new size, or
+        /// stops the drift. Main thread.
+        fn sync(&self) {
+            let visible = self
+                .window
+                .occlusionState()
+                .contains(NSWindowOcclusionState::Visible);
+            let on = band_motion_on(
+                self.setting.get(),
+                reduce_motion(),
+                low_power_mode(),
+                visible,
+            );
+            let size = self.blobs[0].frame().size;
+            match (on, self.running.get()) {
+                (false, Some(_)) => self.stop(),
+                (true, None) => self.start(size),
+                (true, Some((w, h)))
+                    if ((size.width - w).abs() > 0.5 || (size.height - h).abs() > 0.5)
+                        && !self.window.inLiveResize() =>
+                {
+                    self.start(size);
+                }
+                _ => {}
+            }
+        }
+
+        fn start(&self, size: NSSize) {
+            for blob in &self.blobs {
+                // SAFETY: `layer` is the view's own backing CALayer (set up by
+                // `blob_view`); the animation is made by `drift_animation` for CALayer's
+                // `addAnimation:forKey:` / `removeAnimationForKey:`; main thread.
+                unsafe {
+                    let layer: Option<Retained<AnyObject>> = msg_send![&**blob, layer];
+                    if let Some(layer) = layer {
+                        let key = NSString::from_str(DRIFT_KEY);
+                        let _: () = msg_send![&layer, removeAnimationForKey: &*key];
+                        let group = drift_animation(size.width, size.height);
+                        let _: () = msg_send![&layer, addAnimation: &*group, forKey: &*key];
+                    }
+                }
+            }
+            self.running.set(Some((size.width, size.height)));
+        }
+
+        fn stop(&self) {
+            for blob in &self.blobs {
+                // SAFETY: as in `start`.
+                unsafe {
+                    let layer: Option<Retained<AnyObject>> = msg_send![&**blob, layer];
+                    if let Some(layer) = layer {
+                        let key = NSString::from_str(DRIFT_KEY);
+                        let _: () = msg_send![&layer, removeAnimationForKey: &*key];
+                    }
+                }
+            }
+            self.running.set(None);
+        }
+    }
+
+    /// The mockup's drift as one Core Animation group on a blob layer: x, y and turn move
+    /// from one end to the other and back, ease-in-out, endlessly. It starts half way (the
+    /// rest place), so starting and resuming does not jump.
+    ///
+    /// # Safety
+    /// Calls CALayer animation classes through the Objective-C runtime; main thread.
+    unsafe fn drift_animation(width: f64, height: f64) -> Retained<AnyObject> {
+        // SAFETY (whole body): selectors and argument types are those of
+        // CAMediaTimingFunction, CABasicAnimation and CAAnimationGroup (CGFloat = f64,
+        // float = f32, BOOL, CFTimeInterval = f64); every object is retained.
+        unsafe {
+            // `kCAMediaTimingFunctionEaseInEaseOut` is the string "easeInEaseOut" (CSS
+            // ease-in-out, cubic-bezier(.42, 0, .58, 1)).
+            let timing: Retained<AnyObject> = msg_send![
+                class!(CAMediaTimingFunction),
+                functionWithName: &*NSString::from_str("easeInEaseOut")
+            ];
+            let leg = |path: &str, amount: f64| -> Retained<AnyObject> {
+                let leg: Retained<AnyObject> = msg_send![
+                    class!(CABasicAnimation),
+                    animationWithKeyPath: &*NSString::from_str(path)
+                ];
+                let from = NSNumber::numberWithDouble(-amount);
+                let to = NSNumber::numberWithDouble(amount);
+                let _: () = msg_send![&leg, setFromValue: &*from];
+                let _: () = msg_send![&leg, setToValue: &*to];
+                let _: () = msg_send![&leg, setTimingFunction: &*timing];
+                let _: () = msg_send![&leg, setDuration: DRIFT_SECONDS];
+                leg
+            };
+            let legs = NSArray::from_retained_slice(&[
+                leg("transform.translation.x", DRIFT_X * width),
+                leg("transform.translation.y", DRIFT_Y * height),
+                leg("transform.rotation.z", DRIFT_TURN_DEGREES.to_radians()),
+            ]);
+            let group: Retained<AnyObject> = msg_send![class!(CAAnimationGroup), animation];
+            let _: () = msg_send![&group, setAnimations: &*legs];
+            let _: () = msg_send![&group, setDuration: DRIFT_SECONDS];
+            let _: () = msg_send![&group, setAutoreverses: true];
+            let _: () = msg_send![&group, setRepeatCount: f32::INFINITY];
+            let _: () = msg_send![&group, setTimeOffset: DRIFT_SECONDS / 2.0];
+            group
+        }
+    }
+
+    /// Re-decides the drift when the window's visibility, the power state or its size
+    /// changes. The observers live for the process lifetime (like the other window ones).
+    fn watch_motion(motion: &Rc<Motion>) {
+        let weak: Weak<Motion> = Rc::downgrade(motion);
+        let block = RcBlock::new(move |_n: NonNull<NSNotification>| {
+            if let Some(m) = weak.upgrade() {
+                m.sync();
+            }
+        });
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: the block runs on the main thread and only touches the `Motion` it holds
+        // weakly; the notification names are valid constants.
+        let observers = unsafe {
+            let window_names = [
+                NSWindowDidChangeOcclusionStateNotification,
+                NSWindowDidResizeNotification,
+                NSWindowDidEndLiveResizeNotification,
+                NSWindowDidEnterFullScreenNotification,
+                NSWindowDidExitFullScreenNotification,
+            ]
+            .map(|name| {
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(name),
+                    Some(&motion.window),
+                    None,
+                    &block,
+                )
+            });
+            let power = center.addObserverForName_object_queue_usingBlock(
+                Some(NSProcessInfoPowerStateDidChangeNotification),
+                None,
+                None,
+                &block,
+            );
+            (window_names, power)
+        };
+        std::mem::forget(observers);
     }
 
     /// Left pill geometry: (x, width) in points, from the real button sizes.
@@ -593,6 +785,14 @@ mod imp {
             }
         }
 
+        let motion = Rc::new(Motion {
+            window: window.clone(),
+            blobs: [blob_1.clone(), blob_2.clone()],
+            setting: Cell::new(look.band_motion),
+            running: Cell::new(None),
+        });
+        watch_motion(&motion);
+
         let key = window_key(&window);
         let chrome = Chrome {
             private,
@@ -602,6 +802,7 @@ mod imp {
             base,
             blob_1,
             blob_2,
+            motion,
             nav,
             pinned,
             island,
@@ -621,6 +822,8 @@ mod imp {
         c.backdrop.setFillColor(&ns_color(p.band));
         c.blob_1.setImage(Some(&blob_image(p.band_blob_1)));
         c.blob_2.setImage(Some(&blob_image(p.band_blob_2)));
+        c.motion.setting.set(look.band_motion);
+        c.motion.sync();
         for g in [
             &c.nav, &c.pinned, &c.island, &c.search, &c.new_tab, &c.right, &c.left,
         ] {

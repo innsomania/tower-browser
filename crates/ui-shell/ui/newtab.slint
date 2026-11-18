@@ -146,8 +146,8 @@ component SheetSwitch inherits Rectangle {
         border-radius: 8px;
         background: #ffffff;
         animate x {
-            duration: Theme.hover-ms;
-            easing: ease-out;
+            duration: Theme.toggle-ms;
+            easing: cubic-bezier(0.2, 0.8, 0.2, 1);
         }
     }
 }

@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a (sponsored shortcuts) waits for D3d4 new tab page and B17 settings; B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a and D3d4b done, D3f next (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
+Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a (sponsored shortcuts) waits for D3d4 new tab page and B17 settings; B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b and D3f done, D3g next (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -182,6 +182,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-18: New tab mockup approved by the user ("bu iyi"); D3d4 split into D3d4a (page) and D3d4b (Customize sheet), D3d4a next.
 - 2026-11-18: D3d4a done: Slint new tab page on blank tabs (native page view hidden, separate from full screen), top sites from history, recent bookmarks, recently closed per window kind, blocked count since launch; private and protected show clock, search and shortcuts only; 7 checks passed (653 tests). Not yet seen in the running app. D3d4b next.
 - 2026-11-18: D3d4b done: Customize sheet (wallpaper presets or own image copied into the profile, Auto/Light/Dark via appearance.mode, glass slider, card switches; newtab.* settings). 7 checks passed (670 tests). Not yet seen in the running app. D3f next.
+- 2026-11-18: D3f done: band blobs drift via Core Animation (14 s), stop on Reduce Motion, Low Power Mode, hidden window or appearance.band_motion off; search panel and group list fades, toggle token. Cursor blink not controllable in Slint. 7 checks passed (674 tests). Not yet seen in the running app. D3g next.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -264,7 +265,7 @@ Done when: the window, tab strip, address bar and the planned settings and downl
     - [x] D3d4a. Page: Slint view in the page area for blank tabs (native page view hidden); clock and greeting, search, frequently visited shortcuts, reading list (recent bookmarks), recently closed, blocked-trackers chip, real data only; private and protected windows show only clock, search and shortcuts; light and dark (check: 7 checks, view-model tests) — worker: ui
     - [x] D3d4b. Customize sheet: wallpaper presets or own image, Auto/Light/Dark, glass slider, card switches; saved across restarts; a card turned off is gone from the page (check: 7 checks, settings round-trip tests) — worker: ui
   - [x] D3e. Settings screen (must fit narrow windows), narrow-window stages, minimum window size (check: builds, tests) — worker: heavy
-  - [ ] D3f. Animations and animated band background; stops on Reduce Motion, low battery, hidden window (check: builds, tests) — worker: focused
+  - [x] D3f. Animations and animated band background; stops on Reduce Motion, low battery, hidden window (check: builds, tests) — worker: focused
   - [ ] D3g. Hide the gaps left by blocked ads (check: tests, in-app page check) — worker: focused
 - [ ] D4. Visual check in the running app, light and dark (check: ui worker report with window-only screenshots) — worker: ui
 

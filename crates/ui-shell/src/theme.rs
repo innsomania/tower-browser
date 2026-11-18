@@ -3,9 +3,9 @@
 //! custom accent rules ("Özel vurgu rengi"). Values are kept as the CSS-like
 //! strings of the token table, so they can be compared with it by eye.
 //!
-//! The settings behind it are `appearance.theme`, `appearance.mode` and
-//! `appearance.accent` (validated in app-core); an unusable value here falls
-//! back to the default, as the settings registry does.
+//! The settings behind it are `appearance.theme`, `appearance.mode`,
+//! `appearance.accent` and `appearance.band_motion` (validated in app-core); an unusable value
+//! here falls back to the default, as the settings registry does.
 
 /// A color with 8-bit channels and alpha 0.0 to 1.0.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -136,13 +136,27 @@ impl ModeChoice {
     }
 }
 
-/// What the three settings say.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// What the `appearance.*` settings say.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Appearance {
     pub theme: ThemeId,
     pub mode: ModeChoice,
     /// `None`: the theme's own accent.
     pub accent: Option<Rgba>,
+    /// `appearance.band_motion`: the band background may drift (default on). Whether it does
+    /// also depends on the system, see `band_motion_on` in `chrome_native`.
+    pub band_motion: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            theme: ThemeId::default(),
+            mode: ModeChoice::default(),
+            accent: None,
+            band_motion: true,
+        }
+    }
 }
 
 impl Appearance {
@@ -153,8 +167,26 @@ impl Appearance {
             theme: ThemeId::parse(theme).unwrap_or_default(),
             mode: ModeChoice::parse(mode).unwrap_or_default(),
             accent: parse_accent(accent),
+            band_motion: true,
         }
     }
+
+    /// The same appearance with the `appearance.band_motion` value (`off` turns the drift off;
+    /// anything else, an unusable value included, is the default `on`).
+    #[must_use]
+    pub fn with_band_motion(mut self, value: &str) -> Self {
+        self.band_motion = !value.trim().eq_ignore_ascii_case("off");
+        self
+    }
+}
+
+/// Whether the band background drifts now (`tokens.md` section 6): only when the user keeps
+/// `appearance.band_motion` on AND macOS Reduce Motion is off AND Low Power Mode is off AND the
+/// window is visible (not minimized, fully covered, on another Space or hidden). Any one of them
+/// freezes it on its still frame; it resumes when all are clear.
+#[must_use]
+pub fn band_motion_on(setting: bool, reduce_motion: bool, low_power: bool, visible: bool) -> bool {
+    setting && !reduce_motion && !low_power && visible
 }
 
 /// `#rrggbb` only (what `appearance.accent` stores); anything else is no accent.
@@ -637,6 +669,47 @@ mod tests {
         assert!(parse_accent("#fff").is_none());
         assert!(parse_accent("#3a6ea5ff").is_none());
         assert!(parse_accent("").is_none());
+    }
+
+    #[test]
+    fn band_motion_value_is_on_unless_off() {
+        assert!(Appearance::default().band_motion);
+        for on in ["on", "", "maybe", "ON"] {
+            assert!(
+                Appearance::default().with_band_motion(on).band_motion,
+                "{on}"
+            );
+        }
+        for off in ["off", " OFF "] {
+            assert!(
+                !Appearance::default().with_band_motion(off).band_motion,
+                "{off}"
+            );
+        }
+        // The value does not change the three colour settings.
+        let a = Appearance::from_values("polar", "dark", "#3a6ea5").with_band_motion("off");
+        assert_eq!(a.theme, ThemeId::Polar);
+        assert_eq!(a.mode, ModeChoice::Dark);
+        assert_ne!(a, Appearance::from_values("polar", "dark", "#3a6ea5"));
+    }
+
+    #[test]
+    fn band_motion_runs_only_when_every_condition_is_clear() {
+        // setting, reduce motion, low power, visible
+        assert!(band_motion_on(true, false, false, true));
+        assert!(!band_motion_on(false, false, false, true), "turned off");
+        assert!(!band_motion_on(true, true, false, true), "Reduce Motion");
+        assert!(!band_motion_on(true, false, true, true), "Low Power Mode");
+        assert!(!band_motion_on(true, false, false, false), "window hidden");
+        // Every combination other than the all-clear one stops it.
+        for bits in 0..16_u8 {
+            let (s, r, l, v) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+            assert_eq!(
+                band_motion_on(s, r, l, v),
+                bits == 0b1001,
+                "{s} {r} {l} {v}"
+            );
+        }
     }
 
     #[test]

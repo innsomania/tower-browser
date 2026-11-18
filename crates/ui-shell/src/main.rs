@@ -21,7 +21,11 @@
 //! native views under the transparent Slint surface (`chrome_native.rs`); the
 //! colors come from the `appearance.*` settings (`theme.rs`), read at start,
 //! and follow the system light/dark setting and "Reduce Transparency" /
-//! "Reduce Motion" while running (a change made in the settings window repaints every window at once). Shortcuts: Cmd+, settings window (also the dots menu's "Settings…"; one window for the app, app-wide, see below), Cmd+T new tab, Cmd+W close,
+//! "Reduce Motion" while running (a change made in the settings window repaints every window at once).
+//! The band background's slow drift (`appearance.band_motion`, "Animated background" in Settings → Appearance,
+//! applied to every window at once) is a Core Animation on the native blobs; it stops by itself while Reduce Motion
+//! or macOS Low Power Mode is on or the window is not visible (minimized, covered, on another Space; per window,
+//! from `NSWindow.occlusionState`), and starts again when they end (`chrome_native`). Shortcuts: Cmd+, settings window (also the dots menu's "Settings…"; one window for the app, app-wide, see below), Cmd+T new tab, Cmd+W close,
 //! Cmd+N new window, Cmd+Shift+N private window, Cmd+Shift+W close the window (the last one quits; the
 //! window you press it in is the one that acts), Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
 //! find bar replaces the island; Enter / Cmd+G next, Shift+Enter / Shift+Cmd+G previous, Esc or ✕
@@ -284,7 +288,7 @@ struct Core {
     thread: std::thread::JoinHandle<()>,
 }
 
-/// Reads the three `appearance.*` settings (an unreadable one means its default).
+/// Reads the `appearance.*` settings (an unreadable one means its default).
 async fn read_appearance(handle: &BrowserHandle) -> Appearance {
     let get = async |key: &str| {
         handle
@@ -298,6 +302,7 @@ async fn read_appearance(handle: &BrowserHandle) -> Appearance {
         &get(app_core::MODE_KEY).await,
         &get(app_core::ACCENT_KEY).await,
     )
+    .with_band_motion(&get(app_core::BAND_MOTION_KEY).await)
 }
 
 /// Reads what the Customize sheet holds: the `newtab.*` settings and `appearance.mode` (an
@@ -738,6 +743,7 @@ fn look_of(appearance: &Appearance, system: SystemLook, private: bool) -> chrome
         dark,
         mode: appearance.mode,
         reduce_transparency: system.reduce_transparency,
+        band_motion: appearance.band_motion,
     }
 }
 
@@ -791,7 +797,8 @@ fn settings_changed(snapshot: &settings_worker::Snapshot) {
         snapshot.value(app_core::THEME_KEY),
         snapshot.value(app_core::MODE_KEY),
         snapshot.value(app_core::ACCENT_KEY),
-    );
+    )
+    .with_band_motion(snapshot.value(app_core::BAND_MOTION_KEY));
     if appearance != env.appearance.get() {
         appearance_changed(appearance);
     }
