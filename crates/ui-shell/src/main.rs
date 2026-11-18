@@ -21,11 +21,11 @@
 //! native views under the transparent Slint surface (`chrome_native.rs`); the
 //! colors come from the `appearance.*` settings (`theme.rs`), read at start,
 //! and follow the system light/dark setting and "Reduce Transparency" /
-//! "Reduce Motion" while running (a change made in the settings window repaints every window at once). Shortcuts: Cmd+, settings window (also the dots menu's first row, "Settings…"; one window for the app, app-wide, see below), Cmd+T new tab, Cmd+W close,
+//! "Reduce Motion" while running (a change made in the settings window repaints every window at once). Shortcuts: Cmd+, settings window (also the dots menu's "Settings…"; one window for the app, app-wide, see below), Cmd+T new tab, Cmd+W close,
 //! Cmd+N new window, Cmd+Shift+N private window, Cmd+Shift+W close the window (the last one quits; the
 //! window you press it in is the one that acts), Cmd+L / Cmd+K address field, Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
 //! find bar replaces the island; Enter / Cmd+G next, Shift+Enter / Shift+Cmd+G previous, Esc or ✕
-//! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset, Cmd+P print (system print dialog), Cmd+Option+I or Cmd+Option+J developer tools of the active tab (also the dots menu's last row, "Developer tools"; disabled in protected windows; right click → Inspect), Cmd+Shift+T reopen the last closed tab, Cmd+D bookmark the page (again: remove the bookmark; the star at the left end of the right pill shows and does the same, dimmed on pages that cannot be bookmarked and in protected windows), Cmd+Option+B address field with the list of all bookmarks (the field emptied shows it too), Cmd+Y history panel (search field, list by day, ✕ per row, "Clear history…"; again closes it), Cmd+Option+L or the download button in the right pill: downloads panel (a ring on the button shows the progress of live downloads; again closes it; Esc, a click on the page or opening the address field closes either panel) (zoom is per site; a badge in the
+//! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset, Cmd+P print (system print dialog), Cmd+Option+I or Cmd+Option+J developer tools of the active tab (also the dots menu's "Developer tools" row; disabled in protected windows; right click → Inspect), Cmd+Shift+T reopen the last closed tab, Cmd+D bookmark the page (again: remove the bookmark; the star at the left end of the right pill shows and does the same, dimmed on pages that cannot be bookmarked and in protected windows), Cmd+Option+B address field with the list of all bookmarks (the field emptied shows it too), Cmd+Y history panel (search field, list by day, ✕ per row, "Clear history…"; again closes it), Cmd+Option+L or the download button in the right pill: downloads panel (a ring on the button shows the progress of live downloads; again closes it; Esc, a click on the page or opening the address field closes either panel) (zoom is per site; a badge in the
 //! right pill shows a level other than 100 % and a click on it resets).
 //!
 //! Tiles: a drag moves a tile (and its tabs) along the island, a right-click opens the tab menu in
@@ -59,13 +59,22 @@
 //! writes only on the core thread. "Make Oxira the default browser" asks macOS (its own dialog); an unbundled
 //! development run shows the button disabled.
 //!
-//! The right pill's dots button opens the menu in the same overlay window (`PopMode::Menu`): "Settings…" and
-//! the import rows: "Import from <Browser>" for each browser found on this Mac (Chrome, Edge, Brave, Arc, Vivaldi,
-//! Safari, Firefox: bookmarks and history) and "Import passwords from CSV file…" (a native
-//! `NSOpenPanel`, `chrome_native::pick_csv_file`). The import runs on the core thread
-//! (`panels::Request::Import`), never on the UI thread, and the result line shows in the menu;
-//! Safari without Full Disk Access shows the hint and a button that opens that settings pane.
-//! Private and protected windows show the rows disabled ("Open a normal window to import").
+//! The right pill's dots button opens the menu in the same overlay window (`PopMode::Menu`), with the actions the app
+//! already has, in Chrome's order and each with its shortcut at the right end: New tab, New window, New private window |
+//! History, Downloads, Bookmarks, Privacy and blocking (the shield popover) | Find…, Print… | Settings…, "Import from
+//! <Browser>" for each browser found on this Mac (Chrome, Edge, Brave, Arc, Vivaldi, Safari, Firefox: bookmarks and
+//! history), "Import passwords from CSV file…" (a native `NSOpenPanel`, `chrome_native::pick_csv_file`) and Developer
+//! tools | Quit Oxira (the same way as closing the last window: the session is saved and the core joined, see
+//! `quit_app`). A pick closes the menu first, then runs the action (a panel replaces the menu: one panel at a time).
+//! Rows the window or tab cannot do are dimmed and inert, by the rule their shortcut has (`panels::menu_rows`: Find,
+//! Print, Privacy and Developer tools need a tab, Developer tools not in a protected window, the imports not in a
+//! private or protected window). ↑/↓ move the selection over the enabled rows, Enter runs it, Esc or a click outside
+//! closes; a menu taller than the window scrolls. The import runs on the core thread (`panels::Request::Import`), never
+//! on the UI thread, and the result line shows in the menu; Safari without Full Disk Access shows the hint and a button
+//! that opens that settings pane. Private and protected windows show the import rows disabled ("Open a normal window to
+//! import"). There is no profile row: a profile is a launch option (`--profile-name`) and cannot be switched while
+//! running. The settings window opens on a given section too (`Command::ShowSettings(Some(..))`: the shield popover's
+//! "Privacy settings…" opens Privacy).
 //!
 //! Saved logins use the same overlay window (two more panels). When a page reports a submitted
 //! login (`TabInfo::login_offer`) the active tab shows "Save password for <site>?" with the user
@@ -127,6 +136,7 @@ use ui_shell::CHROME_HEIGHT;
 use ui_shell::bridge::{Bridge, CommandSender, Event};
 use ui_shell::launch::{Options, USAGE};
 use ui_shell::panels;
+use ui_shell::settings_logic;
 use ui_shell::settings_ui::{self, SettingsUi};
 use ui_shell::settings_worker;
 use ui_shell::suggest::{self, RequestSender};
@@ -711,7 +721,7 @@ fn normal_tab() -> Option<u64> {
 }
 
 /// Opens the settings window, or brings the one that exists forward (one for the app).
-fn open_settings() {
+fn open_settings(section: Option<settings_logic::Section>) {
     let Some(env) = env() else { return };
     let existing = SETTINGS.with(|s| s.borrow().clone());
     let ui = match existing {
@@ -747,7 +757,7 @@ fn open_settings() {
             ui
         }
     };
-    if let Err(err) = ui.open() {
+    if let Err(err) = ui.open(section) {
         eprintln!("oxira: showing the settings window failed: {err}");
     }
 }
@@ -962,7 +972,8 @@ fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error
         (index + 1) << 32,
         move |cmd| match cmd {
             Command::CloseWindow => close_window_ui(window, true),
-            Command::ShowSettings => open_settings(),
+            Command::ShowSettings(section) => open_settings(section),
+            Command::Quit => quit_app(),
             other => sender.send_to(window, other),
         },
         move |request| {
@@ -1177,6 +1188,25 @@ fn wire_fullscreen(shell: &Rc<Shell>, key: chrome_native::WindowKey) {
             }
         }),
     );
+}
+
+/// "Quit Oxira" in the dots menu: ends the app the way closing the last window does. Every window
+/// is marked as closing and hidden (with its panels and the settings window), then the event loop
+/// stops; `run_with_core` then quits and joins the core, which saves the session, exactly as after
+/// the last window's red button. No `CloseWindow` goes to the core, so no window leaves the saved
+/// session (what is saved is what the user had open). Nothing heavy runs here.
+fn quit_app() {
+    let all: Vec<Rc<WindowUi>> = WINDOWS.with(|w| w.borrow().values().cloned().collect());
+    for win in all {
+        win.closing.set(true);
+        let _ = win.shell.panel_window.hide();
+        let _ = win.shell.pop_window.hide();
+        let _ = win.shell.window.hide();
+    }
+    if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
+        let _ = ui.hide();
+    }
+    let _ = slint::quit_event_loop();
 }
 
 /// Runs the event loop, with the timers that belong to the app and not to one

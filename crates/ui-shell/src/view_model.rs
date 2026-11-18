@@ -12,6 +12,7 @@ use engine_api::Favicon;
 
 use crate::find::{self, FindBar};
 use crate::groups::{self, TITLE_MIN};
+use crate::settings_logic::Section;
 
 /// Tab identifier; task 23 maps it to the core's `TabId`.
 pub type TabId = u64;
@@ -343,9 +344,15 @@ pub enum Command {
     /// Close this window with all its tabs (⌘⇧W). The application decides
     /// what that means for the last window (it quits).
     CloseWindow,
-    /// Open the settings window (⌘, and the dots menu's first row). Handled by the application's
-    /// window code, never sent to the core.
-    ShowSettings,
+    /// Open the settings window (⌘, and the dots menu's "Settings…"), on the given section
+    /// (the shield popover's "Privacy settings…" asks for [`Section::Privacy`]) or, with `None`,
+    /// on the one it shows (the last used one). If the window is open it switches and comes to
+    /// the front. Handled by the application's window code, never sent to the core.
+    ShowSettings(Option<Section>),
+    /// Quit the app (the dots menu's "Quit Oxira"): the same way as closing the last window
+    /// (`quit_app` in `main.rs`: the event loop stops, then the core saves the session and is
+    /// joined). Handled by the application's window code, never sent to the core.
+    Quit,
     /// Move the tab to this place in the strip.
     MoveTab {
         tab: TabId,

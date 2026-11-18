@@ -1,7 +1,8 @@
 //! The history panel (⌘Y), the downloads panel (the right pill's download
 //! button, ⌘⌥L), the two saved-login popovers (the save prompt and the
-//! key button's list) and the menu of the right pill's dots button (import
-//! from other browsers): the logic behind them without any window.
+//! key button's list) and the menu of the right pill's dots button (the app's
+//! actions and the import from other browsers): the logic behind them without
+//! any window.
 //!
 //! All panels live in one overlay window per browser window (`PopWindow` in
 //! `ui/shell.slint`, hosted by `chrome_native::pop_install`), one at a time.
@@ -24,9 +25,12 @@
 //!   "Block", and a "remember" checkbox. It is the same overlay window as the
 //!   other panels ([`PopMode::Permission`]); Esc or a click outside is "Block"
 //!   this time only;
-//! * the dots menu ([`ImportMenu`], [`import_status`]): one "Import from
-//!   <Browser>" row per browser found on this Mac plus "Import passwords from
-//!   CSV file…", the result lines, the Full Disk Access hint for Safari
+//! * the dots menu ([`ImportMenu`], [`menu_rows`], [`step_menu_selection`],
+//!   [`import_status`]): the rows in Chrome's order (new tab / window, history,
+//!   downloads, bookmarks, privacy, find, print, settings, developer tools, quit)
+//!   with their shortcuts and enable rules, separators, the keyboard selection,
+//!   one "Import from <Browser>" row per browser found on this Mac plus "Import
+//!   passwords from CSV file…", the result lines, the Full Disk Access hint for Safari
 //!   ([`settings_args`]), and the disabled state in private and protected
 //!   windows ([`MENU_PRIVATE_NOTE`]). The import runs on the worker
 //!   ([`Request::Import`] / [`Reply::Import`]), never on the UI thread;
@@ -523,7 +527,9 @@ pub mod layout {
     /// Header of the dots menu.
     pub const MENU_HEADER: f64 = 46.0;
     /// Height of one menu row (and of one unit of the status block).
-    pub const MENU_ROW: f64 = 40.0;
+    pub const MENU_ROW: f64 = 34.0;
+    /// Height of one separator line between groups of menu rows.
+    pub const MENU_SEPARATOR: f64 = 13.0;
     /// Padding under the menu.
     pub const MENU_PAD_BOTTOM: f64 = 10.0;
     /// Width of the group list.
@@ -586,7 +592,8 @@ pub mod layout {
 
     /// Where the panel `mode` goes in a window `win_w` x `win_h` wide, with
     /// `rows` downloads or logins listed (ignored for the history and the
-    /// save prompt; for the dots menu see [`super::ImportMenu::host_rows`]). The two login popovers hang under the middle of the top
+    /// save prompt; for the dots menu it is the content height in px, see
+    /// [`super::ImportMenu::host_height`]). The two login popovers hang under the middle of the top
     /// bar, where the address field opens.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
@@ -608,11 +615,15 @@ pub mod layout {
             }
             PopMode::Menu => {
                 let width = MENU_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
+                // `rows` is the content height in px. Never taller than the window leaves
+                // room for (the rows scroll then), but at least one row.
+                let room =
+                    (win_h - MENU_TOP - MARGIN).max(MENU_HEADER + MENU_ROW + MENU_PAD_BOTTOM);
                 Frame {
                     left: (win_w - MENU_RIGHT - width).max(0.0),
                     top: MENU_TOP,
                     width,
-                    height: MENU_HEADER + rows as f64 * MENU_ROW + MENU_PAD_BOTTOM,
+                    height: (MENU_HEADER + rows as f64 + MENU_PAD_BOTTOM).min(room),
                 }
             }
             PopMode::Shield => {
@@ -1198,16 +1209,20 @@ pub fn run_open(args: &[OsString]) -> std::io::Result<()> {
 /// the normal profile, so the import rows are disabled there.
 pub const MENU_PRIVATE_NOTE: &str = "Open a normal window to import";
 
-/// The last row of the dots menu: opens the developer tools of the active tab (Chrome: More
-/// tools, Developer tools). Disabled in a protected window; a private window has it.
+/// The row that opens the developer tools of the active tab (Chrome: More tools, Developer
+/// tools). Disabled in a protected window; a private window has it.
 pub const MENU_DEV_TOOLS_LABEL: &str = "Developer tools";
 
-/// The first row of the dots menu: opens the settings window (also in private and protected
-/// windows; the settings are app-wide).
+/// The row that opens the settings window (also in private and protected windows; the settings
+/// are app-wide).
 pub const MENU_SETTINGS_LABEL: &str = "Settings…";
 
 /// The row that imports passwords from a CSV file.
 pub const MENU_CSV_LABEL: &str = "Import passwords from CSV file…";
+
+/// The row that quits the app (the same path as closing the last window, see
+/// `quit_app` in `main.rs`).
+pub const MENU_QUIT_LABEL: &str = "Quit Oxira";
 
 /// Shown after a CSV import: the file holds every password in plain text.
 pub const CSV_DELETE_HINT: &str = "Delete the CSV file now; it holds your passwords in plain text.";
@@ -1238,62 +1253,190 @@ pub fn import_label(source: &ImportSource) -> String {
     format!("Import from {}", source.name())
 }
 
-/// What a menu row does.
+/// What a menu row does. Every action but the imports and [`MenuAction::Separator`] runs an
+/// action the app already has (a shortcut, a panel or a command).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuAction {
-    /// Open the settings window.
+    /// A thin line between groups of rows; not a row you can pick.
+    Separator,
+    /// ⌘T: a new tab.
+    NewTab,
+    /// ⌘N: a new window.
+    NewWindow,
+    /// ⇧⌘N: a new private window.
+    NewPrivateWindow,
+    /// ⌘Y: the history panel.
+    History,
+    /// ⌥⌘L: the downloads panel.
+    Downloads,
+    /// ⌥⌘B: the address field with the list of all bookmarks.
+    Bookmarks,
+    /// The shield popover of the active page (blocked counts, the site's privacy mode).
+    Privacy,
+    /// ⌘F: the find bar.
+    Find,
+    /// ⌘P: print the active page.
+    Print,
+    /// ⌘,: open the settings window.
     Settings,
     /// Import bookmarks and history of this browser.
     Browser(ImportSource),
     /// Choose a CSV file and import its passwords.
     Csv,
-    /// Toggle the developer tools of the active tab.
+    /// ⌥⌘I: toggle the developer tools of the active tab.
     DevTools,
+    /// ⌘Q: quit the app.
+    Quit,
 }
 
 /// One row of the dots menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuRow {
-    /// The text.
+    /// The text (empty for a separator).
     pub label: String,
-    /// False in a private or protected window.
+    /// The shortcut shown dim at the right end ("⌘T"), or empty.
+    pub shortcut: &'static str,
+    /// False when this window or tab cannot do it (see [`menu_rows`]).
     pub enabled: bool,
     /// What a click does.
     pub action: MenuAction,
 }
 
-/// The rows of the dots menu: "Settings…" first (always enabled), then "Import from <Browser>"
-/// for each detected source in the given order, then the CSV row, then "Developer tools". The
-/// import rows are disabled in a private or protected window; "Developer tools" only in a
-/// protected one.
+impl MenuRow {
+    fn new(label: &str, shortcut: &'static str, enabled: bool, action: MenuAction) -> Self {
+        Self {
+            label: label.to_owned(),
+            shortcut,
+            enabled,
+            action,
+        }
+    }
+
+    fn separator() -> Self {
+        Self::new("", "", false, MenuAction::Separator)
+    }
+
+    /// Whether this is a separator line.
+    #[must_use]
+    pub fn is_separator(&self) -> bool {
+        self.action == MenuAction::Separator
+    }
+
+    /// Whether the keyboard selection may stop here: an enabled row that is not a separator.
+    #[must_use]
+    pub fn selectable(&self) -> bool {
+        self.enabled && !self.is_separator()
+    }
+}
+
+/// The rows of the dots menu, in Chrome's order, each with the rule its shortcut already has:
+///
+/// 1. New tab, New window, New private window (always).
+/// 2. History, Downloads (always: a private or protected window shows a note in the panel),
+///    Bookmarks (always, like ⌥⌘B), Privacy and blocking (needs a tab, like the shield button).
+/// 3. Find…, Print… (need a tab, like ⌘F and ⌘P).
+/// 4. Settings… (always), "Import from <Browser>" for each detected source in the given order
+///    and the CSV row (off in a private or protected window), Developer tools (needs a tab; off
+///    in a protected window).
+/// 5. Quit Oxira (always).
+///
+/// Separators sit between these groups. `has_tab` is whether the window has an active tab.
 #[must_use]
-pub fn menu_rows(sources: &[ImportSource], private: bool, protected: bool) -> Vec<MenuRow> {
-    std::iter::once(MenuRow {
-        label: MENU_SETTINGS_LABEL.to_owned(),
-        enabled: true,
-        action: MenuAction::Settings,
-    })
-    .chain(
+pub fn menu_rows(
+    sources: &[ImportSource],
+    private: bool,
+    protected: bool,
+    has_tab: bool,
+) -> Vec<MenuRow> {
+    let mut rows = vec![
+        MenuRow::new("New tab", "⌘T", true, MenuAction::NewTab),
+        MenuRow::new("New window", "⌘N", true, MenuAction::NewWindow),
+        MenuRow::new(
+            "New private window",
+            "⇧⌘N",
+            true,
+            MenuAction::NewPrivateWindow,
+        ),
+        MenuRow::separator(),
+        MenuRow::new("History", "⌘Y", true, MenuAction::History),
+        MenuRow::new("Downloads", "⌥⌘L", true, MenuAction::Downloads),
+        MenuRow::new("Bookmarks", "⌥⌘B", true, MenuAction::Bookmarks),
+        MenuRow::new("Privacy and blocking", "", has_tab, MenuAction::Privacy),
+        MenuRow::separator(),
+        MenuRow::new("Find…", "⌘F", has_tab, MenuAction::Find),
+        MenuRow::new("Print…", "⌘P", has_tab, MenuAction::Print),
+        MenuRow::separator(),
+        MenuRow::new(MENU_SETTINGS_LABEL, "⌘,", true, MenuAction::Settings),
+    ];
+    rows.extend(
         sources
             .iter()
             .filter(|s| !matches!(s, ImportSource::PasswordCsv(_)))
-            .map(|s| MenuRow {
-                label: import_label(s),
-                enabled: !private,
-                action: MenuAction::Browser(s.clone()),
+            .map(|s| {
+                MenuRow::new(
+                    &import_label(s),
+                    "",
+                    !private,
+                    MenuAction::Browser(s.clone()),
+                )
             }),
-    )
-    .chain(std::iter::once(MenuRow {
-        label: MENU_CSV_LABEL.to_owned(),
-        enabled: !private,
-        action: MenuAction::Csv,
-    }))
-    .chain(std::iter::once(MenuRow {
-        label: MENU_DEV_TOOLS_LABEL.to_owned(),
-        enabled: !protected,
-        action: MenuAction::DevTools,
-    }))
-    .collect()
+    );
+    rows.push(MenuRow::new(MENU_CSV_LABEL, "", !private, MenuAction::Csv));
+    rows.push(MenuRow::new(
+        MENU_DEV_TOOLS_LABEL,
+        "⌥⌘I",
+        has_tab && !protected,
+        MenuAction::DevTools,
+    ));
+    rows.push(MenuRow::separator());
+    rows.push(MenuRow::new(MENU_QUIT_LABEL, "⌘Q", true, MenuAction::Quit));
+    rows
+}
+
+/// Height in px of the rows (rows and separators have their own heights).
+#[must_use]
+pub fn menu_rows_height(rows: &[MenuRow]) -> f64 {
+    rows.iter()
+        .map(|r| {
+            if r.is_separator() {
+                layout::MENU_SEPARATOR
+            } else {
+                layout::MENU_ROW
+            }
+        })
+        .sum()
+}
+
+/// Distance in px from the top of the rows to the top of row `index`.
+#[must_use]
+pub fn menu_row_top(rows: &[MenuRow], index: usize) -> f64 {
+    menu_rows_height(&rows[..index.min(rows.len())])
+}
+
+/// The row the keyboard selection reaches after `delta` (-1 up, 1 down) from `from`: the next
+/// selectable row in that direction, skipping separators and disabled rows, wrapping around.
+/// With nothing selected, down reaches the first and up the last selectable row. `None` when no
+/// row can be selected.
+#[must_use]
+pub fn step_menu_selection(rows: &[MenuRow], from: Option<usize>, delta: i32) -> Option<usize> {
+    let len = rows.len();
+    let down = delta >= 0;
+    let mut i = match from {
+        Some(f) if f < len => f,
+        _ if down => len.wrapping_sub(1),
+        _ => 0,
+    };
+    for _ in 0..len {
+        i = if down {
+            (i + 1) % len
+        } else {
+            (i + len - 1) % len
+        };
+        if rows[i].selectable() {
+            return Some(i);
+        }
+    }
+    None
 }
 
 /// What the worker reports about an import.
@@ -1425,27 +1568,47 @@ pub struct ImportMenu {
     pub sources: Vec<ImportSource>,
     /// The status block.
     pub status: MenuStatus,
+    /// The row the keyboard selected (kept by its action, so it stays on the same row when the
+    /// import rows appear). `None` until ↑ or ↓ is pressed.
+    pub selected: Option<MenuAction>,
 }
 
 impl ImportMenu {
-    /// Forgets the status of an earlier import (the menu opens again).
+    /// Forgets the status of an earlier import and the keyboard selection (the menu opens
+    /// again).
     pub fn reset(&mut self) {
         self.status = MenuStatus::Idle;
+        self.selected = None;
     }
 
     /// The rows of the menu (see [`menu_rows`]).
     #[must_use]
-    pub fn rows(&self, private: bool, protected: bool) -> Vec<MenuRow> {
-        menu_rows(&self.sources, private, protected)
+    pub fn rows(&self, private: bool, protected: bool, has_tab: bool) -> Vec<MenuRow> {
+        menu_rows(&self.sources, private, protected, has_tab)
     }
 
-    /// Whether a row can be clicked: it is enabled and, for an import, none is running (the
-    /// settings row always works).
+    /// Whether a row can be clicked: it is enabled and, for an import, none is running. A
+    /// separator never can.
     #[must_use]
     pub fn can_start(&self, row: &MenuRow) -> bool {
-        row.enabled
-            && (matches!(row.action, MenuAction::Settings | MenuAction::DevTools)
+        row.selectable()
+            && (!matches!(row.action, MenuAction::Browser(_) | MenuAction::Csv)
                 || self.status != MenuStatus::Importing)
+    }
+
+    /// The index of the keyboard-selected row in `rows`, if it is still a selectable row.
+    #[must_use]
+    pub fn selected_index(&self, rows: &[MenuRow]) -> Option<usize> {
+        let action = self.selected.as_ref()?;
+        rows.iter()
+            .position(|r| &r.action == action && r.selectable())
+    }
+
+    /// ↑ (`delta` -1) or ↓ (1): moves the keyboard selection to the next selectable row
+    /// ([`step_menu_selection`]).
+    pub fn step(&mut self, rows: &[MenuRow], delta: i32) {
+        let next = step_menu_selection(rows, self.selected_index(rows), delta);
+        self.selected = next.map(|i| rows[i].action.clone());
     }
 
     /// The note under the rows: the private-window note, else the status text.
@@ -1477,22 +1640,34 @@ impl ImportMenu {
         !private && self.status == MenuStatus::NeedsAccess
     }
 
-    /// The row count the native host sizes the panel with: the rows plus the
-    /// status block, counted in row heights ([`layout::MENU_ROW`]).
+    /// The block under the rows (status line, hint, Full Disk Access button), counted in row
+    /// heights ([`layout::MENU_ROW`]).
     #[must_use]
-    pub fn host_rows(&self, private: bool, protected: bool) -> usize {
-        let status = if private {
-            2
-        } else {
-            match &self.status {
-                MenuStatus::Idle => 0,
-                MenuStatus::Importing => 1,
-                MenuStatus::Message { hint: None, .. } => 2,
-                MenuStatus::Message { hint: Some(_), .. } => 3,
-                MenuStatus::NeedsAccess => 4,
-            }
-        };
-        self.rows(private, protected).len() + status
+    pub fn status_units(&self, private: bool) -> usize {
+        if private {
+            return 2;
+        }
+        match &self.status {
+            MenuStatus::Idle => 0,
+            MenuStatus::Importing => 1,
+            MenuStatus::Message { hint: None, .. } => 2,
+            MenuStatus::Message { hint: Some(_), .. } => 3,
+            MenuStatus::NeedsAccess => 4,
+        }
+    }
+
+    /// The content height in px the native host sizes the panel with ([`layout::frame`] adds the
+    /// header and the padding and caps the total): the rows and separators plus the status
+    /// block.
+    #[must_use]
+    pub fn host_height(&self, private: bool, protected: bool, has_tab: bool) -> usize {
+        let rows = self.rows(private, protected, has_tab);
+        let px = menu_rows_height(&rows) + self.status_units(private) as f64 * layout::MENU_ROW;
+        // A small positive number of px, so the cast cannot lose anything that matters.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            px.ceil() as usize
+        }
     }
 }
 
@@ -2315,46 +2490,265 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_menu_has_one_row_per_detected_browser_then_the_csv_row() {
-        let sources = [
+    fn labels(rows: &[MenuRow]) -> Vec<&str> {
+        rows.iter().map(|r| r.label.as_str()).collect()
+    }
+
+    fn found() -> [ImportSource; 4] {
+        [
             chrome(),
             ImportSource::Safari,
             ImportSource::Firefox,
             ImportSource::PasswordCsv(PathBuf::from("/x.csv")),
-        ];
-        let rows = menu_rows(&sources, false, false);
-        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        ]
+    }
+
+    #[test]
+    fn the_menu_lists_the_existing_actions_in_chromes_order() {
+        let rows = menu_rows(&found(), false, false, true);
         assert_eq!(
-            labels,
+            labels(&rows),
             [
+                "New tab",
+                "New window",
+                "New private window",
+                "",
+                "History",
+                "Downloads",
+                "Bookmarks",
+                "Privacy and blocking",
+                "",
+                "Find…",
+                "Print…",
+                "",
                 "Settings…",
                 "Import from Chrome",
                 "Import from Safari",
                 "Import from Firefox",
                 "Import passwords from CSV file…",
-                "Developer tools"
+                "Developer tools",
+                "",
+                "Quit Oxira"
             ]
         );
-        assert!(rows.iter().all(|r| r.enabled));
-        assert_eq!(rows[0].action, MenuAction::Settings);
-        assert_eq!(rows[1].action, MenuAction::Browser(chrome()));
-        assert_eq!(rows[4].action, MenuAction::Csv);
-        assert_eq!(rows[5].action, MenuAction::DevTools);
-        // No browser found: the settings row, the CSV row and the developer tools row.
-        assert_eq!(menu_rows(&[], false, false).len(), 3);
-        // The settings row is first in a private window too, and enabled there; so is the
-        // developer tools row (last), while the import rows are disabled.
-        let private = menu_rows(&sources, true, false);
-        assert_eq!(private[0].action, MenuAction::Settings);
-        assert!(private[0].enabled);
-        assert!(private[1..5].iter().all(|r| !r.enabled));
-        assert!(private[5].enabled);
-        // A protected window disables the developer tools row.
-        let protected = menu_rows(&sources, true, true);
-        assert_eq!(protected[5].action, MenuAction::DevTools);
-        assert!(!protected[5].enabled);
-        assert!(protected[0].enabled);
+        let actions: Vec<&MenuAction> = rows.iter().map(|r| &r.action).collect();
+        assert_eq!(
+            actions,
+            [
+                &MenuAction::NewTab,
+                &MenuAction::NewWindow,
+                &MenuAction::NewPrivateWindow,
+                &MenuAction::Separator,
+                &MenuAction::History,
+                &MenuAction::Downloads,
+                &MenuAction::Bookmarks,
+                &MenuAction::Privacy,
+                &MenuAction::Separator,
+                &MenuAction::Find,
+                &MenuAction::Print,
+                &MenuAction::Separator,
+                &MenuAction::Settings,
+                &MenuAction::Browser(chrome()),
+                &MenuAction::Browser(ImportSource::Safari),
+                &MenuAction::Browser(ImportSource::Firefox),
+                &MenuAction::Csv,
+                &MenuAction::DevTools,
+                &MenuAction::Separator,
+                &MenuAction::Quit,
+            ]
+        );
+        // A normal window with a tab can do everything but the separators.
+        assert!(rows.iter().all(|r| r.enabled != r.is_separator()));
+        // No browser found: the CSV row stays.
+        let none = menu_rows(&[], false, false, true);
+        assert_eq!(none.len(), 17);
+        assert!(none.iter().any(|r| r.action == MenuAction::Csv));
+    }
+
+    #[test]
+    fn the_shortcuts_are_shown_where_one_exists() {
+        let rows = menu_rows(&found(), false, false, true);
+        let shortcut = |a: &MenuAction| {
+            rows.iter()
+                .find(|r| &r.action == a)
+                .map(|r| r.shortcut)
+                .unwrap()
+        };
+        assert_eq!(shortcut(&MenuAction::NewTab), "⌘T");
+        assert_eq!(shortcut(&MenuAction::NewWindow), "⌘N");
+        assert_eq!(shortcut(&MenuAction::NewPrivateWindow), "⇧⌘N");
+        assert_eq!(shortcut(&MenuAction::History), "⌘Y");
+        assert_eq!(shortcut(&MenuAction::Downloads), "⌥⌘L");
+        assert_eq!(shortcut(&MenuAction::Bookmarks), "⌥⌘B");
+        assert_eq!(shortcut(&MenuAction::Find), "⌘F");
+        assert_eq!(shortcut(&MenuAction::Print), "⌘P");
+        assert_eq!(shortcut(&MenuAction::Settings), "⌘,");
+        assert_eq!(shortcut(&MenuAction::DevTools), "⌥⌘I");
+        assert_eq!(shortcut(&MenuAction::Quit), "⌘Q");
+        assert_eq!(shortcut(&MenuAction::Privacy), "");
+        assert_eq!(shortcut(&MenuAction::Csv), "");
+        assert!(
+            rows.iter()
+                .filter(|r| r.is_separator())
+                .all(|r| r.shortcut.is_empty() && r.label.is_empty())
+        );
+    }
+
+    fn enabled(rows: &[MenuRow], action: &MenuAction) -> bool {
+        rows.iter()
+            .find(|r| &r.action == action)
+            .is_some_and(|r| r.enabled)
+    }
+
+    #[test]
+    fn a_private_window_disables_only_the_imports() {
+        let rows = menu_rows(&found(), true, false, true);
+        for action in [
+            MenuAction::NewTab,
+            MenuAction::NewWindow,
+            MenuAction::NewPrivateWindow,
+            MenuAction::History,
+            MenuAction::Downloads,
+            MenuAction::Bookmarks,
+            MenuAction::Privacy,
+            MenuAction::Find,
+            MenuAction::Print,
+            MenuAction::Settings,
+            MenuAction::DevTools,
+            MenuAction::Quit,
+        ] {
+            assert!(enabled(&rows, &action), "{action:?}");
+        }
+        assert!(!enabled(&rows, &MenuAction::Csv));
+        assert!(!enabled(&rows, &MenuAction::Browser(chrome())));
+        assert!(!enabled(&rows, &MenuAction::Browser(ImportSource::Safari)));
+    }
+
+    #[test]
+    fn a_protected_window_also_disables_the_developer_tools() {
+        // The protected window is private too.
+        let rows = menu_rows(&found(), true, true, true);
+        assert!(!enabled(&rows, &MenuAction::DevTools));
+        assert!(!enabled(&rows, &MenuAction::Csv));
+        for action in [
+            MenuAction::NewTab,
+            MenuAction::Settings,
+            MenuAction::Privacy,
+            MenuAction::Find,
+            MenuAction::Print,
+            MenuAction::Quit,
+        ] {
+            assert!(enabled(&rows, &action), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_without_a_tab_disables_what_needs_a_page() {
+        let rows = menu_rows(&found(), false, false, false);
+        for action in [
+            MenuAction::Privacy,
+            MenuAction::Find,
+            MenuAction::Print,
+            MenuAction::DevTools,
+        ] {
+            assert!(!enabled(&rows, &action), "{action:?}");
+        }
+        for action in [
+            MenuAction::NewTab,
+            MenuAction::History,
+            MenuAction::Downloads,
+            MenuAction::Bookmarks,
+            MenuAction::Settings,
+            MenuAction::Csv,
+            MenuAction::Quit,
+        ] {
+            assert!(enabled(&rows, &action), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn the_keyboard_skips_separators_and_disabled_rows_and_wraps() {
+        let rows = menu_rows(&[], true, true, true);
+        let at = |i: usize| rows[i].action.clone();
+        let mut menu = ImportMenu::default();
+        // Nothing selected: down reaches the first row, up (from nothing) the last one.
+        menu.step(&rows, 1);
+        assert_eq!(menu.selected, Some(MenuAction::NewTab));
+        let mut up = ImportMenu::default();
+        up.step(&rows, -1);
+        assert_eq!(up.selected, Some(MenuAction::Quit));
+        // Down from "New private window" jumps over the separator.
+        menu.selected = Some(MenuAction::NewPrivateWindow);
+        menu.step(&rows, 1);
+        assert_eq!(menu.selected, Some(at(4)));
+        assert_eq!(menu.selected, Some(MenuAction::History));
+        menu.step(&rows, -1);
+        assert_eq!(menu.selected, Some(MenuAction::NewPrivateWindow));
+        // Down from Settings skips the disabled CSV and developer tools rows and the separator.
+        menu.selected = Some(MenuAction::Settings);
+        menu.step(&rows, 1);
+        assert_eq!(menu.selected, Some(MenuAction::Quit));
+        // And wraps to the top.
+        menu.step(&rows, 1);
+        assert_eq!(menu.selected, Some(MenuAction::NewTab));
+        menu.step(&rows, -1);
+        assert_eq!(menu.selected, Some(MenuAction::Quit));
+        // Up from Quit skips the disabled developer tools row.
+        menu.step(&rows, -1);
+        assert_eq!(menu.selected, Some(MenuAction::Settings));
+        assert_eq!(menu.selected_index(&rows), Some(12));
+    }
+
+    #[test]
+    fn nothing_is_selected_when_no_row_can_be_picked() {
+        let mut rows = menu_rows(&[], true, true, true);
+        for r in &mut rows {
+            r.enabled = false;
+        }
+        assert_eq!(step_menu_selection(&rows, None, 1), None);
+        assert_eq!(step_menu_selection(&rows, Some(2), -1), None);
+        assert_eq!(step_menu_selection(&[], None, 1), None);
+        // A selection that is no longer selectable shows nothing.
+        let menu = ImportMenu {
+            selected: Some(MenuAction::Quit),
+            ..ImportMenu::default()
+        };
+        assert_eq!(menu.selected_index(&rows), None);
+        // Opening the menu again forgets it.
+        let mut menu = menu;
+        menu.reset();
+        assert_eq!(menu.selected, None);
+    }
+
+    #[test]
+    fn separators_and_disabled_rows_cannot_be_started() {
+        let menu = ImportMenu::default();
+        let rows = menu_rows(&found(), true, false, true);
+        for r in &rows {
+            assert_eq!(menu.can_start(r), r.selectable());
+        }
+        assert!(
+            rows.iter()
+                .filter(|r| r.is_separator())
+                .all(|r| !menu.can_start(r))
+        );
+    }
+
+    #[test]
+    fn the_height_counts_rows_and_separators_separately() {
+        let rows = menu_rows(&found(), false, false, true);
+        let separators = rows.iter().filter(|r| r.is_separator()).count();
+        assert_eq!(separators, 4);
+        let expected = (rows.len() - separators) as f64 * layout::MENU_ROW
+            + separators as f64 * layout::MENU_SEPARATOR;
+        assert!((menu_rows_height(&rows) - expected).abs() < f64::EPSILON);
+        // Row tops: the first row at 0, the one after a separator past it.
+        assert!(menu_row_top(&rows, 0).abs() < f64::EPSILON);
+        assert!(
+            (menu_row_top(&rows, 4) - (3.0 * layout::MENU_ROW + layout::MENU_SEPARATOR)).abs()
+                < f64::EPSILON
+        );
+        assert!((menu_row_top(&rows, rows.len() + 5) - menu_rows_height(&rows)).abs() < 1e-9);
     }
 
     #[test]
@@ -2377,35 +2771,50 @@ mod tests {
     }
 
     #[test]
-    fn private_and_protected_windows_show_the_rows_disabled_with_a_note() {
+    fn private_and_protected_windows_show_the_imports_disabled_with_a_note() {
         let mut menu = ImportMenu {
             sources: vec![chrome(), ImportSource::Safari],
             ..ImportMenu::default()
         };
-        let rows = menu.rows(true, true);
-        assert_eq!(rows.len(), 5);
-        assert_eq!(rows[0].action, MenuAction::Settings);
-        assert!(rows[0].enabled && menu.can_start(&rows[0]));
-        assert!(rows[1..].iter().all(|r| !r.enabled));
-        assert!(rows[1..].iter().all(|r| !menu.can_start(r)));
+        let rows = menu.rows(true, true, true);
+        let import_rows: Vec<&MenuRow> = rows
+            .iter()
+            .filter(|r| matches!(r.action, MenuAction::Browser(_) | MenuAction::Csv))
+            .collect();
+        assert_eq!(import_rows.len(), 3);
+        assert!(import_rows.iter().all(|r| !r.enabled && !menu.can_start(r)));
+        let settings = rows
+            .iter()
+            .find(|r| r.action == MenuAction::Settings)
+            .unwrap();
+        assert!(settings.enabled && menu.can_start(settings));
         assert_eq!(menu.status_text(true), "Open a normal window to import");
         // Even a stale result is not shown there.
         menu.status = MenuStatus::NeedsAccess;
         assert_eq!(menu.status_text(true), MENU_PRIVATE_NOTE);
         assert!(!menu.shows_settings_button(true));
-        assert!(menu.rows(false, false).iter().all(|r| menu.can_start(r)));
+        assert!(
+            menu.rows(false, false, true)
+                .iter()
+                .all(|r| menu.can_start(r) == !r.is_separator())
+        );
     }
 
     #[test]
-    fn no_row_starts_while_an_import_runs() {
+    fn only_the_imports_wait_while_an_import_runs() {
         let mut menu = ImportMenu {
             sources: vec![chrome()],
             ..ImportMenu::default()
         };
         menu.status = MenuStatus::Importing;
         assert_eq!(menu.status_text(false), "Importing…");
-        assert!(menu.rows(false, false).iter().all(|r| menu.can_start(r)
-            == matches!(r.action, MenuAction::Settings | MenuAction::DevTools)));
+        assert!(
+            menu.rows(false, false, true)
+                .iter()
+                .all(|r| menu.can_start(r)
+                    == (!r.is_separator()
+                        && !matches!(r.action, MenuAction::Browser(_) | MenuAction::Csv)))
+        );
         menu.reset();
         assert_eq!(menu.status_text(false), "");
     }
@@ -2543,23 +2952,56 @@ mod tests {
             sources: vec![chrome(), ImportSource::Safari],
             ..ImportMenu::default()
         };
-        let idle = layout::frame(PopMode::Menu, menu.host_rows(false, false), 1100.0, 760.0);
+        let idle = layout::frame(
+            PopMode::Menu,
+            menu.host_height(false, false, true),
+            1100.0,
+            900.0,
+        );
         assert!((idle.left + idle.width - (1100.0 - layout::MENU_RIGHT)).abs() < f64::EPSILON);
         assert!((idle.top - layout::MENU_TOP).abs() < f64::EPSILON);
+        // 19 rows, 4 of them separators.
+        let body = 15.0 * layout::MENU_ROW + 4.0 * layout::MENU_SEPARATOR;
         assert!(
-            (idle.height
-                - (layout::MENU_HEADER + 5.0 * layout::MENU_ROW + layout::MENU_PAD_BOTTOM))
-                .abs()
+            (idle.height - (layout::MENU_HEADER + body + layout::MENU_PAD_BOTTOM)).abs()
                 < f64::EPSILON
         );
         let access = ImportMenu {
             status: MenuStatus::NeedsAccess,
             ..menu.clone()
         };
-        assert!(access.host_rows(false, false) > menu.host_rows(false, false));
-        assert!(menu.host_rows(true, false) > menu.host_rows(false, false));
-        let narrow = layout::frame(PopMode::Menu, 3, 300.0, 400.0);
+        assert!(access.host_height(false, false, true) > menu.host_height(false, false, true));
+        assert!(menu.host_height(true, false, true) > menu.host_height(false, false, true));
+        assert_eq!(menu.status_units(false), 0);
+        assert_eq!(access.status_units(false), 4);
+        assert_eq!(access.status_units(true), 2);
+        let narrow = layout::frame(PopMode::Menu, 300, 300.0, 400.0);
         assert!(narrow.left >= 0.0 && narrow.width <= 300.0 - 2.0 * layout::MARGIN);
+    }
+
+    #[test]
+    fn a_tall_menu_is_capped_by_the_window_and_scrolls() {
+        let menu = ImportMenu {
+            sources: vec![chrome(), ImportSource::Safari, ImportSource::Firefox],
+            ..ImportMenu::default()
+        };
+        let want = menu.host_height(false, false, true);
+        let tall = layout::frame(PopMode::Menu, want, 1100.0, 2000.0);
+        assert!(
+            (tall.height - (layout::MENU_HEADER + want as f64 + layout::MENU_PAD_BOTTOM)).abs()
+                < f64::EPSILON
+        );
+        // A 500 px window leaves room only for what is under the top offset and the margin.
+        let capped = layout::frame(PopMode::Menu, want, 1100.0, 500.0);
+        assert!((capped.height - (500.0 - layout::MENU_TOP - layout::MARGIN)).abs() < f64::EPSILON);
+        assert!(capped.height < tall.height);
+        // A tiny window still shows the header and one row.
+        let tiny = layout::frame(PopMode::Menu, want, 1100.0, 100.0);
+        assert!(
+            (tiny.height - (layout::MENU_HEADER + layout::MENU_ROW + layout::MENU_PAD_BOTTOM))
+                .abs()
+                < f64::EPSILON
+        );
     }
 }
 

@@ -78,11 +78,14 @@ export struct GroupRowItem {
     closable: bool,
 }
 
-// One row of the dots menu (`PopWindow` mode 4): an import action. `enabled`
-// is false in a private or protected window (src/panels.rs `menu_rows`).
+// One row of the dots menu (`PopWindow` mode 4): an action with its shortcut shown dim at the
+// right end, or a separator line (`separator`: no label, not clickable). `enabled` is false when
+// the window or tab cannot do it (src/panels.rs `menu_rows`).
 export struct MenuRowItem {
     label: string,
+    shortcut: string,
     enabled: bool,
+    separator: bool,
 }
 
 // One row of the downloads panel. `progress` is 0..1 and drawn when
@@ -635,9 +638,16 @@ export component PopWindow inherits Window {
     in property <[LoginRowItem]> login-rows;
     in property <bool> logins-loaded: false;
     in property <string> logins-empty-text;
-    // Dots menu (mode 4): the import rows, the status line under them, the
-    // advice under that, and whether the "Open System Settings" button shows.
+    // Dots menu (mode 4): the action rows and separators, the status line under them, the
+    // advice under that, and whether the "Open System Settings" button shows. The block under
+    // the rows is `menu-status-units` rows high (src/panels.rs `status_units`). `menu-selected`
+    // is the row the keyboard selected (-1: none) and `menu-selected-y` its distance from the
+    // top of the rows, to scroll it into view. Row and separator heights mirror
+    // `layout::MENU_ROW` (34) and `layout::MENU_SEPARATOR` (13) in src/panels.rs.
     in property <[MenuRowItem]> menu-rows;
+    in property <int> menu-selected: -1;
+    in property <length> menu-selected-y: 0px;
+    in property <int> menu-status-units: 0;
     in property <string> menu-status;
     in property <string> menu-hint;
     in property <bool> menu-settings: false;
@@ -684,8 +694,10 @@ export component PopWindow inherits Window {
     // state of the remember checkbox. Esc and a click outside use `dismiss`.
     callback answer-permission(bool, bool);
     callback pick-login(int);
-    // A click on a row of the dots menu (its index); the Full Disk Access button.
+    // A click on a row of the dots menu (its index); ↑ (-1) / ↓ (1) and Enter in it.
     callback menu-pick(int);
+    callback menu-step(int);
+    callback menu-enter();
     // Group list: a click on a row (or Enter on the selected one), its ✕,
     // and ↑ (-1) / ↓ (1).
     callback groups-pick(int);
@@ -710,6 +722,16 @@ export component PopWindow inherits Window {
     }
     public function focus-panel() {
         keys.focus();
+    }
+    // The dots menu's keyboard selection scrolls into view when the menu is taller than the window.
+    changed menu-selected-y => {
+        if (root.menu-selected >= 0) {
+            if (root.menu-selected-y < -menu-flick.content-y) {
+                menu-flick.content-y = -root.menu-selected-y;
+            } else if (root.menu-selected-y + 34px > -menu-flick.content-y + menu-flick.height) {
+                menu-flick.content-y = -(root.menu-selected-y + 34px - menu-flick.height);
+            }
+        }
     }
 
     // One rounded surface, like the suggestion panel's: the theme's solid glass
@@ -741,6 +763,18 @@ export component PopWindow inherits Window {
             }
             if (root.mode == 6 && (event.text == Key.Return || event.text == "\n")) {
                 root.groups-enter();
+                return accept;
+            }
+            if (root.mode == 4 && event.text == Key.UpArrow) {
+                root.menu-step(-1);
+                return accept;
+            }
+            if (root.mode == 4 && event.text == Key.DownArrow) {
+                root.menu-step(1);
+                return accept;
+            }
+            if (root.mode == 4 && (event.text == Key.Return || event.text == "\n")) {
+                root.menu-enter();
                 return accept;
             }
             if (event.modifiers.meta && (event.text == "y" || event.text == "Y")) {
@@ -1640,48 +1674,74 @@ export component PopWindow inherits Window {
                     y: 14px;
                 }
             }
-            for row[i] in root.menu-rows : Rectangle {
-                height: 40px;
-                border-radius: 10px;
-                background: (menu-area.has-hover && row.enabled) ? Theme.accent-soft : transparent;
-                Text {
-                    text: row.label;
-                    color: Theme.text;
-                    opacity: row.enabled ? 1.0 : 0.4;
-                    font-size: 13px;
-                    font-weight: 500;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    x: 10px;
-                    width: parent.width - 20px;
-                    height: parent.height;
-                }
-                menu-area := TouchArea {
-                    enabled: row.enabled;
-                    clicked => { root.menu-pick(i); }
-                }
-            }
-            Rectangle {
+            menu-flick := Flickable {
                 vertical-stretch: 1;
                 VerticalLayout {
-                    padding: 10px;
-                    spacing: 6px;
                     alignment: start;
-                    if root.menu-status != "" : Text {
-                        text: root.menu-status;
-                        color: Theme.text;
-                        font-size: 12px;
-                        wrap: word-wrap;
+                    for row[i] in root.menu-rows : Rectangle {
+                        height: row.separator ? 13px : 34px;
+                        border-radius: 10px;
+                        background: (menu-area.has-hover && row.enabled && !row.separator) ? Theme.accent-soft : transparent;
+                        border-width: (i == root.menu-selected) ? 1px : 0px;
+                        border-color: Theme.accent-ring;
+                        if row.separator : Rectangle {
+                            x: 10px;
+                            y: (parent.height - 1px) / 2;
+                            width: parent.width - 20px;
+                            height: 1px;
+                            background: Theme.pop-border;
+                        }
+                        if !row.separator : Text {
+                            text: row.label;
+                            color: Theme.text;
+                            opacity: row.enabled ? 1.0 : 0.4;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            x: 10px;
+                            width: parent.width - 20px - (row.shortcut == "" ? 0px : 64px);
+                            height: parent.height;
+                        }
+                        if !row.separator && row.shortcut != "" : Text {
+                            text: row.shortcut;
+                            color: Theme.text-secondary;
+                            opacity: row.enabled ? 1.0 : 0.4;
+                            font-size: 12px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            x: parent.width - 10px - 60px;
+                            width: 60px;
+                            height: parent.height;
+                        }
+                        menu-area := TouchArea {
+                            enabled: row.enabled && !row.separator;
+                            clicked => { root.menu-pick(i); }
+                        }
                     }
-                    if root.menu-hint != "" : Text {
-                        text: root.menu-hint;
-                        color: Theme.text-secondary;
-                        font-size: 11px;
-                        wrap: word-wrap;
-                    }
-                    if root.menu-settings : HorizontalLayout {
-                        alignment: start;
-                        PopChip { label: "Open System Settings"; strong: true; clicked => { root.open-settings(); } }
+                    Rectangle {
+                        height: root.menu-status-units * 34px;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            alignment: start;
+                            if root.menu-status != "" : Text {
+                                text: root.menu-status;
+                                color: Theme.text;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                            if root.menu-hint != "" : Text {
+                                text: root.menu-hint;
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                            if root.menu-settings : HorizontalLayout {
+                                alignment: start;
+                                PopChip { label: "Open System Settings"; strong: true; clicked => { root.open-settings(); } }
+                            }
+                        }
                     }
                 }
             }
@@ -1788,7 +1848,7 @@ export component ShellWindow inherits Window {
     callback new-window();
     callback new-private-window();
     callback close-window();
-    // ⌘, opens the settings window (the app has one); so does the dots menu's first row.
+    // ⌘, opens the settings window (the app has one); so does the dots menu's "Settings…" row.
     callback show-settings();
     // Right-click on a group's tile, a drag of it by some px, a click on its
     // speaker-off badge, and the buttons of the tab menu.
@@ -1840,7 +1900,8 @@ export component ShellWindow inherits Window {
     callback show-history();
     // The right pill's download button and ⌘⌥L: the downloads panel.
     callback toggle-downloads();
-    // The right pill's dots button: opens (or closes) the import menu.
+    // The right pill's dots button: opens (or closes) the dots menu (new tab / window, history, downloads,
+    // bookmarks, privacy, find, print, settings, import, developer tools, quit; src/panels.rs `menu_rows`).
     callback show-import-menu();
     // The right pill's shield: opens (or closes) the shield popover.
     callback show-shield();
@@ -1863,6 +1924,13 @@ export component ShellWindow inherits Window {
         root.find-begin();
         find-input.focus();
         find-input.select-all();
+    }
+
+    // ⌥⌘B and the dots menu's "Bookmarks": the address field, empty, with the list of all
+    // bookmarks.
+    public function start-bookmarks() {
+        root.show-bookmarks();
+        addr.focus();
     }
 
     // Opens the address field with everything selected.
@@ -1941,8 +2009,7 @@ export component ShellWindow inherits Window {
                 if (event.text == "y" || event.text == "Y") { root.show-history(); return accept; }
                 if (event.text == "l" || event.text == "k") { root.start-edit(); return accept; }
                 if (event.modifiers.alt && (event.text == "b" || event.text == "B" || event.text == "∫")) {
-                    root.show-bookmarks();
-                    addr.focus();
+                    root.start-bookmarks();
                     return accept;
                 }
                 if (event.text == "d" || event.text == "D") { root.toggle-bookmark(); return accept; }
@@ -2272,7 +2339,7 @@ export component ShellWindow inherits Window {
             clicked => { root.new-tab(); }
         }
 
-        // Right pill: star (bookmark), shield (or zoom badge), private-window button, download arrow and dots menu. The star, the badge, the private-window button and the download button (it opens the downloads panel; a ring around it shows the progress of the live downloads) act; the dots button opens the import menu (import from other browsers); the shield opens the shield popover (blocked counts, most blocked domains, this site's privacy mode; design rule 14: the icon itself never shows a number).
+        // Right pill: star (bookmark), shield (or zoom badge), private-window button, download arrow and dots menu. The star, the badge, the private-window button and the download button (it opens the downloads panel; a ring around it shows the progress of the live downloads) act; the dots button opens the dots menu (the actions of the app and the import from other browsers); the shield opens the shield popover (blocked counts, most blocked domains, this site's privacy mode; design rule 14: the icon itself never shows a number).
         Rectangle {
             x: root.width - 176px;
             y: 10px;

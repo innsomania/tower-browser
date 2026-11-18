@@ -178,15 +178,28 @@ impl SettingsUi {
         Ok(ui)
     }
 
-    /// Shows the window (again: brings it forward) and reads everything fresh.
+    /// Shows the window (again: brings it forward) and reads everything fresh. With `section`
+    /// the window switches to that section (also when it is open already); with `None` it keeps
+    /// the one it shows ([`settings_logic::section_to_show`]).
     ///
     /// # Errors
     /// The platform's error when the window cannot be shown.
-    pub fn open(&self) -> Result<(), slint::PlatformError> {
+    pub fn open(&self, section: Option<Section>) -> Result<(), slint::PlatformError> {
+        self.window
+            .set_section(logic::section_to_show(self.window.get_section(), section));
         self.window.show()?;
+        self.render();
         self.refresh_default_browser();
         (self.hooks.ask)(Request::Load);
         Ok(())
+    }
+
+    /// Hides the window (the app is quitting).
+    ///
+    /// # Errors
+    /// The platform's error when the window cannot be hidden.
+    pub fn hide(&self) -> Result<(), slint::PlatformError> {
+        self.window.hide()
     }
 
     /// The window's colors and motion, from the application's palette for this window.

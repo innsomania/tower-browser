@@ -118,6 +118,15 @@ impl Section {
     }
 }
 
+/// The section index the settings window shows when it is opened: the requested section, or,
+/// when none is asked for (⌘, and the dots menu's "Settings…"), the one it already shows (the
+/// last used one; the first on a new window). `current` out of range counts as the first one.
+#[must_use]
+pub fn section_to_show(current: i32, requested: Option<Section>) -> i32 {
+    let section = requested.unwrap_or_else(|| Section::from_index(current));
+    i32::try_from(section.index()).unwrap_or(0)
+}
+
 // ----------------------------------------------------------------- search
 
 /// The id of the "Custom…" entry in the search engine list.
@@ -582,6 +591,22 @@ mod tests {
         SiteRule {
             host: host.to_owned(),
             mode: mode.to_owned(),
+        }
+    }
+
+    #[test]
+    fn opening_settings_keeps_the_section_or_jumps_to_the_requested_one() {
+        // No request: the window keeps its section (an out-of-range one becomes the first).
+        assert_eq!(section_to_show(0, None), 0);
+        assert_eq!(section_to_show(4, None), 4);
+        assert_eq!(section_to_show(99, None), 0);
+        assert_eq!(section_to_show(-1, None), 0);
+        // A request wins, whatever was shown before.
+        assert_eq!(section_to_show(4, Some(Section::Privacy)), 1);
+        assert_eq!(section_to_show(0, Some(Section::DefaultBrowser)), 8);
+        for section in SECTIONS {
+            let shown = section_to_show(3, Some(section));
+            assert_eq!(Section::from_index(shown), section);
         }
     }
 

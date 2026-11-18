@@ -10,6 +10,7 @@ use app_core::ZoomAction;
 use engine_api::Favicon;
 
 use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
+use crate::settings_logic::Section;
 use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind};
 use crate::theme::{Palette, Rgba};
 use crate::view_model::{
@@ -72,6 +73,9 @@ struct PopState {
     private: bool,
     /// The window is a protected room (no developer tools).
     protected: bool,
+    /// The window has a tab (the dots menu's Find, Print, Privacy and Developer tools need one,
+    /// like their shortcuts).
+    has_tab: bool,
     /// The login the save prompt shows (no password), while it is open.
     offer: Option<LoginOfferView>,
     /// The tab the save prompt or the saved logins list belongs to.
@@ -491,7 +495,11 @@ impl Pop {
             return;
         };
         // A protected window's tabs say so; the dots menu disables developer tools by it.
-        self.state.borrow_mut().protected = tabs.iter().any(|t| t.protected);
+        {
+            let mut st = self.state.borrow_mut();
+            st.protected = tabs.iter().any(|t| t.protected);
+            st.has_tab = !tabs.is_empty();
+        }
         let st = self.state.borrow();
         let Some(mode) = st.mode else {
             return;
@@ -670,19 +678,30 @@ impl Pop {
             PopMode::Menu => {
                 window.set_mode(4);
                 window.set_note(SharedString::default());
-                let rows: Vec<MenuRowItem> = st
-                    .menu
-                    .rows(st.private, st.protected)
-                    .into_iter()
+                let menu_rows = st.menu.rows(st.private, st.protected, st.has_tab);
+                let selected = st.menu.selected_index(&menu_rows);
+                window
+                    .set_menu_selected(selected.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
+                #[allow(clippy::cast_possible_truncation)]
+                window.set_menu_selected_y(
+                    selected.map_or(0.0, |i| panels::menu_row_top(&menu_rows, i)) as f32,
+                );
+                let rows: Vec<MenuRowItem> = menu_rows
+                    .iter()
                     .map(|r| MenuRowItem {
                         label: SharedString::from(r.label.as_str()),
+                        shortcut: SharedString::from(r.shortcut),
                         enabled: r.enabled,
+                        separator: r.is_separator(),
                     })
                     .collect();
                 window.set_menu_status(SharedString::from(st.menu.status_text(st.private)));
                 window.set_menu_hint(SharedString::from(st.menu.hint_text(st.private)));
                 window.set_menu_settings(st.menu.shows_settings_button(st.private));
-                rows_for_host = st.menu.host_rows(st.private, st.protected);
+                window.set_menu_status_units(
+                    i32::try_from(st.menu.status_units(st.private)).unwrap_or(0),
+                );
+                rows_for_host = st.menu.host_height(st.private, st.protected, st.has_tab);
                 set_model(&self.menu_rows, rows);
             }
         }
@@ -1040,11 +1059,11 @@ impl Ctx {
         self.pop.render(self.vm.borrow().tabs());
     }
 
-    /// "Privacy settings…": closes the popover and opens the settings window
-    /// (it opens on its last section; the settings window cannot be told one).
+    /// "Privacy settings…": closes the popover and opens the settings window on its Privacy
+    /// section (also when the window is open already).
     fn shield_settings(&self) {
         self.pop.close();
-        (self.sink)(Command::ShowSettings);
+        (self.sink)(Command::ShowSettings(Some(Section::Privacy)));
     }
 
     /// Esc, a click outside or "Not now": closes the open panel; the save
@@ -1137,24 +1156,25 @@ impl Ctx {
         self.pop.close();
     }
 
-    /// The right pill's dots button: opens (or closes) the import menu.
+    /// The right pill's dots button: opens (or closes) the dots menu.
     fn toggle_menu(&self) {
         self.leave_editing();
         let vm = self.vm.borrow();
         self.pop.toggle(PopMode::Menu, vm.tabs());
     }
 
-    /// A click on row `index` of the dots menu: starts that import. A browser
-    /// imports bookmarks and history; the CSV row asks for a file first and
-    /// imports its passwords. Nothing starts in a private or protected window
-    /// or while another import runs.
+    /// A click (or Enter) on row `index` of the dots menu. Nothing happens for a separator, a
+    /// disabled row, or an import while another import runs. A row that runs an action closes
+    /// the menu first and then runs it; a row that opens a panel (History, Downloads, Privacy)
+    /// replaces the menu (one panel at a time). A browser imports bookmarks and history; the CSV
+    /// row asks for a file first and imports its passwords.
     fn menu_pick(&self, index: i32) {
         let row = {
             let st = self.pop.state.borrow();
             if st.mode != Some(PopMode::Menu) {
                 return;
             }
-            let rows = st.menu.rows(st.private, st.protected);
+            let rows = st.menu.rows(st.private, st.protected, st.has_tab);
             let Some(row) = usize::try_from(index)
                 .ok()
                 .and_then(|i| rows.get(i).cloned())
@@ -1166,15 +1186,74 @@ impl Ctx {
             }
             row
         };
-        if row.action == panels::MenuAction::Settings {
-            self.pop.close();
-            (self.sink)(Command::ShowSettings);
-            return;
-        }
-        if row.action == panels::MenuAction::DevTools {
-            self.pop.close();
-            self.act(ViewModel::toggle_dev_tools);
-            return;
+        match row.action {
+            panels::MenuAction::Separator => return,
+            panels::MenuAction::NewTab => {
+                self.pop.close();
+                self.act(ViewModel::new_tab);
+                return;
+            }
+            panels::MenuAction::NewWindow => {
+                self.pop.close();
+                self.act(|m| m.new_window(false));
+                return;
+            }
+            panels::MenuAction::NewPrivateWindow => {
+                self.pop.close();
+                self.act(|m| m.new_window(true));
+                return;
+            }
+            panels::MenuAction::History => {
+                let vm = self.vm.borrow();
+                self.pop.open(PopMode::History, vm.tabs());
+                return;
+            }
+            panels::MenuAction::Downloads => {
+                let vm = self.vm.borrow();
+                self.pop.open(PopMode::Downloads, vm.tabs());
+                return;
+            }
+            panels::MenuAction::Bookmarks => {
+                self.pop.close();
+                match self.window.upgrade() {
+                    Some(ui) => ui.invoke_start_bookmarks(),
+                    None => self.show_bookmarks(),
+                }
+                return;
+            }
+            panels::MenuAction::Privacy => {
+                self.toggle_shield();
+                return;
+            }
+            panels::MenuAction::Find => {
+                self.pop.close();
+                match self.window.upgrade() {
+                    Some(ui) => ui.invoke_start_find(),
+                    None => self.act(ViewModel::open_find),
+                }
+                return;
+            }
+            panels::MenuAction::Print => {
+                self.pop.close();
+                self.act(ViewModel::print);
+                return;
+            }
+            panels::MenuAction::Settings => {
+                self.pop.close();
+                (self.sink)(Command::ShowSettings(None));
+                return;
+            }
+            panels::MenuAction::DevTools => {
+                self.pop.close();
+                self.act(ViewModel::toggle_dev_tools);
+                return;
+            }
+            panels::MenuAction::Quit => {
+                self.pop.close();
+                (self.sink)(Command::Quit);
+                return;
+            }
+            panels::MenuAction::Browser(_) | panels::MenuAction::Csv => {}
         }
         let tab = self.vm.borrow().active_id();
         let Some(tab) = tab else {
@@ -1194,7 +1273,6 @@ impl Ctx {
                     passwords: false,
                 },
             ),
-            panels::MenuAction::Settings | panels::MenuAction::DevTools => return,
             panels::MenuAction::Csv => {
                 let picker = self.pop.picker.borrow().clone();
                 let Some(path) = picker.and_then(|pick| pick()) else {
@@ -1209,6 +1287,8 @@ impl Ctx {
                     },
                 )
             }
+            // Every other action returned above.
+            _ => return,
         };
         self.pop.state.borrow_mut().menu.status = panels::MenuStatus::Importing;
         (self.pop.ask)(panels::Request::Import { tab, source, what });
@@ -1219,6 +1299,34 @@ impl Ctx {
     fn open_full_disk_settings(&self) {
         if let Err(err) = panels::run_open(&panels::settings_args()) {
             eprintln!("oxira: cannot open System Settings: {err}");
+        }
+    }
+
+    /// ↑ (`delta` -1) / ↓ (1) in the dots menu: moves the selection over the enabled rows.
+    fn menu_step(&self, delta: i32) {
+        {
+            let mut st = self.pop.state.borrow_mut();
+            if st.mode != Some(PopMode::Menu) {
+                return;
+            }
+            let rows = st.menu.rows(st.private, st.protected, st.has_tab);
+            st.menu.step(&rows, delta);
+        }
+        self.pop.render(self.vm.borrow().tabs());
+    }
+
+    /// Enter in the dots menu: runs the selected row (nothing when none is selected).
+    fn menu_enter(&self) {
+        let index = {
+            let st = self.pop.state.borrow();
+            if st.mode != Some(PopMode::Menu) {
+                return;
+            }
+            let rows = st.menu.rows(st.private, st.protected, st.has_tab);
+            st.menu.selected_index(&rows)
+        };
+        if let Some(i) = index.and_then(|i| i32::try_from(i).ok()) {
+            self.menu_pick(i);
         }
     }
 
@@ -1352,6 +1460,10 @@ fn wire_pop(window: &PopWindow, ctx: &Ctx) {
     let c = ctx.clone();
     window.on_menu_pick(move |index| c.menu_pick(index));
     let c = ctx.clone();
+    window.on_menu_step(move |delta| c.menu_step(delta));
+    let c = ctx.clone();
+    window.on_menu_enter(move || c.menu_enter());
+    let c = ctx.clone();
     window.on_groups_pick(move |index| c.groups_pick(index));
     let c = ctx.clone();
     window.on_groups_close_row(move |index| c.groups_close_row(index));
@@ -1465,6 +1577,7 @@ impl Shell {
                 downloads: Vec::new(),
                 private: false,
                 protected: false,
+                has_tab: false,
                 offer: None,
                 login_tab: None,
                 login_rows: Vec::new(),
@@ -1553,7 +1666,7 @@ impl Shell {
         let c = ctx.clone();
         window.on_close_window(move || c.act(ViewModel::close_window));
         let c = ctx.clone();
-        window.on_show_settings(move || c.act(|_| vec![Command::ShowSettings]));
+        window.on_show_settings(move || c.act(|_| vec![Command::ShowSettings(None)]));
         let c = ctx.clone();
         window.on_tile_menu(move |g| {
             let group = usize::try_from(g).unwrap_or(usize::MAX);
