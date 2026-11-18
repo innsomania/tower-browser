@@ -32,6 +32,8 @@
 //! closes), Cmd+= / Cmd++ zoom in, Cmd+- zoom out, Cmd+0 reset, Cmd+P print (system print dialog), Cmd+Option+I or Cmd+Option+J developer tools of the active tab (also the dots menu's "Developer tools" row; disabled in protected windows; right click → Inspect), Cmd+Shift+T reopen the last closed tab, Cmd+D bookmark the page (again: remove the bookmark; the star at the left end of the right pill shows and does the same, dimmed on pages that cannot be bookmarked and in protected windows), Cmd+Option+B address field with the list of all bookmarks (the field emptied shows it too), Cmd+Y history panel (search field, list by day, ✕ per row, "Clear history…"; again closes it), Cmd+Option+L or the download button in the right pill: downloads panel (a ring on the button shows the progress of live downloads; again closes it; Esc, a click on the page or opening the address field closes either panel) (zoom is per site; a badge in the
 //! right pill shows a level other than 100 % and a click on it resets).
 //!
+//! The menu bar (`menu_mac`, macOS) provides Cmd+Q (the clean quit, as `quit_app`), Cmd+H, Cmd+Option+H, Cmd+M, Cmd+` and the edit commands (Cmd+Z/X/C/V/A) for web pages; the app's own shortcuts stay in Slint.
+//!
 //! Tiles: a drag moves a tile (and its tabs) along the island, a right-click opens the tab menu in
 //! the island's place (Pin / Unpin, Mute / Unmute, Close; Esc or ✕ cancels). Pinned tabs leave the
 //! island and show as one favicon each in a pill right of the navigation pill (click activates,
@@ -196,6 +198,8 @@ use ui_shell::updater;
 use ui_shell::view_model::Command;
 
 mod chrome_native;
+#[cfg(target_os = "macos")]
+mod menu_mac;
 
 /// A repeating timer on the native run loop, outside winit's event handler.
 /// CEF's work can trigger native view callbacks that winit would reject
@@ -1530,6 +1534,16 @@ fn run_loop(
             let _ = slint::quit_event_loop();
         });
     }
+
+    // The main menu goes in from inside the running loop: winit installs its own default menu
+    // when the app has launched and would replace one set earlier.
+    #[cfg(target_os = "macos")]
+    let menu_timer = Timer::default();
+    #[cfg(target_os = "macos")]
+    menu_timer.start(TimerMode::SingleShot, Duration::from_millis(0), || {
+        let menus = menu_mac::install(quit_app, settings_logic::APP_NAME);
+        eprintln!("menu: main menu installed ({menus} menus)");
+    });
 
     slint::run_event_loop()?;
 

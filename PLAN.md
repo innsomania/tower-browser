@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 and task 25 at the final build; M3 24 done; M5 approved, M5a, M5b, M5c, M5d, M5e1, M5e2 and M5e3 done (M5 local work done; Dokploy hosting later), release build done 2026-11-18, now M6 37d measurement with the user (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
+Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 and task 25 at the final build; M3 24 done; M5 approved, M5a, M5b, M5c, M5d, M5e1, M5e2 and M5e3 done (M5 local work done; Dokploy hosting later), release build done 2026-11-18, now N (38a done; 38b, 39a, 39b, 39c next), M6 37d measurement with the user (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -195,6 +195,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-18: M5e2 done: installer split into `prepare` (kept in `<profile>/update-cache/prepared`) and `apply` (re-checks version, then swap); ui-shell `updater` runs a background check once a day when the setting is on (never in `--smoke`), stores the last check time even after errors, shows the notice in every window; Restart applies on a background thread, quits normally, then opens the new app; dev runs only dismiss. 7 checks pass, 800 tests. Next: M5e3.
 - 2026-11-18: M5e3 done: new `installer-app` crate (Slint window, the `installer` library stays without Slint): status line and progress bar driven by the install steps (fractions only go up), plain error messages without paths with "Try again" (one run at a time), "Open" runs `/usr/bin/open` on `<dest>/<bundle>` and quits; already-newest counts as success; default `/Applications` in one constant; window not run yet (final build). 7 checks pass, 814 tests. Next: M6.
 - 2026-11-18: D3d ticked (all D3d sub-steps were done). One release build made (`scripts/run-cef.sh --release --build-only`, bundle at `target/cef-app/Oxira.app`). Next: M6 37d measurement in the running app; the user does the clicks.
+- 2026-11-18: N 38a done: `menu_mac.rs` installs Oxira, Edit and Window menus from inside the running loop (replacing winit's default); Cmd+Q calls `quit_app` instead of `terminate:`. 7 checks passed, 819 tests. Not tried in the running app yet. Next: 38b.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -290,6 +291,13 @@ Done when: the window, tab strip, address bar and the planned settings and downl
   - [x] D3f. Animations and animated band background; stops on Reduce Motion, low battery, hidden window (check: builds, tests) — worker: focused
   - [x] D3g. Hide the gaps left by blocked ads (check: tests, in-app page check) — worker: focused
 - [ ] D4. Visual check in the running app, light and dark (check: ui worker report with window-only screenshots) — worker: ui
+
+## N: macOS fixes and new-tab panel (opened by the user on 2026-11-18; task ids match `.apex/tasks/` files, not M4 38/39)
+- [x] 38a. macOS main menu so Cmd+Q, Cmd+H, Cmd+M and edit shortcuts work (user: "macOS turslari calismiyor") (check: 7 checks) — worker: heavy
+- [ ] 38b. Fit-to-screen button in the navigation pill (user: "Sadece buton") (check: 7 checks + layout tests) — worker: focused
+- [ ] 39a. New-tab button and Cmd+T open a Tahoe-style panel over the current tab (mockup `.apex/tasks/39/mockup.html`, approved; user: "arkada yotuube gorunmeye devam edecek bu sekmenin ustune gelecek") (check: 7 checks + panel tests) — worker: heavy
+- [ ] 39b. Remove the old new tab page; startup with no tabs opens the panel (user: "Kaldırılsın") (check: 7 checks) — worker: heavy
+- [ ] 39c. Remove the round search pill from the top bar; Cmd+K opens the new-tab panel; merge the search panel into it (user: "evet", 2026-11-18) (check: 7 checks + layout tests) — worker: heavy
 
 ## Notes
 - The cef crate 156.2.0 uses a macro-based API (`wrap_load_handler!`, `wrap_life_span_handler!`, `wrap_client!`, etc.) for handler implementations. Task 34 requires rewriting handlers using these macros.
