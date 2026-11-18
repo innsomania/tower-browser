@@ -15,6 +15,7 @@ pub mod panels;
 pub mod settings_logic;
 pub mod settings_ui;
 pub mod settings_worker;
+pub mod sponsored;
 pub mod suggest;
 pub mod theme;
 pub mod ui;

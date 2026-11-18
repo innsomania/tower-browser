@@ -440,6 +440,7 @@ export component SettingsWindow inherits Window {
     in property <[ChoiceItem]> accent-choices;
     in property <bool> accent-default;
     in property <bool> band-motion;
+    in property <bool> sponsored-shortcuts;
 
     in property <[RowItem]> import-rows;
     in property <string> import-status;
@@ -468,6 +469,7 @@ export component SettingsWindow inherits Window {
     callback use-default-downloads();
     callback reset-accent();
     callback toggle-band-motion();
+    callback toggle-sponsored-shortcuts();
     callback import-pick(int);
     callback open-full-disk-settings();
     callback make-default();
@@ -606,6 +608,11 @@ export component SettingsWindow inherits Window {
                                     title: "Default privacy mode";
                                     detail: "Strict also blocks third-party requests. Balanced blocks ads and trackers. Off blocks nothing.";
                                     Seg { choices: root.privacy-choices; picked(id) => { root.choose("privacy", id); } }
+                                }
+                                Line {
+                                    title: "Sponsored shortcuts";
+                                    detail: "A few tiles labelled Sponsored at the end of the shortcuts on the new tab page. Nothing is tracked or sent; never shown in private or protected windows.";
+                                    Toggle { on: root.sponsored-shortcuts; toggled => { root.toggle-sponsored-shortcuts(); } }
                                 }
                             }
                             Text {

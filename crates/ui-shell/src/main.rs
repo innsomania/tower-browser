@@ -81,11 +81,13 @@
 //! tab): wallpaper (the dunes of the current look, four presets or "Your image": `chrome_native::pick_image_file`, the
 //! image up to 20 MB is copied into the profile folder as `newtab-wallpaper.<ext>` on a worker thread by `wallpaper`),
 //! Appearance (Auto / Light / Dark: the same `appearance.mode` setting Settings writes), Glass (a slider saved when it
-//! is let go) and five switches (clock and greeting, shortcuts, reading list, recently closed, blocked trackers).
+//! is let go) and six switches (clock and greeting, shortcuts, reading list, recently closed, blocked trackers,
+//! sponsored shortcuts: labelled tiles from the compiled-in list `data/sponsored.json`, empty today, see `sponsored`;
+//! also a switch in Settings > Privacy).
 //! Everything is stored through the settings worker as `newtab.*` settings (`app_core` registry), also from private
 //! and protected windows (app settings, not browsing data); every snapshot the worker sends reaches all open windows
 //! (`settings_changed`), so every new tab page follows live. Private and protected windows never show the reading
-//! list, recently closed tabs or blocked chip, whatever the switches say.
+//! list, recently closed tabs, blocked chip or sponsored tiles, whatever the switches say.
 //!
 //! The settings window (`settings_ui`, `settings_worker`, `ui/settings.slint`, rules in `settings_logic`) is its own
 //! normal window, one for the whole app: Cmd+, or the dots menu's "Settings…" opens it, a second time brings it

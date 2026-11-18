@@ -14,7 +14,10 @@
 //! id from [`WALLPAPER_PRESETS`], or the absolute path of an image file that exists),
 //! `newtab.glass` (an integer 0..=100, 0 clear and 100 frosted, default 50) and five card
 //! switches `newtab.show_clock`, `newtab.show_shortcuts`, `newtab.show_reading`,
-//! `newtab.show_closed`, `newtab.show_blocked` (`on` default, or `off`). A wallpaper path whose
+//! `newtab.show_closed`, `newtab.show_blocked` (`on` default, or `off`) and a sixth,
+//! `newtab.show_sponsored` (`on` default, or `off`): the few labelled "Sponsored" shortcut tiles
+//! at the end of the shortcuts row (never shown in private or protected windows; the list that
+//! ships with the app is empty). A wallpaper path whose
 //! file is gone reads as `auto`. A key that is not stored (or whose stored value is unusable) reads as its
 //! default, exactly as the running browser treats it.
 
@@ -142,6 +145,11 @@ const REGISTRY: &[SettingDef] = &[
         description: "New tab: show the blocked trackers chip (on or off; never shown in private or protected windows)",
         default: "on",
     },
+    SettingDef {
+        key: NEWTAB_SPONSORED_KEY,
+        description: "New tab: show sponsored shortcuts, a few tiles labelled Sponsored at the end of the shortcuts row (on or off; never shown in private or protected windows; nothing is tracked or sent)",
+        default: "on",
+    },
 ];
 
 /// Settings key holding the new tab wallpaper.
@@ -164,6 +172,9 @@ pub const NEWTAB_CLOSED_KEY: &str = "newtab.show_closed";
 
 /// Settings key for showing the blocked trackers chip on the new tab page.
 pub const NEWTAB_BLOCKED_KEY: &str = "newtab.show_blocked";
+
+/// Settings key for showing the labelled sponsored shortcut tiles on the new tab page.
+pub const NEWTAB_SPONSORED_KEY: &str = "newtab.show_sponsored";
 
 /// The wallpaper ids besides `auto` and an image path.
 pub const WALLPAPER_PRESETS: [&str; 5] = ["dusk", "daylight", "deep-sea", "sunset", "mist"];
@@ -236,7 +247,7 @@ fn validate(key: &'static str, value: &str) -> Result<String, AppError> {
         MODE_KEY => one_of(key, value, &["auto", "light", "dark"]),
         BAND_MOTION_KEY => one_of(key, value, &["on", "off"]),
         NEWTAB_CLOCK_KEY | NEWTAB_SHORTCUTS_KEY | NEWTAB_READING_KEY | NEWTAB_CLOSED_KEY
-        | NEWTAB_BLOCKED_KEY => one_of(key, value, &["on", "off"]),
+        | NEWTAB_BLOCKED_KEY | NEWTAB_SPONSORED_KEY => one_of(key, value, &["on", "off"]),
         NEWTAB_GLASS_KEY => match value.trim().parse::<u8>() {
             Ok(n) if n <= 100 => Ok(n.to_string()),
             _ => Err(invalid(
@@ -399,7 +410,8 @@ mod tests {
                 "newtab.show_shortcuts",
                 "newtab.show_reading",
                 "newtab.show_closed",
-                "newtab.show_blocked"
+                "newtab.show_blocked",
+                "newtab.show_sponsored"
             ]
         );
         assert!(all.iter().all(|i| i.is_default && i.value == i.default));
@@ -593,6 +605,7 @@ mod tests {
             "newtab.show_reading",
             "newtab.show_closed",
             "newtab.show_blocked",
+            "newtab.show_sponsored",
         ] {
             let info = get(&s, key).unwrap();
             assert!(info.is_default && info.value == "on", "{key}");
@@ -609,6 +622,7 @@ mod tests {
             "newtab.show_reading",
             "newtab.show_closed",
             "newtab.show_blocked",
+            "newtab.show_sponsored",
         ] {
             assert_eq!(set(&s, key, " OFF ").unwrap().value, "off", "{key}");
             assert!(!get(&s, key).unwrap().is_default);

@@ -1213,6 +1213,7 @@ impl NewTab {
                 clock: prefs.clock,
                 chip: view.blocked > 0,
                 reserve_right: reserve,
+                sponsored: view.sites.iter().any(|t| t.sponsored),
             },
         );
         let reading_rows = if matches!(
@@ -1251,6 +1252,7 @@ impl NewTab {
                     tile_color: color(t.color),
                     icon: image,
                     has_icon,
+                    sponsored: t.sponsored,
                 }
             })
             .collect();
@@ -1320,6 +1322,7 @@ impl NewTab {
         ui.set_newtab_show_reading(prefs.reading);
         ui.set_newtab_show_closed(prefs.closed);
         ui.set_newtab_show_blocked(prefs.blocked);
+        ui.set_newtab_show_sponsored(prefs.sponsored);
         ui.set_newtab_pad_r(l.pad_r);
         ui.set_newtab_foot_y(l.foot_y);
         ui.set_newtab_pad_x(l.pad_x);
@@ -1450,7 +1453,7 @@ impl NewTab {
     }
 
     /// A switch of "Show on new tab" (0 clock, 1 shortcuts, 2 reading list, 3 recently closed,
-    /// 4 blocked trackers): flips at once and is stored.
+    /// 4 blocked trackers, 5 sponsored shortcuts): flips at once and is stored.
     fn toggle(&self, index: i32) {
         let (key, now_on) = {
             let mut st = self.state.borrow_mut();
@@ -1461,6 +1464,7 @@ impl NewTab {
                 2 => (app_core::NEWTAB_READING_KEY, &mut p.reading),
                 3 => (app_core::NEWTAB_CLOSED_KEY, &mut p.closed),
                 4 => (app_core::NEWTAB_BLOCKED_KEY, &mut p.blocked),
+                5 => (app_core::NEWTAB_SPONSORED_KEY, &mut p.sponsored),
                 _ => return,
             };
             *flag = !*flag;

@@ -2004,6 +2004,7 @@ export component ShellWindow inherits Window {
     in property <bool> newtab-show-reading: true;
     in property <bool> newtab-show-closed: true;
     in property <bool> newtab-show-blocked: true;
+    in property <bool> newtab-show-sponsored: true;
     in property <length> newtab-pad-r: 64px;
     in property <length> newtab-foot-y: 0px;
     callback newtab-pick-wall(string);
@@ -2332,6 +2333,7 @@ export component ShellWindow inherits Window {
             show-reading: root.newtab-show-reading;
             show-closed: root.newtab-show-closed;
             show-blocked: root.newtab-show-blocked;
+            show-sponsored: root.newtab-show-sponsored;
             sheet-open <=> root.newtab-sheet-open;
             pad-r: root.newtab-pad-r;
             foot-y: root.newtab-foot-y;

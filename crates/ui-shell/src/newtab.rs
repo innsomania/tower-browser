@@ -11,14 +11,14 @@
 //! * what the cards show for a normal, a private and a protected window ([`view`]): a normal
 //!   window shows shortcuts, the blocked count, the reading list (the newest bookmarks) and
 //!   the recently closed tabs; private and protected windows only the clock, the greeting,
-//!   the search bar and the shortcuts. A column without rows is hidden;
+//!   the search bar and the shortcuts (no sponsored tiles there). A column without rows is hidden;
 //! * the data the panel worker reads ([`NewTabData`], [`Request::NewTab`] /
 //!   [`Reply::NewTab`] in `panels`): the most visited sites, the four newest bookmarks, the
 //!   closed tabs of this window and the blocked count. Showing the page writes nothing;
 //! * what the Customize sheet changes ([`Prefs`], read from the `newtab.*` settings and
 //!   `appearance.mode`): the wallpaper ([`Wallpaper`]: `auto`, a preset or a copied image; a missing
 //!   file reads as `auto`), the glass level ([`glass_alpha`], [`sheet_alpha`]) and five card
-//!   switches. A card switched off is removed from the view and the layout reflows as when its data
+//!   switches, plus `newtab.show_sponsored` (see [`sponsored`]). A card switched off is removed from the view and the layout reflows as when its data
 //!   is empty; private and protected windows keep their rules whatever the switches say;
 //! * the arrangement of the page for a given size ([`layout`]): the clock shrinks, shortcut
 //!   tiles wrap or drop, the shelf stacks its columns or goes away, so nothing overflows or
@@ -33,6 +33,7 @@ use app_core::{Bookmark, ClosedTabInfo, HistoryEntry};
 use engine_api::Favicon;
 
 use crate::panels::{civil_from_days, local_day};
+use crate::sponsored::{self, Sponsored};
 use crate::theme::ModeChoice;
 use crate::view_model::{TabId, TabView, color_of, short_domain, site_letter};
 
@@ -207,6 +208,8 @@ pub struct Prefs {
     pub closed: bool,
     /// `newtab.show_blocked`.
     pub blocked: bool,
+    /// `newtab.show_sponsored`: the labelled sponsored tiles at the end of the shortcuts row.
+    pub sponsored: bool,
 }
 
 impl Default for Prefs {
@@ -220,6 +223,7 @@ impl Default for Prefs {
             reading: true,
             closed: true,
             blocked: true,
+            sponsored: true,
         }
     }
 }
@@ -244,6 +248,7 @@ impl Prefs {
             reading: on(app_core::NEWTAB_READING_KEY),
             closed: on(app_core::NEWTAB_CLOSED_KEY),
             blocked: on(app_core::NEWTAB_BLOCKED_KEY),
+            sponsored: on(app_core::NEWTAB_SPONSORED_KEY),
         }
     }
 
@@ -287,6 +292,8 @@ pub struct Show {
     pub chip: bool,
     /// Width kept free at the right (the Customize sheet); 0 for none.
     pub reserve_right: f32,
+    /// A sponsored tile shows: the tile rows are [`SPONSORED_LABEL_H`] taller for its label.
+    pub sponsored: bool,
 }
 
 impl Default for Show {
@@ -295,6 +302,7 @@ impl Default for Show {
             clock: true,
             chip: false,
             reserve_right: 0.0,
+            sponsored: false,
         }
     }
 }
@@ -592,6 +600,8 @@ pub struct SiteTile {
     pub color: [u8; 3],
     /// The site's own icon, when an open tab on the same site has reported one.
     pub favicon: Option<Favicon>,
+    /// A sponsored tile: it is labelled "Sponsored" under the name.
+    pub sponsored: bool,
 }
 
 /// A row of the shelf as drawn.
@@ -643,9 +653,10 @@ fn favicon_of(host: &str, tabs: &[TabView]) -> Option<Favicon> {
 }
 
 /// The page's content for a window of `kind` at time `now_ms` (`utc_offset_ms` is the local
-/// zone's offset). Private and protected windows get no reading list, no closed tabs and no
-/// blocked count, whatever `data` and the switches in `prefs` say; in a normal window a card
-/// switched off in `prefs` is left out entirely.
+/// zone's offset). Private and protected windows get no reading list, no closed tabs, no
+/// blocked count and no sponsored tiles, whatever `data` and the switches in `prefs` say; in a
+/// normal window a card switched off in `prefs` is left out entirely. The sponsored tiles are
+/// the compiled-in list ([`sponsored::shipped`], empty today).
 #[must_use]
 pub fn view(
     kind: WindowKind,
@@ -655,11 +666,37 @@ pub fn view(
     utc_offset_ms: i64,
     prefs: &Prefs,
 ) -> View {
+    view_with(
+        kind,
+        data,
+        tabs,
+        now_ms,
+        utc_offset_ms,
+        prefs,
+        sponsored::shipped(),
+    )
+}
+
+/// [`view`] with an explicit sponsored list. The sponsored tiles sit at the end of the shortcuts
+/// row, only in a normal window, only with `newtab.show_shortcuts` and `newtab.show_sponsored`
+/// on, never for a site the user already has as a shortcut, and only in the places left by the
+/// user's own shortcuts (the row holds at most [`SITE_LIMIT`] tiles), so they are dropped before
+/// any shortcut of the user.
+#[must_use]
+pub fn view_with(
+    kind: WindowKind,
+    data: &NewTabData,
+    tabs: &[TabView],
+    now_ms: i64,
+    utc_offset_ms: i64,
+    prefs: &Prefs,
+    sponsored_list: &[Sponsored],
+) -> View {
     let letter_of = |host: &str, title: &str| {
         let source = if host.is_empty() { title } else { host };
         (site_letter(source), color_of(host))
     };
-    let sites = data
+    let mut sites: Vec<SiteTile> = data
         .sites
         .iter()
         .filter(|_| prefs.shortcuts)
@@ -671,9 +708,28 @@ pub fn view(
                 letter,
                 color,
                 favicon: favicon_of(&s.host, tabs),
+                sponsored: false,
             }
         })
         .collect();
+    if kind == WindowKind::Normal && prefs.shortcuts && prefs.sponsored {
+        let own: Vec<&str> = data.sites.iter().map(|s| s.host.as_str()).collect();
+        let room = SITE_LIMIT.saturating_sub(sites.len());
+        for s in sponsored::without_hosts(sponsored_list, &own)
+            .into_iter()
+            .take(room)
+        {
+            let (letter, color) = letter_of(&s.host, &s.title);
+            sites.push(SiteTile {
+                url: s.url,
+                label: s.title,
+                letter,
+                color,
+                favicon: favicon_of(&s.host, tabs),
+                sponsored: true,
+            });
+        }
+    }
     let (reading, closed, blocked) = if kind == WindowKind::Normal {
         let reading = data
             .reading
@@ -805,6 +861,8 @@ pub const TILE_W: f32 = 64.0;
 pub const TILE_GAP: f32 = 18.0;
 /// Height of a tile with its label, and the gap between two tile rows.
 pub const TILE_H: f32 = 74.0;
+/// Room under a tile for the small "Sponsored" label (it hangs into the gap between two rows).
+pub const SPONSORED_LABEL_H: f32 = 12.0;
 /// Gap between two tile rows.
 pub const TILE_ROW_GAP: f32 = 16.0;
 /// Height of one shelf row.
@@ -894,16 +952,21 @@ pub fn layout_with(
     let tile_cols = (((content_w + TILE_GAP) / (TILE_W + TILE_GAP)).floor() as usize).max(1);
     let rows_wanted = sites.div_ceil(tile_cols).min(2);
     let room = limit - y - tiles_gap;
-    let rows_fit = if sites == 0 || room < TILE_H {
+    let label_h = if show.sponsored {
+        SPONSORED_LABEL_H
+    } else {
+        0.0
+    };
+    let rows_fit = if sites == 0 || room < TILE_H + label_h {
         0
     } else {
-        1 + ((room - TILE_H) / (TILE_H + TILE_ROW_GAP)).floor() as usize
+        1 + ((room - TILE_H - label_h) / (TILE_H + TILE_ROW_GAP)).floor() as usize
     };
     let rows = rows_wanted.min(rows_fit);
     let tiles = sites.min(rows * tile_cols);
     let tiles_y = y + tiles_gap;
     if rows > 0 {
-        y = tiles_y + rows as f32 * TILE_H + (rows - 1) as f32 * TILE_ROW_GAP;
+        y = tiles_y + rows as f32 * TILE_H + (rows - 1) as f32 * TILE_ROW_GAP + label_h;
     }
 
     // The shelf takes what is left at the bottom.
@@ -1466,6 +1529,7 @@ mod tests {
                 clock: false,
                 chip: true,
                 reserve_right: 0.0,
+                sponsored: false,
             },
         );
         assert!(chip.search_y >= chip.top_y + 38.0, "search clears the chip");
@@ -1572,11 +1636,13 @@ mod tests {
                 "newtab.glass" => "80",
                 "newtab.show_clock" => "off",
                 "newtab.show_blocked" => "off",
+                "newtab.show_sponsored" => "off",
                 _ => "",
             }
             .to_owned()
         };
         let p = Prefs::from_values(&values);
+        assert!(!p.sponsored);
         assert_eq!(p.mode_id(), "dark");
         assert_eq!(p.wallpaper, Wallpaper::Mist);
         assert_eq!(p.glass, 80);
@@ -1612,5 +1678,137 @@ mod tests {
         assert_eq!(name("/a/b.HEIC").as_deref(), Some("newtab-wallpaper.jpg"));
         assert_eq!(name("/a/b.gif"), None);
         assert_eq!(name("/a/noext"), None);
+    }
+
+    fn sponsored_list() -> Vec<Sponsored> {
+        sponsored::parse(
+            r#"[
+                {"title": "Alpha", "url": "https://alpha.example/"},
+                {"title": "Beta", "url": "https://beta.example/"},
+                {"title": "Gamma", "url": "https://github.com/x"}
+            ]"#,
+        )
+    }
+
+    fn sponsored_view(kind: WindowKind, d: &NewTabData, p: &Prefs) -> View {
+        view_with(kind, d, &[], 0, 0, p, &sponsored_list())
+    }
+
+    #[test]
+    fn sponsored_tiles_sit_at_the_end_of_the_row_and_are_marked() {
+        let v = sponsored_view(WindowKind::Normal, &data(), &Prefs::default());
+        let flags: Vec<bool> = v.sites.iter().map(|t| t.sponsored).collect();
+        // Two shortcuts of the user, then Alpha and Beta; Gamma is a site the user has.
+        assert_eq!(flags, [false, false, true, true]);
+        assert_eq!(v.sites[2].label, "Alpha");
+        assert_eq!(v.sites[2].url, "https://alpha.example/");
+        assert!(
+            v.sites
+                .iter()
+                .filter(|t| !t.sponsored)
+                .all(|t| t.label != "Gamma")
+        );
+    }
+
+    #[test]
+    fn sponsored_tiles_never_show_in_private_or_protected_windows() {
+        for kind in [WindowKind::Private, WindowKind::Protected] {
+            let v = sponsored_view(kind, &data(), &Prefs::default());
+            assert_eq!(v.sites.len(), 2, "{kind:?}");
+            assert!(v.sites.iter().all(|t| !t.sponsored), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn sponsored_tiles_follow_their_switch_and_the_shortcuts_switch() {
+        let d = data();
+        let v = sponsored_view(WindowKind::Normal, &d, &off(|p| p.sponsored = false));
+        assert!(v.sites.iter().all(|t| !t.sponsored));
+        assert_eq!(v.sites.len(), 2);
+        let v = sponsored_view(WindowKind::Normal, &d, &off(|p| p.shortcuts = false));
+        assert!(v.sites.is_empty());
+        // Sponsored on, shortcuts off: not even the sponsored ones.
+        let both = off(|p| {
+            p.shortcuts = false;
+            p.sponsored = true;
+        });
+        assert!(
+            sponsored_view(WindowKind::Normal, &d, &both)
+                .sites
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn sponsored_tiles_are_dropped_before_any_shortcut_of_the_user() {
+        let mut d = data();
+        d.sites = (0..SITE_LIMIT)
+            .map(|i| SiteData {
+                url: format!("https://site{i}.example/"),
+                host: format!("site{i}.example"),
+            })
+            .collect();
+        let v = sponsored_view(WindowKind::Normal, &d, &Prefs::default());
+        assert_eq!(v.sites.len(), SITE_LIMIT);
+        assert!(v.sites.iter().all(|t| !t.sponsored), "no room left");
+        d.sites.truncate(SITE_LIMIT - 1);
+        let v = sponsored_view(WindowKind::Normal, &d, &Prefs::default());
+        assert_eq!(v.sites.len(), SITE_LIMIT);
+        assert_eq!(v.sites.iter().filter(|t| t.sponsored).count(), 1);
+        assert!(!v.sites[SITE_LIMIT - 2].sponsored);
+        // A page area too small for every tile drops from the end: the sponsored ones first.
+        let l = layout(480.0, 380.0, v.sites.len(), 0, 0);
+        assert!(l.tiles < v.sites.len());
+        assert!(v.sites[..l.tiles].iter().all(|t| !t.sponsored));
+    }
+
+    #[test]
+    fn the_shipped_list_adds_no_tile() {
+        let d = data();
+        let shipped = view(WindowKind::Normal, &d, &[], 0, 0, &Prefs::default());
+        assert_eq!(shipped.sites.len(), d.sites.len());
+        assert!(shipped.sites.iter().all(|t| !t.sponsored));
+    }
+
+    #[test]
+    fn the_sponsored_label_row_is_part_of_the_layout() {
+        let plain = layout_with(1200.0, 800.0, 4, 0, 0, Show::default());
+        let with = layout_with(
+            1200.0,
+            800.0,
+            4,
+            0,
+            0,
+            Show {
+                sponsored: true,
+                ..Show::default()
+            },
+        );
+        assert_eq!(plain.tiles_y, with.tiles_y);
+        assert!(with.shelf_y <= plain.shelf_y);
+        // Tiles still fit inside the page area at every size, label included.
+        let mut h = 302.0;
+        while h <= 900.0 {
+            let l = layout_with(
+                480.0,
+                h,
+                8,
+                0,
+                0,
+                Show {
+                    sponsored: true,
+                    ..Show::default()
+                },
+            );
+            if l.tiles > 0 {
+                let rows = l.tiles.div_ceil(l.tile_cols);
+                let bottom = l.tiles_y
+                    + rows as f32 * TILE_H
+                    + (rows - 1) as f32 * TILE_ROW_GAP
+                    + SPONSORED_LABEL_H;
+                assert!(bottom + 12.0 <= l.foot_y + 0.01, "h {h}");
+            }
+            h += 13.0;
+        }
     }
 }

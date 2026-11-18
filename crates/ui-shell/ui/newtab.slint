@@ -17,6 +17,8 @@ export struct NewTabSite {
     tile-color: color,
     icon: image,
     has-icon: bool,
+    // A sponsored tile: "Sponsored" is written under the name.
+    sponsored: bool,
 }
 
 // One row of the shelf (a bookmark or a recently closed tab); `meta` is the host or "2 min ago".
@@ -168,6 +170,7 @@ component NewTabSheet inherits Rectangle {
     in property <bool> show-reading: true;
     in property <bool> show-closed: true;
     in property <bool> show-blocked: true;
+    in property <bool> show-sponsored: true;
     callback closed();
     callback pick-wall(string);
     callback pick-image();
@@ -470,7 +473,7 @@ component NewTabSheet inherits Rectangle {
             x: root.pad;
             y: glass-block.y + glass-block.height + 20px;
             width: root.cw;
-            height: 26px + 5 * 36px;
+            height: 26px + 6 * 36px;
             Text {
                 y: 0px;
                 height: 16px;
@@ -480,7 +483,7 @@ component NewTabSheet inherits Rectangle {
                 font-weight: 600;
                 vertical-alignment: center;
             }
-            for label[i] in ["Clock and greeting", "Shortcuts", "Reading list", "Recently closed", "Blocked trackers"] : Rectangle {
+            for label[i] in ["Clock and greeting", "Shortcuts", "Reading list", "Recently closed", "Blocked trackers", "Sponsored shortcuts"] : Rectangle {
                 y: 26px + i * 36px;
                 height: 36px;
                 Text {
@@ -496,9 +499,9 @@ component NewTabSheet inherits Rectangle {
                     y: 8px;
                     bronze: root.bronze;
                     off-color: root.dark ? #ffffff.with-alpha(0.2) : #1d1a17.with-alpha(0.18);
-                    on: i == 0 ? root.show-clock : (i == 1 ? root.show-shortcuts : (i == 2 ? root.show-reading : (i == 3 ? root.show-closed : root.show-blocked)));
+                    on: i == 0 ? root.show-clock : (i == 1 ? root.show-shortcuts : (i == 2 ? root.show-reading : (i == 3 ? root.show-closed : (i == 4 ? root.show-blocked : root.show-sponsored))));
                 }
-                if i < 4 : Rectangle {
+                if i < 5 : Rectangle {
                     y: 35px;
                     height: 1px;
                     background: root.line;
@@ -533,6 +536,7 @@ export component NewTabPage inherits Rectangle {
     in property <bool> show-reading: true;
     in property <bool> show-closed: true;
     in property <bool> show-blocked: true;
+    in property <bool> show-sponsored: true;
     in-out property <bool> sheet-open: false;
     // The sheet is a side panel from 760 px wide (the page keeps its right strip free, see
     // src/newtab.rs SHEET_RESERVE) and a bottom sheet of 60% of the height below that.
@@ -772,6 +776,17 @@ export component NewTabPage inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
+        if site.sponsored : Text {
+            x: -8px;
+            y: 74px;
+            width: 80px;
+            height: 12px;
+            text: "Sponsored";
+            color: root.ink2.with-alpha(0.75);
+            font-size: 9.5px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
         tile-area := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.open-site(i); }
@@ -892,6 +907,7 @@ export component NewTabPage inherits Rectangle {
         show-reading: root.show-reading;
         show-closed: root.show-closed;
         show-blocked: root.show-blocked;
+        show-sponsored: root.show-sponsored;
         closed => { root.sheet-open = false; }
         pick-wall(id) => { root.pick-wall(id); }
         pick-image => { root.pick-image(); }
