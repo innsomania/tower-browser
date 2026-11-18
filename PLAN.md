@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 and task 25 at the final build; M3 24 done; M5 approved, M5a and M5b done, next M5c (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
+Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 and task 25 at the final build; M3 24 done; M5 approved, M5a, M5b and M5c done, next M5d (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -189,6 +189,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-18: M5 plan approved (local work only; Dokploy hosting later). Tasks M5a-M5e added. Next: M5a.
 - 2026-11-18: M5a done: new `core-update` crate (signed manifest, Ed25519 verify_strict with key rotation, streaming SHA-256, downgrade guard; base URL and placeholder key in one place). 7 checks pass, 721 tests. Next: M5b.
 - 2026-11-18: M5b done: `core-update` downloader (signed manifest fetch with body caps, streaming `.part` download with resume via Range/206, size cap, SHA-256 check before atomic rename to a fixed name per kind; https-only production client; app and engine share one path). 7 checks pass, 740 tests. Next: M5c.
+- 2026-11-18: M5c done: new `update-tool` developer binary (keygen from the OS random source to a 0600 file outside any git repo, hash, file-line, sign after an unsigned parse check, verify; secret never printed; placeholder TRUSTED_KEYS kept, no real key made). 7 checks pass, 751 tests. Next: M5d.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -209,7 +210,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 ## M5: Updater and engine package download (approved by the user on 2026-11-18: "dostum sen localde yapabilcegin her syei yap"; server: Dokploy later, user: "Dokploya aktaralim mi ?"). Local only: no server setup, no real signing key in the repo; tests use a local fake server. Crates checked 2026-11-18 at crates.io: sha2 0.11.1, ed25519-dalek 3.0.0.
 - [x] M5a. `core-update` crate: signed update list (manifest) format, Ed25519 signature check, SHA-256 file check, version compare; update server address kept in one place (check: unit tests + 7 checks) — worker: heavy
 - [x] M5b. Safe downloader: resume, size cap, SHA-256 check before the file is moved into place; engine (CEF) package uses the same path (check: unit tests with a local fake server) — worker: heavy
-- [ ] M5c. Release tool: make a key pair (private key stays outside the repo), sign a manifest, compute hashes (check: sign then verify round-trip test) — worker: focused
+- [x] M5c. Release tool: make a key pair (private key stays outside the repo), sign a manifest, compute hashes (check: sign then verify round-trip test) — worker: focused
 - [ ] M5d. Settings switch "Check for updates automatically" and a "Restart to update" notice (check: unit tests) — worker: focused
 - [ ] M5e. Small installer: downloads and checks the rest of the app from the server, then installs (check: tests with the local fake server; real install at the final build) — worker: heavy
 

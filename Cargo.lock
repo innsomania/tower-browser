@@ -6383,6 +6383,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
 
 [[package]]
+name = "update-tool"
+version = "0.1.0"
+dependencies = [
+ "core-update",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "sha2",
+]
+
+[[package]]
 name = "ureq"
 version = "3.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

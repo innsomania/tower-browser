@@ -45,7 +45,9 @@ pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 const MAX_URL_BYTES: usize = 2048;
-const HEADER: &str = "oxira-update 1";
+
+/// First line of every manifest.
+pub const HEADER: &str = "oxira-update 1";
 
 /// Everything that can go wrong while checking an update.
 #[derive(Debug, thiserror::Error)]
@@ -243,7 +245,16 @@ fn decode_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
-/// Parses manifest text. Private: callers must go through [`verify_manifest`].
+/// Parses manifest text WITHOUT checking any signature.
+///
+/// For developer tools only (the release tool validates a manifest before it
+/// signs it). Never use this on downloaded bytes: those must go through
+/// [`verify_manifest`], which is the only path for untrusted input.
+pub fn parse_unsigned(bytes: &[u8]) -> Result<Manifest, UpdateError> {
+    parse_manifest(bytes)
+}
+
+/// Parses manifest text. Private: downloaded bytes must go through [`verify_manifest`].
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, UpdateError> {
     if bytes.len() > MAX_MANIFEST_BYTES {
         return Err(UpdateError::TooLarge);
