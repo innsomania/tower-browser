@@ -226,6 +226,14 @@ pub fn auto_open(before: Seen, now: Seen) -> bool {
     now.blank && (!before.blank || before.tab != now.tab)
 }
 
+/// Whether the panel that opened by itself over a blank tab closes by itself: the same tab
+/// that was blank got a page (a window opened with a URL navigates its first blank tab after
+/// it was created). A switch to another tab, or a tab that was never blank, does not count.
+#[must_use]
+pub fn auto_close(before: Seen, now: Seen) -> bool {
+    before.blank && !now.blank && now.tab.is_some() && before.tab == now.tab
+}
+
 /// A `newtab.show_sponsored` value as on or off (anything but `off` is on).
 #[must_use]
 pub fn sponsored_on(value: &str) -> bool {
@@ -701,6 +709,15 @@ mod tests {
         assert!(!blank_shown(Some(&blank), true), "never in full screen");
         assert!(!blank_shown(Some(&page), false));
         assert!(!blank_shown(None, false), "no tab, nothing blank");
+    }
+
+    #[test]
+    fn auto_close_when_the_blank_tab_gets_a_page() {
+        assert!(auto_close(seen(true, 1), seen(false, 1)));
+        assert!(!auto_close(seen(true, 1), seen(false, 2)));
+        assert!(!auto_close(seen(false, 1), seen(false, 1)));
+        assert!(!auto_close(seen(true, 1), seen(true, 1)));
+        assert!(!auto_close(seen(true, 1), Seen::default()));
     }
 
     #[test]

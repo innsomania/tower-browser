@@ -208,6 +208,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-19: ADB4 done (throwaway profile): filter cache holds EasyList, EasyPrivacy, 4 uBO lists and ublock-resources.json; blocked requests CNN 82 (was 27), YouTube 62; no visible ad slots in window screenshots, no panics. Seen: Launchpad panel stays open over a page opened with --second-window (follow-up). Release build installed. Next: user checks ads with a playing YouTube video, CNN, Google sign-in.
 - 2026-11-19: User reported broken pages (YouTube black player, no title). ADB5 diagnosis: uBO $redirect rules are hard blocks in Oxira (adblock redirect ignored); bisect spoiled by list re-download, screenshots covered by Launchpad. Fix plan ADB6-ADB8 approved ("devam"). Next: ADB6.
 - 2026-11-19: ADB6 done: uBO $redirect rules now answered locally with the stand-in resource (CEF stream handler, CORS header); 7 checks passed. Next: ADB7.
+- 2026-11-19: ADB7 done: the Launchpad that opened over a blank tab closes when that tab gets a page (test windows navigate after creation); 7 checks passed. Next: ADB8 real-use check.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -318,7 +319,7 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - [x] ADB3. engine-cef: run `injected_script` at load start (check: 7 checks) — worker: heavy
 - [x] ADB4. Real-use check on CNN and YouTube, throwaway profile (check: fewer visible ads, blocked log) — worker: ui
 - [x] ADB6. core-privacy + engine-api + engine-cef: serve `$redirect=` resources instead of cancelling (check: tests + 7 checks) — worker: heavy
-- [ ] ADB7. Launchpad must not cover a page opened with --second-window (check: 7 checks + screenshot) — worker: ui
+- [x] ADB7. Launchpad must not cover a page opened with --second-window (check: 7 checks + screenshot) — worker: ui
 - [ ] ADB8. Real-use check YouTube watch/home, CNN; bisect privacy list and scriptlets if still broken (check: page and player visible) — worker: ui
 
 ## Notes

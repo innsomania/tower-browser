@@ -1191,8 +1191,9 @@ struct BlankTab {
 
 impl BlankTab {
     /// An update of the window's tabs: shows or hides the blank page area, tells the native
-    /// host when that changed, and returns whether the Launchpad should open now.
-    fn sync(&self, vm: &ViewModel, fullscreen: bool) -> bool {
+    /// host when that changed, and returns whether the Launchpad should open now and whether
+    /// the one opened over this blank tab should close (the tab got a page).
+    fn sync(&self, vm: &ViewModel, fullscreen: bool) -> (bool, bool) {
         let now = Seen {
             blank: launchpad::blank_shown(vm.active_tab(), fullscreen),
             tab: vm.active_id(),
@@ -1207,7 +1208,10 @@ impl BlankTab {
                 host(now.blank);
             }
         }
-        launchpad::auto_open(before, now)
+        (
+            launchpad::auto_open(before, now),
+            launchpad::auto_close(before, now),
+        )
     }
 
     /// Stores a setting through the application (nothing happens without a writer).
@@ -2685,10 +2689,13 @@ impl Shell {
         self.sync_fullscreen();
         // A blank active tab shows no page (the native page view is hidden); the Launchpad opens
         // over it once per change, unless another panel is open.
-        let open_launchpad = {
+        let (open_launchpad, close_launchpad) = {
             let vm = self.vm.borrow();
             self.blank.sync(&vm, vm.fullscreen_tab().is_some())
         };
+        if close_launchpad && self.pop.state.borrow().mode == Some(PopMode::Launchpad) {
+            self.pop.close();
+        }
         if open_launchpad && !self.pop.is_open() {
             self.ctx.leave_editing();
             self.pop.open_launchpad(self.vm.borrow().tabs());
