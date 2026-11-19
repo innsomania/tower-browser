@@ -1,5 +1,5 @@
 # Plan: Oxira M1 — engine-independent Rust core
-Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 and task 25 at the final build; M3 24 done; M5 approved, M5a, M5b, M5c, M5d, M5e1, M5e2 and M5e3 done (M5 local work done; Dokploy hosting later), release build done 2026-11-18, now N (38a, 38b, 39a, 39b and 39c done), AD ad-blocking fix (approved 2026-11-19, user: "coz"; ADB1-ADB4 done, release build installed, user check next), M6 37d measurement with the user (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
+Stage: B browser basics (B1, B3, B4, B5, B6, B7, B8, B9, B9b done; B10, B10p, B10s, B10u, B10k, B11, B12, B13 done, B14 done, B15 done, B16 done, B17 done, B18 done, B19 and B20 skipped by the user; B10a done (sponsored shortcuts, list ships empty); B2 and R6 wait for the Developer ID certificate), M7 Design D3d1, D3d3, D3d5, D3d2, D3d4a, D3d4b, D3f and D3g done, D4 and task 25 at the final build; M3 24 done; M5 approved, M5a, M5b, M5c, M5d, M5e1, M5e2 and M5e3 done (M5 local work done; Dokploy hosting later), release build done 2026-11-18, now N (38a, 38b, 39a, 39b and 39c done), AD ad-blocking fix (approved 2026-11-19, user: "coz"; ADB1-ADB4 done; page breakage fix ADB6-ADB8 approved 2026-11-19 "devam"), M6 37d measurement with the user (order: R, B, M7 Design, M3 24-25, M5, M6; B approved by the user on 2026-11-16: "ee yapsana")
 
 ## Needs
 - Who and why: AIS team. A tested, engine-independent Rust browser core; CEF/Servo plug in later as packages behind `BrowserEngine`.
@@ -206,6 +206,8 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-19: ADB2 done: default lists now EasyList, EasyPrivacy and 4 uBO lists (ublock-* trusted); scriptlet resources downloaded to ublock-resources.json and applied after every engine load/rebuild; replace_filters adopts new resources. 7 checks passed, 908 tests. Next: ADB3 run injected_script in the page.
 - 2026-11-19: ADB3 done: engine-cef runs the policy's injected_script once at main-frame load start, before the host CSS, same gates (subframes not covered yet). 7 checks passed, 909 tests. Next: ADB4 real-use check after a release build.
 - 2026-11-19: ADB4 done (throwaway profile): filter cache holds EasyList, EasyPrivacy, 4 uBO lists and ublock-resources.json; blocked requests CNN 82 (was 27), YouTube 62; no visible ad slots in window screenshots, no panics. Seen: Launchpad panel stays open over a page opened with --second-window (follow-up). Release build installed. Next: user checks ads with a playing YouTube video, CNN, Google sign-in.
+- 2026-11-19: User reported broken pages (YouTube black player, no title). ADB5 diagnosis: uBO $redirect rules are hard blocks in Oxira (adblock redirect ignored); bisect spoiled by list re-download, screenshots covered by Launchpad. Fix plan ADB6-ADB8 approved ("devam"). Next: ADB6.
+- 2026-11-19: ADB6 done: uBO $redirect rules now answered locally with the stand-in resource (CEF stream handler, CORS header); 7 checks passed. Next: ADB7.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -315,6 +317,9 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - [x] ADB2. core-filters + app-core: uBO lists and resources.json download, trust by id (check: tests + 7 checks) — worker: focused
 - [x] ADB3. engine-cef: run `injected_script` at load start (check: 7 checks) — worker: heavy
 - [x] ADB4. Real-use check on CNN and YouTube, throwaway profile (check: fewer visible ads, blocked log) — worker: ui
+- [x] ADB6. core-privacy + engine-api + engine-cef: serve `$redirect=` resources instead of cancelling (check: tests + 7 checks) — worker: heavy
+- [ ] ADB7. Launchpad must not cover a page opened with --second-window (check: 7 checks + screenshot) — worker: ui
+- [ ] ADB8. Real-use check YouTube watch/home, CNN; bisect privacy list and scriptlets if still broken (check: page and player visible) — worker: ui
 
 ## Notes
 - The cef crate 156.2.0 uses a macro-based API (`wrap_load_handler!`, `wrap_life_span_handler!`, `wrap_client!`, etc.) for handler implementations. Task 34 requires rewriting handlers using these macros.

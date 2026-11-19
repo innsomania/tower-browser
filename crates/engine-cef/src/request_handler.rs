@@ -2,8 +2,10 @@
 //!
 //! Each view's client hands CEF a request handler. CEF asks it for a
 //! resource request handler per request; `on_before_resource_load` then runs
-//! the policy the app installed with `set_request_policy` and cancels blocked
-//! requests. Main-frame navigations are never checked by that policy; iframes
+//! the policy the app installed with `set_request_policy`. A blocked request
+//! is cancelled; a request the policy answers with a stand-in resource
+//! ([`RequestDecision::Substitute`], from uBO `$redirect=` rules) is not sent:
+//! the same handler's `resource_handler` serves the stand-in locally. Main-frame navigations are never checked by that policy; iframes
 //! are.
 //!
 //! Main-frame navigations go through the navigation guard instead, in
@@ -16,13 +18,14 @@
 
 use std::sync::{Arc, Mutex};
 
+use cef::wrapper::stream_resource_handler::StreamResourceHandler;
 use cef::{
     Browser, Callback, CefString, Frame, ImplBrowser, ImplFrame, ImplRequest, Request,
     RequestHandler, ResourceRequestHandler, ReturnValue, *,
 };
 use engine_api::{
     EngineEvent, NavigationGuard, RequestDecision, RequestPolicy, ResourceRequest, ResourceType,
-    Url, ViewId,
+    Substitute, Url, ViewId,
 };
 
 use crate::protection::RefuseCookies;
@@ -67,8 +70,19 @@ fn checkable_url(url: &str) -> Option<Url> {
     matches!(url.scheme(), "http" | "https").then_some(url)
 }
 
-/// Runs `policy` once for a subresource and reports a block through `emit`.
-/// Returns whether the request must be cancelled.
+/// What to do with a subresource request.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Load from the network.
+    Allow,
+    /// Cancel the request.
+    Cancel,
+    /// Do not send it; answer locally with this.
+    Substitute(Substitute),
+}
+
+/// Runs `policy` once for a subresource and reports a block or substitution
+/// through `emit` (one event either way).
 fn check(
     policy: Option<Arc<dyn RequestPolicy>>,
     view: ViewId,
@@ -76,11 +90,11 @@ fn check(
     resource_type: Option<ResourceType>,
     first_party: impl FnOnce() -> Option<Url>,
     emit: impl FnOnce(EngineEvent),
-) -> bool {
+) -> Outcome {
     let (Some(policy), Some(resource_type), Some(url)) =
         (policy, resource_type, checkable_url(url))
     else {
-        return false;
+        return Outcome::Allow;
     };
     let request = ResourceRequest {
         view,
@@ -88,19 +102,41 @@ fn check(
         resource_type,
         first_party: first_party(),
     };
-    match policy.decide(&request) {
-        RequestDecision::Block => {
-            crate::resource::diag(|| {
-                format!("blocked {resource_type:?} in {view:?}: {}", request.url)
-            });
-            emit(EngineEvent::ResourceBlocked {
-                view,
-                url: request.url,
-            });
-            true
-        }
-        _ => false,
-    }
+    let outcome = match policy.decide(&request) {
+        RequestDecision::Block => Outcome::Cancel,
+        RequestDecision::Substitute(substitute) => Outcome::Substitute(substitute),
+        _ => return Outcome::Allow,
+    };
+    crate::resource::diag(|| {
+        let what = if matches!(outcome, Outcome::Cancel) {
+            "blocked"
+        } else {
+            "redirected"
+        };
+        format!("{what} {resource_type:?} in {view:?}: {}", request.url)
+    });
+    emit(EngineEvent::ResourceBlocked {
+        view,
+        url: request.url,
+    });
+    outcome
+}
+
+/// A CEF resource handler answering with `substitute` (status 200, its MIME
+/// type, readable cross-origin).
+fn substitute_handler(substitute: &Substitute) -> Option<ResourceHandler> {
+    let mut body = substitute.body.clone();
+    // CEF copies the bytes into the reader; `body` lives until after the call.
+    let stream = stream_reader_create_for_data(body.as_mut_ptr(), body.len())?;
+    let mut headers = CefStringMultimap::new();
+    headers.append("Access-Control-Allow-Origin", "*");
+    Some(StreamResourceHandler::new(
+        200,
+        "OK".to_owned(),
+        substitute.mime.clone(),
+        Some(headers),
+        Some(stream),
+    ))
 }
 
 /// The URL to warn about when a main-frame navigation to `url` is dangerous
@@ -124,6 +160,8 @@ wrap_resource_request_handler! {
     struct OxiraResourceRequestHandler {
         view: ViewId,
         inner: Arc<Inner>,
+        // Set by `on_before_resource_load`, served by `resource_handler`.
+        substitute: Arc<Mutex<Option<Substitute>>>,
     }
 
     impl ResourceRequestHandler {
@@ -152,7 +190,7 @@ wrap_resource_request_handler! {
             // Clone the policy out so `decide` runs without the lock held.
             let policy = lock(&self.inner.policy).clone();
             let url = CefString::from(&request.url()).to_string();
-            let blocked = check(
+            let outcome = check(
                 policy,
                 self.view,
                 &url,
@@ -163,11 +201,25 @@ wrap_resource_request_handler! {
                 },
                 |event| self.inner.emit(event),
             );
-            if blocked {
-                ReturnValue::CANCEL
-            } else {
-                ReturnValue::CONTINUE
+            match outcome {
+                Outcome::Cancel => ReturnValue::CANCEL,
+                Outcome::Substitute(substitute) => {
+                    *lock(&self.substitute) = Some(substitute);
+                    ReturnValue::CONTINUE
+                }
+                Outcome::Allow => ReturnValue::CONTINUE,
             }
+        }
+
+        // The stand-in for a substituted request; `None` loads normally.
+        fn resource_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+        ) -> Option<ResourceHandler> {
+            let substitute = lock(&self.substitute).take()?;
+            substitute_handler(&substitute)
         }
     }
 }
@@ -226,7 +278,7 @@ wrap_request_handler! {
             _request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<ResourceRequestHandler> {
-            Some(OxiraResourceRequestHandler::new(self.view, self.inner.clone()))
+            Some(OxiraResourceRequestHandler::new(self.view, self.inner.clone(), Arc::default()))
         }
     }
 }
@@ -239,15 +291,23 @@ mod tests {
 
     struct Counting {
         calls: AtomicUsize,
-        block: bool,
+        answer: fn() -> RequestDecision,
         seen: Mutex<Vec<ResourceRequest>>,
     }
 
     impl Counting {
         fn new(block: bool) -> Arc<Self> {
+            Self::answering(if block {
+                || RequestDecision::Block
+            } else {
+                || RequestDecision::Allow
+            })
+        }
+
+        fn answering(answer: fn() -> RequestDecision) -> Arc<Self> {
             Arc::new(Self {
                 calls: AtomicUsize::new(0),
-                block,
+                answer,
                 seen: Mutex::new(Vec::new()),
             })
         }
@@ -257,11 +317,7 @@ mod tests {
         fn decide(&self, request: &ResourceRequest) -> RequestDecision {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.seen.lock().unwrap().push(request.clone());
-            if self.block {
-                RequestDecision::Block
-            } else {
-                RequestDecision::Allow
-            }
+            (self.answer)()
         }
     }
 
@@ -269,9 +325,9 @@ mod tests {
         policy: Option<Arc<dyn RequestPolicy>>,
         url: &str,
         kind: cef::ResourceType,
-    ) -> (bool, Vec<EngineEvent>) {
+    ) -> (Outcome, Vec<EngineEvent>) {
         let mut events = Vec::new();
-        let blocked = check(
+        let outcome = check(
             policy,
             ViewId(3),
             url,
@@ -279,7 +335,7 @@ mod tests {
             || None,
             |e| events.push(e),
         );
-        (blocked, events)
+        (outcome, events)
     }
 
     struct DangerHost(&'static str);
@@ -353,32 +409,32 @@ mod tests {
     #[test]
     fn main_frame_and_other_schemes_skip_the_policy() {
         let p = Counting::new(true);
-        let (blocked, events) = run(
+        let (outcome, events) = run(
             Some(p.clone()),
             "https://a.test/",
             cef::ResourceType::MAIN_FRAME,
         );
-        assert!(!blocked && events.is_empty());
-        let (blocked, events) = run(Some(p.clone()), "data:,x", cef::ResourceType::IMAGE);
-        assert!(!blocked && events.is_empty());
+        assert!(outcome == Outcome::Allow && events.is_empty());
+        let (outcome, events) = run(Some(p.clone()), "data:,x", cef::ResourceType::IMAGE);
+        assert!(outcome == Outcome::Allow && events.is_empty());
         assert_eq!(p.calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
     fn no_policy_allows() {
-        let (blocked, events) = run(None, "https://a.test/x.js", cef::ResourceType::SCRIPT);
-        assert!(!blocked && events.is_empty());
+        let (outcome, events) = run(None, "https://a.test/x.js", cef::ResourceType::SCRIPT);
+        assert!(outcome == Outcome::Allow && events.is_empty());
     }
 
     #[test]
     fn block_decides_once_and_emits_once() {
         let p = Counting::new(true);
-        let (blocked, events) = run(
+        let (outcome, events) = run(
             Some(p.clone()),
             "https://t.test/ad.js",
             cef::ResourceType::SCRIPT,
         );
-        assert!(blocked);
+        assert_eq!(outcome, Outcome::Cancel);
         assert_eq!(p.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             events,
@@ -393,14 +449,44 @@ mod tests {
     }
 
     #[test]
+    fn substitute_decides_once_and_emits_once() {
+        let p = Counting::answering(|| {
+            RequestDecision::Substitute(Substitute {
+                mime: "application/javascript".to_owned(),
+                body: b"/*noop*/".to_vec(),
+            })
+        });
+        let (outcome, events) = run(
+            Some(p.clone()),
+            "https://t.test/ima.js",
+            cef::ResourceType::SCRIPT,
+        );
+        assert_eq!(
+            outcome,
+            Outcome::Substitute(Substitute {
+                mime: "application/javascript".to_owned(),
+                body: b"/*noop*/".to_vec(),
+            })
+        );
+        assert_eq!(p.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            events,
+            vec![EngineEvent::ResourceBlocked {
+                view: ViewId(3),
+                url: Url::parse("https://t.test/ima.js").unwrap()
+            }]
+        );
+    }
+
+    #[test]
     fn allow_emits_nothing_and_iframes_are_documents() {
         let p = Counting::new(false);
-        let (blocked, events) = run(
+        let (outcome, events) = run(
             Some(p.clone()),
             "https://a.test/f.html",
             cef::ResourceType::SUB_FRAME,
         );
-        assert!(!blocked && events.is_empty());
+        assert!(outcome == Outcome::Allow && events.is_empty());
         assert_eq!(p.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             p.seen.lock().unwrap()[0].resource_type,

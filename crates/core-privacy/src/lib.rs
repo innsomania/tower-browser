@@ -1,6 +1,9 @@
 //! Privacy engine: filter-list request blocking, per-site privacy modes,
 //! tracking-parameter cleanup and local block counters.
 //!
+//! Requests are allowed, cancelled, or (for uBO `$redirect=` rules) answered
+//! with a stand-in resource from the resource file ([`RequestDecision::Substitute`]).
+//!
 //! Nothing here touches the network or sends data anywhere. Filter lists come
 //! in as text, counters live in memory on this device only.
 //!
@@ -27,7 +30,8 @@ use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType as AdR
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use engine_api::{
-    CosmeticHiding, RequestDecision, RequestPolicy, ResourceRequest, ResourceType, ViewId,
+    CosmeticHiding, RequestDecision, RequestPolicy, ResourceRequest, ResourceType, Substitute,
+    ViewId,
 };
 use thiserror::Error;
 use url::Url;
@@ -102,11 +106,11 @@ pub enum BlockReason {
 }
 
 /// Result of checking one request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
-    /// Allow or block.
+    /// Allow, block, or answer locally with a stand-in resource.
     pub decision: RequestDecision,
-    /// Set when `decision` is `Block`.
+    /// Set when `decision` is `Block` or `Substitute`.
     pub reason: Option<BlockReason>,
 }
 
@@ -122,6 +126,38 @@ impl Verdict {
             reason: Some(reason),
         }
     }
+
+    fn substitute(substitute: Substitute) -> Self {
+        Self {
+            decision: RequestDecision::Substitute(substitute),
+            reason: Some(BlockReason::FilterList),
+        }
+    }
+}
+
+/// Decodes a `data:<mime>[;base64],<payload>` URL (as the filter engine builds
+/// for `$redirect=` rules) into a substitute answer. `None` if it is not
+/// well formed.
+fn decode_data_url(data_url: &str) -> Option<Substitute> {
+    let rest = data_url.strip_prefix("data:")?;
+    let (meta, payload) = rest.split_once(',')?;
+    let (mime, is_base64) = match meta.strip_suffix(";base64") {
+        Some(mime) => (mime, true),
+        None => (meta, false),
+    };
+    let mime = mime.split(';').next().unwrap_or("").trim();
+    if mime.is_empty() {
+        return None;
+    }
+    let body = if is_base64 {
+        BASE64.decode(payload).ok()?
+    } else {
+        percent_decode(payload)
+    };
+    Some(Substitute {
+        mime: mime.to_owned(),
+        body,
+    })
 }
 
 #[derive(Default)]
@@ -469,12 +505,18 @@ impl PrivacyEngine {
         ) else {
             return Verdict::ALLOW;
         };
-        if self
-            .engine_read()
-            .check_network_request(&req)
-            .should_block()
-        {
-            return Verdict::block(BlockReason::FilterList);
+        let result = self.engine_read().check_network_request(&req);
+        if result.should_block() {
+            // A `$redirect=` rule: answer with the stand-in resource if it
+            // decodes, else cancel.
+            return result
+                .redirect
+                .as_deref()
+                .and_then(decode_data_url)
+                .map_or_else(
+                    || Verdict::block(BlockReason::FilterList),
+                    Verdict::substitute,
+                );
         }
         // Third-party means a different registrable domain (public suffix list).
         if mode == PrivacyMode::Strict
@@ -552,7 +594,7 @@ impl PrivacyEngine {
 impl PrivacyEngine {
     fn decide_counted(&self, request: &ResourceRequest) -> RequestDecision {
         let verdict = self.check(request);
-        if verdict.decision == RequestDecision::Block {
+        if verdict.decision != RequestDecision::Allow {
             self.total.fetch_add(1, Ordering::Relaxed);
             let mut map = self.per_view.lock().unwrap_or_else(|e| e.into_inner());
             *map.entry(request.view).or_insert(0) += 1;
@@ -1330,5 +1372,73 @@ example.com#@#.banner-ad\nexample.com##div[data-ad]\n";
             e.use_resources_json("{not json"),
             Err(PrivacyError::Resources(_))
         ));
+    }
+
+    const REDIRECT_RES: &str = r#"{"redirects":[
+        {"name":"noop.js","aliases":[],"body":"/*noop*/","contentType":"application/javascript"}
+    ]}"#;
+
+    #[test]
+    fn redirect_rule_substitutes_the_resource() {
+        let e = PrivacyEngine::from_lists(&["||example.com/ads.js$script,redirect=noop.js"]);
+        e.use_resources_json(REDIRECT_RES).unwrap();
+        let r = req(7, "https://example.com/ads.js", ResourceType::Script, PAGE);
+        let v = e.check(&r);
+        assert_eq!(
+            v.decision,
+            RequestDecision::Substitute(Substitute {
+                mime: "application/javascript".to_owned(),
+                body: b"/*noop*/".to_vec(),
+            })
+        );
+        assert_eq!(v.reason, Some(BlockReason::FilterList));
+        // A substitute counts as a block.
+        assert!(matches!(e.decide(&r), RequestDecision::Substitute(_)));
+        assert_eq!(e.blocked_total(), 1);
+        assert_eq!(e.blocked_for(ViewId(7)), 1);
+        assert_eq!(
+            e.top_blocked_for(ViewId(7), 5),
+            vec![("example.com".to_owned(), 1)]
+        );
+    }
+
+    #[test]
+    fn redirect_rule_without_resource_blocks() {
+        let e = PrivacyEngine::from_lists(&["||example.com/ads.js$script,redirect=noop.js"]);
+        assert_eq!(
+            decide(&e, "https://example.com/ads.js", ResourceType::Script, PAGE),
+            RequestDecision::Block
+        );
+    }
+
+    #[test]
+    fn plain_rule_still_blocks_and_off_allows_redirects() {
+        let e = PrivacyEngine::from_lists(&[
+            "||example.com/x.js",
+            "||example.com/ads.js$script,redirect=noop.js",
+        ]);
+        e.use_resources_json(REDIRECT_RES).unwrap();
+        assert_eq!(
+            decide(&e, "https://example.com/x.js", ResourceType::Script, PAGE),
+            RequestDecision::Block
+        );
+        e.set_default_mode(PrivacyMode::Off);
+        assert_eq!(
+            decide(&e, "https://example.com/ads.js", ResourceType::Script, PAGE),
+            RequestDecision::Allow
+        );
+    }
+
+    #[test]
+    fn decodes_data_urls() {
+        let b64 = decode_data_url("data:image/gif;base64,R0lGODlh").unwrap();
+        assert_eq!(b64.mime, "image/gif");
+        let text = decode_data_url("data:text/plain;charset=utf-8,a%20b%zz%4").unwrap();
+        assert_eq!(text.mime, "text/plain");
+        assert_eq!(text.body, b"a b%zz%4");
+        assert!(decode_data_url("data:;base64,AAAA").is_none());
+        assert!(decode_data_url("data:text/plain;base64,!!!").is_none());
+        assert!(decode_data_url("https://a.test/").is_none());
+        assert!(decode_data_url("data:text/plain").is_none());
     }
 }

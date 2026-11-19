@@ -675,14 +675,28 @@ pub struct ResourceRequest {
     pub first_party: Option<Url>,
 }
 
+/// A local answer for a request, used instead of the network (for example a
+/// no-op script or a 1x1 image standing in for a blocked ad resource).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Substitute {
+    /// MIME type of `body` (for example `application/javascript`).
+    pub mime: String,
+    /// Response body.
+    pub body: Vec<u8>,
+}
+
 /// Outcome of a request policy check.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RequestDecision {
     /// Let the request proceed.
     Allow,
     /// Cancel the request.
     Block,
+    /// Do not send the request: the engine must answer it locally with the
+    /// body as the given MIME type and status 200 (and must allow the
+    /// response to be read cross-origin, as the network answer could be).
+    Substitute(Substitute),
 }
 
 /// Decides whether a subresource request may proceed.
