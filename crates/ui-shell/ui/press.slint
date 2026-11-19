@@ -1,0 +1,47 @@
+// Shared hover / press / release feel of every clickable in the shell and the settings window.
+//
+// `PressBox` is the VISUAL part of a button: put the background, border and content inside it
+// and keep the `TouchArea` as a SIBLING after it (never inside), so the hit area never shrinks
+// while the content is scaled. Bind `pressed` to the TouchArea's `pressed`.
+//   press:   the content scales to 0.94 and a black 8 % shade fades in (80 ms, ease-out)
+//   release: it springs back to 1.0 with the overshoot easing of the tab tiles (Theme.spring-ms)
+//   disabled (`live: false`): no shade, no scale
+//   Reduce Motion: no scale, every duration is 0
+// Hover tint changes are animated where the colour is set (`animate background`, Theme.hover-ms).
+import { Theme } from "theme.slint";
+
+export component PressBox inherits Rectangle {
+    in property <bool> pressed: false;
+    in property <bool> live: true;
+    // false: only the shade (wide rows where a scaled full-width box would look wrong).
+    in property <bool> scales: true;
+    property <bool> down: root.pressed && root.live;
+    transform-scale: root.down && root.scales && !Theme.reduce-motion ? 0.94 : 1.0;
+    animate transform-scale {
+        duration: root.down ? 80ms : Theme.spring-ms;
+        easing: root.down ? ease-out : cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    @children
+    Rectangle {
+        background: #000000;
+        border-radius: root.border-radius;
+        opacity: root.down ? 0.08 : 0.0;
+        animate opacity {
+            duration: Theme.reduce-motion ? 0ms : (root.down ? 80ms : Theme.hover-ms);
+            easing: ease-out;
+        }
+    }
+}
+
+// Press shade only, for a row that already has its own background (drop it inside the row,
+// bind `pressed` to the row's TouchArea).
+export component PressShade inherits Rectangle {
+    in property <bool> pressed: false;
+    in property <bool> live: true;
+    background: #000000;
+    opacity: root.pressed && root.live ? 0.08 : 0.0;
+    animate opacity {
+        duration: Theme.reduce-motion ? 0ms : (root.pressed ? 80ms : Theme.hover-ms);
+        easing: ease-out;
+    }
+}

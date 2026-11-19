@@ -10,6 +10,7 @@
 // content. Elsewhere (`Theme.native` false) Slint paints solid pills itself.
 
 import { Theme } from "theme.slint";
+import { PressBox, PressShade } from "press.slint";
 export { Theme } from "theme.slint";
 export { SettingsWindow, ChoiceItem, RowItem } from "settings.slint";
 
@@ -165,10 +166,18 @@ component Tile inherits Rectangle {
     in property <color> fill;
     in property <image> icon;
     in property <bool> has-icon: false;
+    // Pressed (the tile's own TouchArea): scales to 0.94 and springs back, like PressBox.
+    in property <bool> pressed: false;
     width: 24px;
     height: 24px;
     border-radius: 8px;
     background: root.has-icon ? Theme.icon-tile : root.fill;
+    transform-scale: root.pressed && !Theme.reduce-motion ? 0.94 : 1.0;
+    animate transform-scale {
+        duration: root.pressed ? 80ms : Theme.spring-ms;
+        easing: root.pressed ? ease-out : cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    PressShade { pressed: root.pressed; border-radius: 8px; }
     if root.has-icon : Image {
         source: root.icon;
         width: 16px;
@@ -267,10 +276,12 @@ component TileEntry inherits Rectangle {
 
     // The "+N" tile: the groups that did not fit. A click opens the group list
     // with them (like a group tile opens the list of its tabs).
-    if root.item.overflow : Rectangle {
+    if root.item.overflow : PressBox {
         y: 7px;
         width: 30px;
         height: 24px;
+        pressed: tile-area.pressed;
+        live: !root.item.closing;
         border-radius: 8px;
         background: Theme.accent-soft;
         Text {
@@ -293,6 +304,7 @@ component TileEntry inherits Rectangle {
         x: 0px;
         y: 7px;
         visible: !root.item.overflow;
+        pressed: tile-area.pressed && !root.dragging && !root.item.closing;
         letter: root.item.letter;
         fill: root.item.tile-color;
         icon: root.item.icon;
@@ -317,7 +329,7 @@ component TileEntry inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    TouchArea {
+    tile-area := TouchArea {
         x: 0px;
         y: 0px;
         width: root.item.overflow ? 30px : 29px;
@@ -368,18 +380,24 @@ component TileEntry inherits Rectangle {
         y: 19px;
         width: 15px;
         height: 15px;
-        border-radius: 7.5px;
-        background: speaker-area.has-hover ? Theme.accent : Theme.glass-solid;
-        border-width: 1px;
-        border-color: Theme.glass-border;
-        Image {
-            source: @image-url("icons/speaker-off.svg");
-            colorize: speaker-area.has-hover ? Theme.accent-on : Theme.text;
-            image-fit: contain;
-            width: 9px;
-            height: 9px;
-            x: 3px;
-            y: 3px;
+        PressBox {
+            pressed: speaker-area.pressed;
+            live: !root.item.closing;
+            border-radius: 7.5px;
+            background: speaker-area.has-hover ? Theme.accent : Theme.glass-solid;
+            animate background { duration: Theme.hover-ms; easing: ease-out; }
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            Image {
+                source: @image-url("icons/speaker-off.svg");
+                colorize: speaker-area.has-hover ? Theme.accent-on : Theme.text;
+                animate colorize { duration: Theme.hover-ms; easing: ease-out; }
+                image-fit: contain;
+                width: 9px;
+                height: 9px;
+                x: 3px;
+                y: 3px;
+            }
         }
         speaker-area := TouchArea { enabled: !root.item.closing; clicked => { root.toggle-mute(); } }
     }
@@ -417,6 +435,16 @@ component TileEntry inherits Rectangle {
         enabled: root.item.active && !root.editing && !root.item.closing;
         clicked => { root.edit-title(); }
     }
+    // Press feedback of the title area (no scale: it is text on the band).
+    PressShade {
+        x: 29px;
+        y: 5px;
+        width: root.slot-w;
+        height: root.height - 10px;
+        border-radius: 8px;
+        pressed: hover-area.pressed;
+        live: hover-area.enabled;
+    }
     // Close button: 16 px round hit area at the right end of the active
     // title, drawn above the title area so its click never starts the
     // address edit. Visible only while the pointer is over the title (or
@@ -426,19 +454,25 @@ component TileEntry inherits Rectangle {
         y: (root.height - self.height) / 2;
         width: 16px;
         height: 16px;
-        border-radius: 8px;
-        background: close-area.has-hover ? Theme.accent-soft : transparent;
         opacity: root.show-close ? 1 : 0;
         visible: root.item.active;
         animate opacity { duration: Theme.hover-ms; easing: ease-out; }
-        Image {
-            source: @image-url("icons/close.svg");
-            colorize: close-area.has-hover ? Theme.text : Theme.text-secondary;
-            image-fit: contain;
-            width: 10px;
-            height: 10px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+        PressBox {
+            pressed: close-area.pressed;
+            live: close-area.enabled;
+            border-radius: 8px;
+            background: close-area.has-hover ? Theme.accent-soft : transparent;
+            animate background { duration: Theme.hover-ms; easing: ease-out; }
+            Image {
+                source: @image-url("icons/close.svg");
+                colorize: close-area.has-hover ? Theme.text : Theme.text-secondary;
+                animate colorize { duration: Theme.hover-ms; easing: ease-out; }
+                image-fit: contain;
+                width: 10px;
+                height: 10px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
         }
         close-area := TouchArea {
             enabled: root.item.active && !root.editing && !root.item.closing;
@@ -454,15 +488,19 @@ component MenuButton inherits Rectangle {
     callback clicked();
     height: 26px;
     width: label-text.preferred-width + 20px;
-    border-radius: 8px;
-    background: area.has-hover ? Theme.accent-soft : transparent;
-    label-text := Text {
-        text: root.label;
-        color: Theme.text;
-        font-size: 12px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    PressBox {
+        pressed: area.pressed;
+        border-radius: 8px;
+        background: area.has-hover ? Theme.accent-soft : transparent;
+        animate background { duration: Theme.hover-ms; easing: ease-out; }
+        label-text := Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
     area := TouchArea { clicked => { root.clicked(); } }
 }
@@ -476,15 +514,19 @@ component PinIcon inherits Rectangle {
     callback unmute();
     width: 28px;
     height: 28px;
-    border-radius: 14px;
-    background: root.item.active ? Theme.accent-soft : (area.has-hover ? Theme.accent-soft.transparentize(0.5) : transparent);
-    Tile {
-        x: 2px;
-        y: 2px;
-        letter: root.item.letter;
-        fill: root.item.tile-color;
-        icon: root.item.icon;
-        has-icon: root.item.has-icon;
+    PressBox {
+        pressed: area.pressed;
+        border-radius: 14px;
+        background: root.item.active ? Theme.accent-soft : (area.has-hover ? Theme.accent-soft.transparentize(0.5) : transparent);
+        animate background { duration: Theme.hover-ms; easing: ease-out; }
+        Tile {
+            x: 2px;
+            y: 2px;
+            letter: root.item.letter;
+            fill: root.item.tile-color;
+            icon: root.item.icon;
+            has-icon: root.item.has-icon;
+        }
     }
     area := TouchArea {
         pointer-event(e) => {
@@ -521,20 +563,30 @@ component RoundPill inherits Rectangle {
     callback clicked();
     width: 38px;
     height: 38px;
-    border-radius: 19px;
-    background: Theme.native ? transparent : Theme.glass-solid;
-    border-width: Theme.native ? 0px : 1px;
-    border-color: Theme.glass-border;
-    Image {
-        source: root.glyph;
-        colorize: Theme.text;
-        image-fit: contain;
-        width: 15px;
-        height: 15px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+    PressBox {
+        pressed: area.pressed;
+        border-radius: 19px;
+        background: Theme.native ? transparent : Theme.glass-solid;
+        border-width: Theme.native ? 0px : 1px;
+        border-color: Theme.glass-border;
+        // Hover: a soft tint fades in over the pill (Theme.hover-ms).
+        Rectangle {
+            border-radius: 19px;
+            background: Theme.accent-soft;
+            opacity: area.has-hover ? 1.0 : 0.0;
+            animate opacity { duration: Theme.hover-ms; easing: ease-out; }
+        }
+        Image {
+            source: root.glyph;
+            colorize: Theme.text;
+            image-fit: contain;
+            width: 15px;
+            height: 15px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
     }
-    TouchArea { clicked => { root.clicked(); } }
+    area := TouchArea { clicked => { root.clicked(); } }
 }
 
 // One button of the navigation pill: a 15 px line icon in a 28 px round hover
@@ -545,17 +597,22 @@ component NavButton inherits Rectangle {
     callback clicked();
     width: 28px;
     height: 28px;
-    border-radius: 14px;
-    background: root.enabled && area.has-hover ? Theme.accent-soft : transparent;
-    Image {
-        source: root.glyph;
-        colorize: Theme.text;
-        image-fit: contain;
-        width: 15px;
-        height: 15px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        opacity: root.enabled ? 1 : 0.35;
+    PressBox {
+        pressed: area.pressed;
+        live: root.enabled;
+        border-radius: 14px;
+        background: root.enabled && area.has-hover ? Theme.accent-soft : transparent;
+        animate background { duration: Theme.hover-ms; easing: ease-out; }
+        Image {
+            source: root.glyph;
+            colorize: Theme.text;
+            image-fit: contain;
+            width: 15px;
+            height: 15px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            opacity: root.enabled ? 1 : 0.35;
+        }
     }
     area := TouchArea {
         enabled: root.enabled;
@@ -648,16 +705,21 @@ component PopButton inherits Rectangle {
     callback clicked();
     width: 28px;
     height: 28px;
-    border-radius: 14px;
-    background: pb-area.has-hover ? Theme.accent : Theme.accent-soft;
-    Image {
-        source: root.glyph;
-        colorize: pb-area.has-hover ? Theme.accent-on : Theme.text;
-        image-fit: contain;
-        width: 13px;
-        height: 13px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+    PressBox {
+        pressed: pb-area.pressed;
+        border-radius: 14px;
+        background: pb-area.has-hover ? Theme.accent : Theme.accent-soft;
+        animate background { duration: Theme.hover-ms; easing: ease-out; }
+        Image {
+            source: root.glyph;
+            colorize: pb-area.has-hover ? Theme.accent-on : Theme.text;
+            image-fit: contain;
+            width: 13px;
+            height: 13px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            animate colorize { duration: Theme.hover-ms; easing: ease-out; }
+        }
     }
     pb-area := TouchArea { clicked => { root.clicked(); } }
 }
@@ -680,17 +742,21 @@ component PopChip inherits Rectangle {
     callback clicked();
     height: 26px;
     width: chip-text.preferred-width + 22px;
-    border-radius: 13px;
-    background: root.strong ? (chip-area.has-hover ? Theme.accent.with-alpha(0.85) : Theme.accent) : (chip-area.has-hover ? Theme.accent-soft.with-alpha(0.5) : Theme.accent-soft);
-    chip-text := Text {
-        text: root.label;
-        color: root.strong ? Theme.accent-on : Theme.text;
-        font-size: 12px;
-        font-weight: 500;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        x: 11px;
-        height: parent.height;
+    PressBox {
+        pressed: chip-area.pressed;
+        border-radius: 13px;
+        background: root.strong ? (chip-area.has-hover ? Theme.accent.with-alpha(0.85) : Theme.accent) : (chip-area.has-hover ? Theme.accent-soft.with-alpha(0.5) : Theme.accent-soft);
+        animate background { duration: Theme.hover-ms; easing: ease-out; }
+        chip-text := Text {
+            text: root.label;
+            color: root.strong ? Theme.accent-on : Theme.text;
+            font-size: 12px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            x: 11px;
+            height: parent.height;
+        }
     }
     chip-area := TouchArea { clicked => { root.clicked(); } }
 }
@@ -1022,16 +1088,20 @@ export component PopWindow inherits Window {
                     y: (parent.height - self.height) / 2;
                     width: 20px;
                     height: 20px;
-                    border-radius: 10px;
-                    background: qclear.has-hover ? Theme.accent-soft : transparent;
-                    Image {
-                        source: @image-url("icons/close.svg");
-                        colorize: Theme.text-secondary;
-                        image-fit: contain;
-                        width: 9px;
-                        height: 9px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
+                    PressBox {
+                        pressed: qclear.pressed;
+                        border-radius: 10px;
+                        background: qclear.has-hover ? Theme.accent-soft : transparent;
+                        animate background { duration: Theme.hover-ms; easing: ease-out; }
+                        Image {
+                            source: @image-url("icons/close.svg");
+                            colorize: Theme.text-secondary;
+                            image-fit: contain;
+                            width: 9px;
+                            height: 9px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
                     }
                     qclear := TouchArea {
                         clicked => {
@@ -1192,6 +1262,7 @@ export component PopWindow inherits Window {
                                 }
                                 Rectangle { width: 22px; }
                             }
+                            PressShade { pressed: row-area.pressed; border-radius: 10px; }
                             row-area := TouchArea { clicked => { root.open-url(item.url); } }
                             // ✕: removes this page from the history (on top of the row's click).
                             Rectangle {
@@ -1199,31 +1270,41 @@ export component PopWindow inherits Window {
                                 y: (parent.height - self.height) / 2;
                                 width: 22px;
                                 height: 22px;
-                                border-radius: 11px;
                                 visible: row-area.has-hover || del-area.has-hover;
-                                background: del-area.has-hover ? Theme.accent : transparent;
-                                Image {
-                                    source: @image-url("icons/close.svg");
-                                    colorize: del-area.has-hover ? Theme.accent-on : Theme.text-secondary;
-                                    image-fit: contain;
-                                    width: 9px;
-                                    height: 9px;
-                                    x: (parent.width - self.width) / 2;
-                                    y: (parent.height - self.height) / 2;
+                                PressBox {
+                                    pressed: del-area.pressed;
+                                    border-radius: 11px;
+                                    background: del-area.has-hover ? Theme.accent : transparent;
+                                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                                    Image {
+                                        source: @image-url("icons/close.svg");
+                                        colorize: del-area.has-hover ? Theme.accent-on : Theme.text-secondary;
+                                        animate colorize { duration: Theme.hover-ms; easing: ease-out; }
+                                        image-fit: contain;
+                                        width: 9px;
+                                        height: 9px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                    }
                                 }
                                 del-area := TouchArea { clicked => { root.delete-url(item.url); } }
                             }
                         }
                         if item.kind == 2 : Rectangle {
-                            border-radius: 10px;
-                            background: more-area.has-hover ? Theme.accent-soft : transparent;
-                            Text {
-                                text: item.title;
-                                color: Theme.accent;
-                                font-size: 12px;
-                                font-weight: 500;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                            PressBox {
+                                pressed: more-area.pressed;
+                                scales: false;
+                                border-radius: 10px;
+                                background: more-area.has-hover ? Theme.accent-soft : transparent;
+                                animate background { duration: Theme.hover-ms; easing: ease-out; }
+                                Text {
+                                    text: item.title;
+                                    color: Theme.accent;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
                             more-area := TouchArea { clicked => { root.show-more(); } }
                         }
@@ -1300,6 +1381,8 @@ export component PopWindow inherits Window {
                         height: 58px;
                         border-radius: 12px;
                         background: (d.can-open && drow-area.has-hover) ? Theme.accent-soft.with-alpha(0.5) : transparent;
+                        animate background { duration: Theme.hover-ms; easing: ease-out; }
+                        PressShade { pressed: drow-area.pressed; live: d.can-open; border-radius: 12px; }
                         drow-area := TouchArea {
                             enabled: d.can-open;
                             clicked => { root.open-file(d.row-id); }
@@ -1476,6 +1559,14 @@ export component PopWindow inherits Window {
                         border-width: 1px;
                         border-color: Theme.text-secondary;
                         background: root.perm-remember ? Theme.accent : transparent;
+                        animate background { duration: Theme.hover-ms; easing: ease-out; }
+                        // Press: the box scales down and springs back (the row's TouchArea is a
+                        // sibling below, so its hit area does not shrink).
+                        transform-scale: perm-area.pressed && !Theme.reduce-motion ? 0.94 : 1.0;
+                        animate transform-scale {
+                            duration: perm-area.pressed ? 80ms : Theme.spring-ms;
+                            easing: perm-area.pressed ? ease-out : cubic-bezier(0.34, 1.56, 0.64, 1);
+                        }
                         Text {
                             text: root.perm-remember ? "✓" : "";
                             color: Theme.accent-on;
@@ -1492,7 +1583,7 @@ export component PopWindow inherits Window {
                         overflow: elide;
                     }
                 }
-                TouchArea { clicked => { root.perm-remember = !root.perm-remember; } }
+                perm-area := TouchArea { clicked => { root.perm-remember = !root.perm-remember; } }
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -1539,6 +1630,8 @@ export component PopWindow inherits Window {
                         height: 44px;
                         border-radius: 10px;
                         background: login-area.has-hover ? Theme.accent-soft : transparent;
+                        animate background { duration: Theme.hover-ms; easing: ease-out; }
+                        PressShade { pressed: login-area.pressed; border-radius: 10px; }
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
@@ -1606,6 +1699,8 @@ export component PopWindow inherits Window {
                             background: row.active ? Theme.accent-soft : (grow-area.has-hover ? Theme.accent-soft.with-alpha(0.5) : transparent);
                             border-width: (i == root.groups-selected) ? 1px : 0px;
                             border-color: Theme.accent-ring;
+                            animate background { duration: Theme.hover-ms; easing: ease-out; }
+                            PressShade { pressed: grow-area.pressed; border-radius: 10px; }
                             grow-area := TouchArea { clicked => { root.groups-pick(i); } }
                             HorizontalLayout {
                                 padding-left: 10px;
@@ -1653,16 +1748,21 @@ export component PopWindow inherits Window {
                                     width: 22px;
                                     height: 22px;
                                     y: (parent.height - self.height) / 2;
-                                    border-radius: 11px;
-                                    background: gdel-area.has-hover ? Theme.accent : transparent;
-                                    Image {
-                                        source: @image-url("icons/close.svg");
-                                        colorize: gdel-area.has-hover ? Theme.accent-on : Theme.text-secondary;
-                                        image-fit: contain;
-                                        width: 9px;
-                                        height: 9px;
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
+                                    PressBox {
+                                        pressed: gdel-area.pressed;
+                                        border-radius: 11px;
+                                        background: gdel-area.has-hover ? Theme.accent : transparent;
+                                        animate background { duration: Theme.hover-ms; easing: ease-out; }
+                                        Image {
+                                            source: @image-url("icons/close.svg");
+                                            colorize: gdel-area.has-hover ? Theme.accent-on : Theme.text-secondary;
+                                            animate colorize { duration: Theme.hover-ms; easing: ease-out; }
+                                            image-fit: contain;
+                                            width: 9px;
+                                            height: 9px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                        }
                                     }
                                     gdel-area := TouchArea { clicked => { root.groups-close-row(i); } }
                                 }
@@ -1781,16 +1881,22 @@ export component PopWindow inherits Window {
                     height: 34px;
                     spacing: 4px;
                     for m[i] in root.shield-modes : Rectangle {
-                        border-radius: 10px;
-                        background: m.selected ? Theme.accent : (seg-area.has-hover && m.enabled ? Theme.accent-soft.with-alpha(0.5) : Theme.accent-soft);
-                        Text {
-                            text: m.label;
-                            color: m.selected ? Theme.accent-on : Theme.text;
-                            opacity: m.enabled ? 1.0 : 0.4;
-                            font-size: 12px;
-                            font-weight: m.selected ? 600 : 500;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        PressBox {
+                            pressed: seg-area.pressed;
+                            live: m.enabled;
+                            border-radius: 10px;
+                            background: m.selected ? Theme.accent : (seg-area.has-hover && m.enabled ? Theme.accent-soft.with-alpha(0.5) : Theme.accent-soft);
+                            animate background { duration: Theme.hover-ms; easing: ease-out; }
+                            Text {
+                                text: m.label;
+                                color: m.selected ? Theme.accent-on : Theme.text;
+                                animate color { duration: Theme.hover-ms; easing: ease-out; }
+                                opacity: m.enabled ? 1.0 : 0.4;
+                                font-size: 12px;
+                                font-weight: m.selected ? 600 : 500;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
                         seg-area := TouchArea {
                             enabled: m.enabled;
@@ -1816,6 +1922,8 @@ export component PopWindow inherits Window {
                 height: 40px;
                 border-radius: 10px;
                 background: link-area.has-hover ? Theme.accent-soft : transparent;
+                animate background { duration: Theme.hover-ms; easing: ease-out; }
+                PressShade { pressed: link-area.pressed; border-radius: 10px; }
                 Text {
                     text: "Privacy settings…";
                     color: Theme.text;
@@ -1903,17 +2011,21 @@ export component PopWindow inherits Window {
                         y: (parent.height - 26px) / 2;
                         width: 26px;
                         height: 26px;
-                        border-radius: 13px;
-                        border-width: 2px;
-                        border-color: lp-card.ink-dim;
-                        background: dots-area.has-hover ? lp-card.ink-dim.with-alpha(0.18) : transparent;
-                        Text {
-                            text: "···";
-                            color: lp-card.ink-dim;
-                            font-size: 12px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        PressBox {
+                            pressed: dots-area.pressed;
+                            border-radius: 13px;
+                            border-width: 2px;
+                            border-color: lp-card.ink-dim;
+                            background: dots-area.has-hover ? lp-card.ink-dim.with-alpha(0.18) : transparent;
+                            animate background { duration: Theme.hover-ms; easing: ease-out; }
+                            Text {
+                                text: "···";
+                                color: lp-card.ink-dim;
+                                font-size: 12px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
                         dots-area := TouchArea { clicked => { root.launchpad-menu-open = !root.launchpad-menu-open; } }
                     }
@@ -1958,16 +2070,22 @@ export component PopWindow inherits Window {
                                     height: parent.height;
                                     vertical-alignment: center;
                                 }
-                                if section.can-more : Text {
-                                    text: section.link;
-                                    color: lp-card.ink-dim;
-                                    font-size: 12px;
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
+                                if section.can-more : Rectangle {
                                     x: parent.width - 120px;
                                     width: 120px;
                                     height: parent.height;
-                                    TouchArea { clicked => { root.launchpad-more(si); } }
+                                    PressBox {
+                                        pressed: more-link-area.pressed;
+                                        Text {
+                                            text: section.link;
+                                            color: more-link-area.has-hover ? lp-card.ink : lp-card.ink-dim;
+                                            animate color { duration: Theme.hover-ms; easing: ease-out; }
+                                            font-size: 12px;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    more-link-area := TouchArea { clicked => { root.launchpad-more(si); } }
                                 }
                             }
                             for tile[ti] in section.tiles : Rectangle {
@@ -1975,7 +2093,8 @@ export component PopWindow inherits Window {
                                 y: 36px + floor(ti / 5) * 104px;
                                 width: parent.width / 5;
                                 height: 104px;
-                                Rectangle {
+                                PressBox {
+                                    pressed: lp-tile-area.pressed;
                                     width: 58px;
                                     height: 58px;
                                     x: (parent.width - self.width) / 2;
@@ -2023,7 +2142,7 @@ export component PopWindow inherits Window {
                                     y: 84px;
                                     height: 12px;
                                 }
-                                TouchArea { clicked => { root.launchpad-tile(si, ti); } }
+                                lp-tile-area := TouchArea { clicked => { root.launchpad-tile(si, ti); } }
                             }
                         }
                     }
@@ -2034,6 +2153,8 @@ export component PopWindow inherits Window {
                                 height: 48px;
                                 border-radius: 12px;
                                 background: i == root.search-selected ? Theme.accent : (lp-row-area.has-hover ? Theme.accent-soft : transparent);
+                                animate background { duration: Theme.hover-ms; easing: ease-out; }
+                                PressShade { pressed: lp-row-area.pressed; border-radius: 12px; }
                                 HorizontalLayout {
                                     padding-left: 10px;
                                     padding-right: 12px;
@@ -2093,6 +2214,8 @@ export component PopWindow inherits Window {
                         height: 38px;
                         border-radius: 10px;
                         background: sp-area.has-hover ? lp-card.ink-dim.with-alpha(0.15) : transparent;
+                        animate background { duration: Theme.hover-ms; easing: ease-out; }
+                        PressShade { pressed: sp-area.pressed; border-radius: 10px; }
                         Text {
                             text: "Sponsorlu kısayollar";
                             color: lp-card.ink;
@@ -2128,6 +2251,8 @@ export component PopWindow inherits Window {
                         height: 38px;
                         border-radius: 10px;
                         background: set-area.has-hover ? lp-card.ink-dim.with-alpha(0.15) : transparent;
+                        animate background { duration: Theme.hover-ms; easing: ease-out; }
+                        PressShade { pressed: set-area.pressed; border-radius: 10px; }
                         Text {
                             text: "Ayarlar…";
                             color: lp-card.ink;
@@ -2166,6 +2291,8 @@ export component PopWindow inherits Window {
                         height: row.separator ? 13px : 34px;
                         border-radius: 10px;
                         background: (menu-area.has-hover && row.enabled && !row.separator) ? Theme.accent-soft : transparent;
+                        animate background { duration: Theme.hover-ms; easing: ease-out; }
+                        PressShade { pressed: menu-area.pressed; live: row.enabled && !row.separator; border-radius: 10px; }
                         border-width: (i == root.menu-selected) ? 1px : 0px;
                         border-color: Theme.accent-ring;
                         if row.separator : Rectangle {
@@ -2648,16 +2775,20 @@ export component ShellWindow inherits Window {
                         y: (parent.height - self.height) / 2;
                         width: 22px;
                         height: 22px;
-                        border-radius: 11px;
-                        background: key-area.has-hover ? Theme.accent : transparent;
-                        Image {
-                            source: @image-url("icons/key.svg");
-                            colorize: key-area.has-hover ? Theme.accent-on : Theme.text-secondary;
-                            image-fit: contain;
-                            width: 13px;
-                            height: 13px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
+                        PressBox {
+                            pressed: key-area.pressed;
+                            border-radius: 11px;
+                            background: key-area.has-hover ? Theme.accent : transparent;
+                            animate background { duration: Theme.hover-ms; easing: ease-out; }
+                            Image {
+                                source: @image-url("icons/key.svg");
+                                colorize: key-area.has-hover ? Theme.accent-on : Theme.text-secondary;
+                                image-fit: contain;
+                                width: 13px;
+                                height: 13px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
                         }
                         key-area := TouchArea { clicked => { root.show-logins(); } }
                     }
@@ -2885,15 +3016,19 @@ export component ShellWindow inherits Window {
                 y: 5px;
                 width: 62px;
                 height: 28px;
-                border-radius: 14px;
-                background: restart-area.has-hover ? Theme.accent : Theme.accent-soft;
-                Text {
-                    text: "Restart";
-                    color: Theme.text;
-                    font-size: 12px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                PressBox {
+                    pressed: restart-area.pressed;
+                    border-radius: 14px;
+                    background: restart-area.has-hover ? Theme.accent : Theme.accent-soft;
+                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                    Text {
+                        text: "Restart";
+                        color: Theme.text;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
                 restart-area := TouchArea { clicked => { root.update-restart(); } }
             }
@@ -2902,14 +3037,18 @@ export component ShellWindow inherits Window {
                 y: 5px;
                 width: 44px;
                 height: 28px;
-                border-radius: 14px;
-                background: later-area.has-hover ? Theme.accent-soft : transparent;
-                Text {
-                    text: "Later";
-                    color: Theme.text-secondary;
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                PressBox {
+                    pressed: later-area.pressed;
+                    border-radius: 14px;
+                    background: later-area.has-hover ? Theme.accent-soft : transparent;
+                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                    Text {
+                        text: "Later";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
                 later-area := TouchArea { clicked => { root.update-later(); } }
             }
@@ -2933,17 +3072,22 @@ export component ShellWindow inherits Window {
                 y: (parent.height - self.height) / 2;
                 width: 28px;
                 height: 28px;
-                border-radius: 14px;
-                background: (root.can-bookmark && star-area.has-hover) ? Theme.accent-soft : transparent;
-                Image {
-                    source: root.bookmarked ? @image-url("icons/star-fill.svg") : @image-url("icons/star.svg");
-                    colorize: root.bookmarked ? Theme.accent : Theme.text;
-                    opacity: root.can-bookmark ? 1.0 : 0.35;
-                    image-fit: contain;
-                    width: 15px;
-                    height: 15px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
+                PressBox {
+                    pressed: star-area.pressed;
+                    live: star-area.enabled;
+                    border-radius: 14px;
+                    background: (root.can-bookmark && star-area.has-hover) ? Theme.accent-soft : transparent;
+                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                    Image {
+                        source: root.bookmarked ? @image-url("icons/star-fill.svg") : @image-url("icons/star.svg");
+                        colorize: root.bookmarked ? Theme.accent : Theme.text;
+                        opacity: root.can-bookmark ? 1.0 : 0.35;
+                        image-fit: contain;
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
                 }
                 star-area := TouchArea {
                     enabled: root.can-bookmark;
@@ -2957,15 +3101,19 @@ export component ShellWindow inherits Window {
                 y: 8px;
                 width: 36px;
                 height: 22px;
-                border-radius: 11px;
-                background: badge-area.has-hover ? Theme.accent : Theme.accent-soft;
-                Text {
-                    text: "\{root.zoom-percent} %";
-                    color: badge-area.has-hover ? Theme.accent-on : Theme.text;
-                    font-size: 10px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                PressBox {
+                    pressed: badge-area.pressed;
+                    border-radius: 11px;
+                    background: badge-area.has-hover ? Theme.accent : Theme.accent-soft;
+                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                    Text {
+                        text: "\{root.zoom-percent} %";
+                        color: badge-area.has-hover ? Theme.accent-on : Theme.text;
+                        font-size: 10px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
                 badge-area := TouchArea { clicked => { root.zoom-reset(); } }
             }
@@ -2976,16 +3124,20 @@ export component ShellWindow inherits Window {
                 y: (parent.height - self.height) / 2;
                 width: 28px;
                 height: 28px;
-                border-radius: 14px;
-                background: shield-area.has-hover ? Theme.accent-soft : transparent;
-                Image {
-                    source: @image-url("icons/shield.svg");
-                    colorize: Theme.text;
-                    image-fit: contain;
-                    width: 15px;
-                    height: 15px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
+                PressBox {
+                    pressed: shield-area.pressed;
+                    border-radius: 14px;
+                    background: shield-area.has-hover ? Theme.accent-soft : transparent;
+                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                    Image {
+                        source: @image-url("icons/shield.svg");
+                        colorize: Theme.text;
+                        image-fit: contain;
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
                 }
                 shield-area := TouchArea { clicked => { root.show-shield(); } }
             }
@@ -2996,16 +3148,20 @@ export component ShellWindow inherits Window {
                 y: (parent.height - self.height) / 2;
                 width: 28px;
                 height: 28px;
-                border-radius: 14px;
-                background: private-area.has-hover ? Theme.accent-soft : transparent;
-                Image {
-                    source: @image-url("icons/private.svg");
-                    colorize: Theme.text;
-                    image-fit: contain;
-                    width: 15px;
-                    height: 15px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
+                PressBox {
+                    pressed: private-area.pressed;
+                    border-radius: 14px;
+                    background: private-area.has-hover ? Theme.accent-soft : transparent;
+                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                    Image {
+                        source: @image-url("icons/private.svg");
+                        colorize: Theme.text;
+                        image-fit: contain;
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
                 }
                 private-area := TouchArea { clicked => { root.new-private-window(); } }
             }
@@ -3018,47 +3174,51 @@ export component ShellWindow inherits Window {
                 y: (parent.height - self.height) / 2;
                 width: 28px;
                 height: 28px;
-                border-radius: 14px;
-                background: dl-area.has-hover ? Theme.accent-soft : transparent;
-                Image {
-                    source: @image-url("icons/download.svg");
-                    colorize: Theme.text;
-                    image-fit: contain;
-                    width: 19px;
-                    height: 19px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                }
-                if root.download-ring != 0 : Rectangle {
-                    x: 1px;
-                    y: 1px;
-                    width: 26px;
-                    height: 26px;
-                    border-radius: 13px;
-                    border-width: 2px;
-                    border-color: Theme.text.with-alpha(0.18);
-                }
-                if root.download-ring == 1 : Path {
-                    x: 1px;
-                    y: 1px;
-                    width: 26px;
-                    height: 26px;
-                    viewbox-width: 26;
-                    viewbox-height: 26;
-                    commands: root.download-path;
-                    stroke: Theme.accent;
-                    stroke-width: 2px;
-                    stroke-line-cap: round;
-                }
-                if root.download-ring == 2 : Image {
-                    source: @image-url("icons/ring-arc.svg");
-                    colorize: Theme.accent;
-                    image-fit: contain;
-                    x: 1px;
-                    y: 1px;
-                    width: 26px;
-                    height: 26px;
-                    transform-rotation: Theme.reduce-motion ? 0deg : 360deg * Math.mod(animation-tick() / 1s, 1.0);
+                PressBox {
+                    pressed: dl-area.pressed;
+                    border-radius: 14px;
+                    background: dl-area.has-hover ? Theme.accent-soft : transparent;
+                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                    Image {
+                        source: @image-url("icons/download.svg");
+                        colorize: Theme.text;
+                        image-fit: contain;
+                        width: 19px;
+                        height: 19px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    if root.download-ring != 0 : Rectangle {
+                        x: 1px;
+                        y: 1px;
+                        width: 26px;
+                        height: 26px;
+                        border-radius: 13px;
+                        border-width: 2px;
+                        border-color: Theme.text.with-alpha(0.18);
+                    }
+                    if root.download-ring == 1 : Path {
+                        x: 1px;
+                        y: 1px;
+                        width: 26px;
+                        height: 26px;
+                        viewbox-width: 26;
+                        viewbox-height: 26;
+                        commands: root.download-path;
+                        stroke: Theme.accent;
+                        stroke-width: 2px;
+                        stroke-line-cap: round;
+                    }
+                    if root.download-ring == 2 : Image {
+                        source: @image-url("icons/ring-arc.svg");
+                        colorize: Theme.accent;
+                        image-fit: contain;
+                        x: 1px;
+                        y: 1px;
+                        width: 26px;
+                        height: 26px;
+                        transform-rotation: Theme.reduce-motion ? 0deg : 360deg * Math.mod(animation-tick() / 1s, 1.0);
+                    }
                 }
                 dl-area := TouchArea { clicked => { root.toggle-downloads(); } }
             }
@@ -3067,16 +3227,20 @@ export component ShellWindow inherits Window {
                 y: (parent.height - self.height) / 2;
                 width: 28px;
                 height: 28px;
-                border-radius: 14px;
-                background: dots-area.has-hover ? Theme.accent-soft : transparent;
-                Image {
-                    source: @image-url("icons/dots.svg");
-                    colorize: Theme.text;
-                    image-fit: contain;
-                    width: 15px;
-                    height: 15px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
+                PressBox {
+                    pressed: dots-area.pressed;
+                    border-radius: 14px;
+                    background: dots-area.has-hover ? Theme.accent-soft : transparent;
+                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                    Image {
+                        source: @image-url("icons/dots.svg");
+                        colorize: Theme.text;
+                        image-fit: contain;
+                        width: 15px;
+                        height: 15px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
                 }
                 dots-area := TouchArea { clicked => { root.show-import-menu(); } }
             }

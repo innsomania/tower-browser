@@ -211,6 +211,8 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-19: ADB7 done: the Launchpad that opened over a blank tab closes when that tab gets a page (test windows navigate after creation); 7 checks passed. Next: ADB8 real-use check.
 - 2026-11-19: ADB8 done: logs show YouTube video streaming (qoe stats), no video/image hosts blocked, no panics, Launchpad no longer covers the page; screenshots black (windows off screen, app not activated). ima3.js still a hard block. New build installed in /Applications. AN track approved ("evet"). Next: AN1.
 - 2026-11-19: AN1 done: tiles grow in and shrink out with a spring, a dragged tile follows the pointer with a lift; reorder slide is still instant; 7 checks passed. User added AN2b (every button's behaviour) and the QA everyday-use sweep ("Evet aq"). Next: QA1 report, AN2b.
+- 2026-11-19: QA1 done: 15/15 sites render, no crashes, no Launchpad over pages. QA2 ranked list: CNN partial render (first-party script blocks), Twitch #4000, black page area while the window is in the background, YouTube empty home feed (maybe normal); Reddit reCAPTCHA wall (0 blocks, not ours). Split into QA3a-QA3d. Next: AN2b review, then QA3a.
+- 2026-11-19: AN2b done: shared PressBox/PressShade (press.slint); every shell and settings clickable has animated hover, press scale 0.94 or shade, spring release, disabled look; focus ring only on text fields; first worker run was interrupted and resumed; 7 checks passed. Next: QA3a.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -330,13 +332,17 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - [ ] AN3. Thin page-load progress bar fed by CEF loading progress (check: 7 checks) — worker: heavy
 - [ ] AN4. Two-finger swipe back/forward with an arrow indicator (check: 7 checks) — worker: heavy
 - [ ] AN5. Pinch-to-zoom on the page, smooth scrolling check (check: 7 checks) — worker: focused
-- [ ] AN2b. Every button and clickable in the shell: hover, press (scale ~0.94 + darken), release spring, focus ring, disabled look, one shared component; audit list of every clickable and its state (user: "buton davranislari animayonalri , yani hersey") (check: 7 checks + audit list) — worker: focused
+- [x] AN2b. Every button and clickable in the shell: hover, press (scale ~0.94 + darken), release spring, focus ring, disabled look, one shared component; audit list of every clickable and its state (user: "buton davranislari animayonalri , yani hersey") (check: 7 checks + audit list) — worker: focused
 - [ ] AN6. Real-use check with screenshots, one release build, install (check: screenshots; user tries gestures) — worker: ui
 
 ## QA: Everyday-use sweep (opened 2026-11-19, user: "halen problemler var", asked which: "hersey"; plan approved: "Evet aq", including bringing the throwaway test window to the front, no clicks or keystrokes)
-- [ ] QA1. Sweep 15 common sites with a throwaway profile: logs, window screenshots, blocked requests, errors (check: report with per-site state) — worker: ui
-- [ ] QA2. Merge findings and user screenshots into one ranked problem list, split into fix tasks (check: list in PLAN.md) — planner
+- [x] QA1. Sweep 15 common sites with a throwaway profile: logs, window screenshots, blocked requests, errors (check: report with per-site state) — worker: ui
+- [x] QA2. Merge findings and user screenshots into one ranked problem list, split into fix tasks (check: list in PLAN.md) — planner
 - [ ] QA3+. One fix task per problem (check: 7 checks), one build and install at the end — worker: per task
+- [ ] QA3a. CNN: first-party scripts (z.cdp-dev.cnn.com zion-web-client, zfh-3.js) blocked, a news box loses its image and "Watch CNN Live" overlaps a headline; find the rule and add an exception (check: 7 checks + cnn real-use screenshot) — worker: focused
+- [ ] QA3b. Twitch home video "Error #4000": tell ad-block (edge.ads.twitch.tv) from missing codec (H.264/proprietary codecs in the CEF build); fix the cause (check: 7 checks + twitch real-use screenshot) — worker: focused
+- [ ] QA3c. Page area draws black while the window is in the background (likely the user's "black page" reports); investigate the CEF view/occlusion path and fix (check: 7 checks + background-window screenshot) — worker: heavy
+- [ ] QA3d. YouTube home shows "Try searching to get started" in a fresh profile; confirm it is YouTube's normal no-history state (compare Chrome fresh profile) or a blocked request (generate_204) (check: report, fix only if Oxira's fault) — worker: ui
 
 ## Notes
 - The cef crate 156.2.0 uses a macro-based API (`wrap_load_handler!`, `wrap_life_span_handler!`, `wrap_client!`, etc.) for handler implementations. Task 34 requires rewriting handlers using these macros.

@@ -6,6 +6,7 @@
 // Reduce Motion nothing animates.
 
 import { Theme } from "theme.slint";
+import { PressBox, PressShade } from "press.slint";
 import { ScrollView } from "std-widgets.slint";
 
 // One choice of a segmented control, a select, a card, a swatch or a sidebar entry. `color` and
@@ -40,18 +41,23 @@ component Btn inherits Rectangle {
     callback clicked();
     height: 30px;
     width: btn-text.preferred-width + 28px;
-    border-radius: 15px;
     opacity: root.enabled ? 1.0 : 0.4;
-    background: root.strong ? (btn-area.has-hover && root.enabled ? Theme.accent.with-alpha(0.85) : Theme.accent) : (btn-area.has-hover && root.enabled ? Theme.accent-soft.with-alpha(0.5) : Theme.accent-soft);
-    btn-text := Text {
-        text: root.label;
-        color: root.strong ? Theme.accent-on : (root.danger ? #ff6b61 : Theme.text);
-        font-size: 12px;
-        font-weight: root.strong ? 600 : 500;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        x: 14px;
-        height: parent.height;
+    PressBox {
+        pressed: btn-area.pressed;
+        live: root.enabled;
+        border-radius: 15px;
+        background: root.strong ? (btn-area.has-hover && root.enabled ? Theme.accent.with-alpha(0.85) : Theme.accent) : (btn-area.has-hover && root.enabled ? Theme.accent-soft.with-alpha(0.5) : Theme.accent-soft);
+        animate background { duration: Theme.hover-ms; easing: ease-out; }
+        btn-text := Text {
+            text: root.label;
+            color: root.strong ? Theme.accent-on : (root.danger ? #ff6b61 : Theme.text);
+            font-size: 12px;
+            font-weight: root.strong ? 600 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            x: 14px;
+            height: parent.height;
+        }
     }
     btn-area := TouchArea {
         enabled: root.enabled;
@@ -64,18 +70,22 @@ component Toggle inherits Rectangle {
     callback toggled();
     width: 40px;
     height: 24px;
-    border-radius: 12px;
-    background: root.on ? Theme.accent : Theme.divider;
-    Rectangle {
-        y: 2px;
-        x: root.on ? 18px : 2px;
-        width: 20px;
-        height: 20px;
-        border-radius: 10px;
-        background: root.on ? Theme.accent-on : #ffffff;
-        animate x { duration: Theme.toggle-ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    PressBox {
+        pressed: tg-area.pressed;
+        border-radius: 12px;
+        background: root.on ? Theme.accent : Theme.divider;
+        animate background { duration: Theme.hover-ms; easing: ease-out; }
+        Rectangle {
+            y: 2px;
+            x: root.on ? 18px : 2px;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: root.on ? Theme.accent-on : #ffffff;
+            animate x { duration: Theme.toggle-ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        }
     }
-    TouchArea { clicked => { root.toggled(); } }
+    tg-area := TouchArea { clicked => { root.toggled(); } }
 }
 
 // A segmented control: the chosen entry has the accent fill.
@@ -95,6 +105,8 @@ component Seg inherits Rectangle {
             width: seg-text.preferred-width + 24px;
             border-radius: 7px;
             background: c.on ? Theme.accent : (seg-area.has-hover ? Theme.accent-soft : transparent);
+            animate background { duration: Theme.hover-ms; easing: ease-out; }
+            PressShade { pressed: seg-area.pressed; border-radius: 7px; }
             seg-text := Text {
                 text: c.label;
                 color: c.on ? Theme.accent-on : Theme.text-secondary;
@@ -118,7 +130,8 @@ component Select inherits Rectangle {
     height: 30px;
     min-width: 150px;
     border-radius: 8px;
-    background: Theme.band;
+    background: sel-area.has-hover ? Theme.band.mix(Theme.accent-soft, 0.5) : Theme.band;
+    animate background { duration: Theme.hover-ms; easing: ease-out; }
     border-width: 1px;
     border-color: Theme.divider;
     Text {
@@ -139,7 +152,8 @@ component Select inherits Rectangle {
         x: parent.width - 20px;
         height: parent.height;
     }
-    TouchArea { clicked => { sel-pop.show(); } }
+    PressShade { pressed: sel-area.pressed; border-radius: 8px; }
+    sel-area := TouchArea { clicked => { sel-pop.show(); } }
     sel-pop := PopupWindow {
         x: 0px;
         y: root.height + 2px;
@@ -155,6 +169,8 @@ component Select inherits Rectangle {
                     height: 30px;
                     border-radius: 7px;
                     background: c.on ? Theme.accent-soft : (opt-area.has-hover ? Theme.accent-soft.with-alpha(0.5) : transparent);
+                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                    PressShade { pressed: opt-area.pressed; border-radius: 7px; }
                     Text {
                         text: c.label;
                         color: Theme.text;
@@ -189,6 +205,15 @@ component Field inherits Rectangle {
     background: Theme.band;
     border-width: 1px;
     border-color: field-input.has-focus ? Theme.accent-ring : Theme.divider;
+    animate border-color { duration: Theme.hover-ms; easing: ease-out; }
+    // Keyboard focus ring: 2 px accent outline while the input has the focus.
+    Rectangle {
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: Theme.accent;
+        opacity: field-input.has-focus ? 1.0 : 0.0;
+        animate opacity { duration: Theme.hover-ms; easing: ease-out; }
+    }
     field-input := TextInput {
         x: 10px;
         width: parent.width - 20px;
@@ -314,6 +339,8 @@ component ChoiceCard inherits Rectangle {
     background: Theme.glass-solid;
     border-width: root.item.on ? 2px : 1px;
     border-color: root.item.on ? Theme.accent : Theme.divider;
+    animate border-color { duration: Theme.hover-ms; easing: ease-out; }
+    PressShade { pressed: card-area.pressed; border-radius: 12px; }
     VerticalLayout {
         padding: 10px;
         spacing: 4px;
@@ -353,7 +380,7 @@ component ChoiceCard inherits Rectangle {
             wrap: word-wrap;
         }
     }
-    TouchArea { clicked => { root.clicked(); } }
+    card-area := TouchArea { clicked => { root.clicked(); } }
 }
 
 component ChoiceCards inherits Rectangle {
@@ -502,6 +529,8 @@ export component SettingsWindow inherits Window {
                     height: 32px;
                     border-radius: 9px;
                     background: c.on ? Theme.accent-soft : (side-area.has-hover ? Theme.accent-soft.with-alpha(0.4) : transparent);
+                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                    PressShade { pressed: side-area.pressed; border-radius: 9px; }
                     Text {
                         text: c.label;
                         color: Theme.text;
@@ -789,7 +818,12 @@ export component SettingsWindow inherits Window {
                                             background: c.color;
                                             border-width: c.on ? 3px : 1px;
                                             border-color: c.on ? Theme.text : Theme.divider;
-                                            TouchArea { clicked => { root.choose("accent", c.id); } }
+                                            transform-scale: sw-area.pressed && !Theme.reduce-motion ? 0.88 : 1.0;
+                                            animate transform-scale {
+                                                duration: sw-area.pressed ? 80ms : Theme.spring-ms;
+                                                easing: sw-area.pressed ? ease-out : cubic-bezier(0.34, 1.56, 0.64, 1);
+                                            }
+                                            sw-area := TouchArea { clicked => { root.choose("accent", c.id); } }
                                         }
                                         Btn { label: "Theme default"; enabled: !root.accent-default; clicked => { root.reset-accent(); } }
                                     }
