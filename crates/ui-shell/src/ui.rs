@@ -34,6 +34,10 @@ pub const PRIVATE_MARKER_SPACE: f64 = 76.0;
 /// wrong panel.
 const SEARCH_SEQ_OFFSET: u64 = 1 << 31;
 
+/// How long a closed tab's tile lingers (shrinking out) before it leaves the island model:
+/// `Theme.close-ms` (160 ms) plus a little room.
+const CLOSE_LINGER: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// Handle to the shell: owns the window, the suggestion panel's window, the
 /// history / downloads panel's window and the view-model.
 pub struct Shell {
@@ -2739,6 +2743,127 @@ fn drag_steps(dx: f32) -> i32 {
     steps
 }
 
+/// What identifies a tile across renders: its site letter and color (the tile model has no
+/// other stable key). The "+N" tile has one fixed key.
+fn tile_key(t: &TileItem) -> String {
+    if t.overflow {
+        return "+".to_string();
+    }
+    format!(
+        "{}#{:02x}{:02x}{:02x}",
+        t.letter,
+        t.tile_color.red(),
+        t.tile_color.green(),
+        t.tile_color.blue()
+    )
+}
+
+/// The island model's next rows (`true`: a new element is inserted there, else the row at that
+/// position is updated) and the keys of the tiles that started closing now.
+struct Merged {
+    rows: Vec<(TileItem, bool)>,
+    closed: Vec<String>,
+}
+
+/// Merges the tiles the view-model wants with the rows the island model holds now. A tile that
+/// is gone from `wanted` stays as a `closing` row (not clickable; `drop_closed` removes it after
+/// its shrink-out), a tile that is new is flagged `fresh` (it grows in), and a tile whose site
+/// just changed in place (one gone, one new) is updated without an animation. `animate: false`
+/// (Reduce Motion) drops closing rows at once and never flags `fresh`. The first fill (empty
+/// `old`) is not animated.
+fn merge_tiles(old: &[TileItem], wanted: Vec<TileItem>, animate: bool) -> Merged {
+    let old_keys: Vec<String> = old.iter().map(tile_key).collect();
+    let new_keys: Vec<String> = wanted.iter().map(tile_key).collect();
+    // Old row (live only) -> wanted row, by key first.
+    let mut origin: Vec<Option<usize>> = vec![None; wanted.len()];
+    let mut taken = vec![false; old.len()];
+    for (w, key) in new_keys.iter().enumerate() {
+        let hit = (0..old.len()).find(|&o| !taken[o] && !old[o].closing && old_keys[o] == *key);
+        if let Some(o) = hit {
+            taken[o] = true;
+            origin[w] = Some(o);
+        }
+    }
+    // Unmatched ones that are not "+N": pair in order (a site change in place).
+    let free_old: Vec<usize> = (0..old.len())
+        .filter(|&o| !taken[o] && !old[o].closing && !old[o].overflow)
+        .collect();
+    let free_new: Vec<usize> = (0..wanted.len())
+        .filter(|&w| origin[w].is_none() && !wanted[w].overflow)
+        .collect();
+    for (&o, &w) in free_old.iter().zip(&free_new) {
+        taken[o] = true;
+        origin[w] = Some(o);
+    }
+    let first_fill = old.is_empty();
+    let mut front: Vec<TileItem> = Vec::new();
+    let mut after: Vec<Vec<TileItem>> = vec![Vec::new(); wanted.len()];
+    let mut closed = Vec::new();
+    let mut anchor: Option<usize> = None;
+    let mut placed_at = vec![None; old.len()];
+    for (w, o) in origin.iter().enumerate() {
+        if let Some(o) = o {
+            placed_at[*o] = Some(w);
+        }
+    }
+    for (o, row) in old.iter().enumerate() {
+        if let Some(w) = placed_at[o] {
+            anchor = Some(w);
+            continue;
+        }
+        let keep = if row.closing {
+            Some(row.clone())
+        } else if row.overflow {
+            None
+        } else {
+            closed.push(old_keys[o].clone());
+            let mut gone = row.clone();
+            gone.closing = true;
+            gone.active = false;
+            gone.fresh = false;
+            gone.group = -1;
+            Some(gone)
+        };
+        if let (Some(keep), true) = (keep, animate) {
+            match anchor {
+                Some(w) => after[w].push(keep),
+                None => front.push(keep),
+            }
+        }
+    }
+    if !animate {
+        closed.clear();
+    }
+    let mut rows: Vec<(TileItem, bool)> = front.into_iter().map(|r| (r, false)).collect();
+    for (w, mut item) in wanted.into_iter().enumerate() {
+        let is_new = origin[w].is_none();
+        item.fresh = is_new && animate && !first_fill && !item.overflow;
+        rows.push((item, is_new));
+        rows.extend(after[w].drain(..).map(|r| (r, false)));
+    }
+    Merged { rows, closed }
+}
+
+/// Removes the closing rows with these keys from the island model (their shrink-out is over).
+fn drop_closed(tiles: &VecModel<TileItem>, keys: &[String]) {
+    for i in (0..tiles.row_count()).rev() {
+        if let Some(row) = tiles.row_data(i)
+            && row.closing
+            && keys.contains(&tile_key(&row))
+        {
+            tiles.remove(i);
+        }
+    }
+}
+
+/// Model position of the active tile, -1 when none (a closing row is never active).
+fn active_index(tiles: &VecModel<TileItem>) -> i32 {
+    (0..tiles.row_count())
+        .find(|&i| tiles.row_data(i).is_some_and(|t| t.active && !t.closing))
+        .and_then(|i| i32::try_from(i).ok())
+        .unwrap_or(-1)
+}
+
 /// Copies view-model state into the Slint properties. The tile model is
 /// updated row by row, so a tile that stays keeps its element (and its
 /// running animation) instead of being rebuilt.
@@ -2766,6 +2891,8 @@ fn render(
         overflow: t.overflow,
         title_max: t.title_max,
         muted: t.muted,
+        fresh: false,
+        closing: false,
     };
     let wanted: Vec<TileItem> = vm
         .island_tiles(ui.get_row_available())
@@ -2775,12 +2902,16 @@ fn render(
     let pins: Vec<TileItem> = vm.pill_tiles().into_iter().map(&mut item).collect();
     cache.images.retain(|k, _| used.contains(k));
     drop(cache);
-    let active = wanted.iter().position(|t| t.active);
-    while tiles.row_count() > wanted.len() {
-        tiles.remove(tiles.row_count() - 1);
-    }
-    for (i, item) in wanted.into_iter().enumerate() {
-        if i < tiles.row_count() {
+    let animate = !ui.global::<Theme>().get_reduce_motion();
+    let old: Vec<TileItem> = (0..tiles.row_count())
+        .filter_map(|i| tiles.row_data(i))
+        .collect();
+    let merged = merge_tiles(&old, wanted, animate);
+    let rows_len = merged.rows.len();
+    for (i, (item, is_new)) in merged.rows.into_iter().enumerate() {
+        if is_new {
+            tiles.insert(i, item);
+        } else if i < tiles.row_count() {
             if tiles.row_data(i).as_ref() != Some(&item) {
                 tiles.set_row_data(i, item);
             }
@@ -2788,6 +2919,22 @@ fn render(
             tiles.push(item);
         }
     }
+    for i in (rows_len..tiles.row_count()).rev() {
+        tiles.remove(i);
+    }
+    if !merged.closed.is_empty() {
+        let weak = ui.as_weak();
+        let keys = merged.closed;
+        slint::Timer::single_shot(CLOSE_LINGER, move || {
+            if let Some(ui) = weak.upgrade()
+                && let Some(model) = ui.get_tiles().as_any().downcast_ref::<VecModel<TileItem>>()
+            {
+                drop_closed(model, &keys);
+                ui.set_active_index(active_index(model));
+            }
+        });
+    }
+    let active = Some(active_index(tiles)).filter(|i| *i >= 0);
     // The pinned pill's icons: the model is created with the window and
     // updated in place like the tiles.
     if let Some(model) = ui.get_pins().as_any().downcast_ref::<VecModel<TileItem>>() {
@@ -2804,7 +2951,7 @@ fn render(
             }
         }
     }
-    ui.set_active_index(active.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
+    ui.set_active_index(active.unwrap_or(-1));
     ui.set_editing(vm.is_editing());
     ui.set_can_back(vm.can_go_back());
     ui.set_can_forward(vm.can_go_forward());
@@ -2824,5 +2971,100 @@ fn render(
     ui.set_menu_muted(menu.is_some_and(|m| m.muted));
     if ui.get_address().as_str() != vm.address() {
         ui.set_address(SharedString::from(vm.address()));
+    }
+}
+
+#[cfg(test)]
+mod tile_animation_tests {
+    use super::*;
+
+    fn tile(letter: &str, active: bool) -> TileItem {
+        TileItem {
+            letter: SharedString::from(letter),
+            tile_color: slint::Color::from_rgb_u8(10, 20, 30),
+            active,
+            group: 0,
+            ..TileItem::default()
+        }
+    }
+
+    fn rows(m: &Merged) -> Vec<(String, bool, bool, bool)> {
+        m.rows
+            .iter()
+            .map(|(t, new)| (t.letter.to_string(), t.closing, t.fresh, *new))
+            .collect()
+    }
+
+    #[test]
+    fn first_fill_is_not_animated() {
+        let m = merge_tiles(&[], vec![tile("A", true), tile("B", false)], true);
+        assert!(m.rows.iter().all(|(t, _)| !t.fresh && !t.closing));
+        assert!(m.closed.is_empty());
+    }
+
+    #[test]
+    fn new_tile_grows_in() {
+        let old = vec![tile("A", true)];
+        let m = merge_tiles(&old, vec![tile("A", false), tile("B", true)], true);
+        assert_eq!(
+            rows(&m),
+            vec![
+                ("A".into(), false, false, false),
+                ("B".into(), false, true, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn closed_tile_lingers_not_clickable_then_is_dropped() {
+        let old = vec![tile("A", false), tile("B", true), tile("C", false)];
+        let m = merge_tiles(&old, vec![tile("A", true), tile("C", false)], true);
+        assert_eq!(
+            rows(&m),
+            vec![
+                ("A".into(), false, false, false),
+                ("B".into(), true, false, false),
+                ("C".into(), false, false, false)
+            ]
+        );
+        let gone = &m.rows[1].0;
+        assert!(!gone.active && gone.group == -1, "not clickable");
+        assert_eq!(m.closed.len(), 1);
+        // The next render keeps the closing row untouched and does not close it twice.
+        let model: Vec<TileItem> = m.rows.iter().map(|(t, _)| t.clone()).collect();
+        let again = merge_tiles(&model, vec![tile("A", true), tile("C", false)], true);
+        assert!(again.closed.is_empty());
+        assert!(again.rows[1].0.closing);
+        // The timer removes it.
+        let vm = VecModel::from(model);
+        drop_closed(&vm, &m.closed);
+        assert_eq!(vm.row_count(), 2);
+        assert_eq!(active_index(&vm), 0);
+    }
+
+    #[test]
+    fn site_change_in_place_is_not_animated() {
+        let old = vec![tile("A", true)];
+        let m = merge_tiles(&old, vec![tile("G", true)], true);
+        assert_eq!(rows(&m), vec![("G".into(), false, false, false)]);
+        assert!(m.closed.is_empty());
+    }
+
+    #[test]
+    fn reorder_keeps_all_tiles() {
+        let old = vec![tile("A", true), tile("B", false)];
+        let m = merge_tiles(&old, vec![tile("B", false), tile("A", true)], true);
+        assert!(m.rows.iter().all(|(t, n)| !t.closing && !t.fresh && !n));
+        assert!(m.closed.is_empty());
+    }
+
+    #[test]
+    fn reduce_motion_drops_closing_rows_at_once() {
+        let old = vec![tile("A", false), tile("B", true)];
+        let m = merge_tiles(&old, vec![tile("A", true), tile("C", false)], false);
+        assert!(m.rows.iter().all(|(t, _)| !t.closing && !t.fresh));
+        let gone = merge_tiles(&old, vec![tile("A", true)], false);
+        assert_eq!(gone.rows.len(), 1);
+        assert!(gone.closed.is_empty());
     }
 }

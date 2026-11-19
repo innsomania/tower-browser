@@ -31,6 +31,10 @@ export struct TileItem {
     has-icon: bool,
     // Speaker-off badge: shown when a tab of the tile (or pill icon) is muted.
     muted: bool,
+    // Island animation: a tile that grows in (set only on a new element), and a tile whose tab is
+    // already closed but whose picture still shrinks out (src/ui.rs; not clickable).
+    fresh: bool,
+    closing: bool,
 }
 
 // One row of the suggestion panel (`SuggestWindow`). `kind`: 0 go to address,
@@ -198,6 +202,38 @@ component TileEntry inherits Rectangle {
     callback context();
     callback drag(length);
     callback toggle-mute();
+    // Appear / close animation (spring feel): `fresh` tiles grow in from nothing, a `closing`
+    // tile (the tab is already closed; only its picture lingers, src/ui.rs) shrinks and fades
+    // out before the others slide into its place. `grow` drives the width (no overshoot, the
+    // island must not wobble), `pop` the scale and opacity (spring overshoot).
+    property <bool> entered: !root.item.fresh;
+    property <float> grow: root.entered && !root.item.closing ? 1.0 : 0.0;
+    property <float> pop: root.entered && !root.item.closing ? 1.0 : 0.0;
+    animate grow {
+        duration: root.item.closing ? Theme.close-ms : Theme.spring-ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    animate pop {
+        duration: root.item.closing ? Theme.close-ms : Theme.spring-ms;
+        easing: root.item.closing ? ease-in : cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    // Reorder: while the left button is held (moved >= 6 px) the tile follows the pointer.
+    property <bool> dragging: false;
+    property <length> drag-dx: 0px;
+    animate drag-dx {
+        duration: root.dragging ? 0ms : Theme.spring-ms;
+        easing: cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+    property <float> lift: root.dragging ? 1.05 : 1.0;
+    animate lift {
+        duration: Theme.hover-ms;
+        easing: ease-out;
+    }
+    init => {
+        // Read once so a fresh tile starts at 0 before `entered` turns on.
+        if (root.grow > 2.0) { root.entered = false; }
+        root.entered = true;
+    }
     // Room always kept for the close button at the right end of the title
     // (16 px button plus 4 px gap), so the island does not jump on hover.
     property <length> close-w: 20px;
@@ -213,10 +249,21 @@ component TileEntry inherits Rectangle {
         duration: Theme.island-ms;
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
     }
-    // 24 px icon plus 5 px for the badge that sticks out at its top-right.
-    width: root.item.overflow ? 30px : 29px + root.slot-w;
+    // 24 px icon plus 5 px for the badge that sticks out at its top-right, plus the 10 px gap
+    // to the next tile (the gap is part of the tile so a closing tile takes it along).
+    property <length> body-w: root.item.overflow ? 30px : 29px + root.slot-w;
+    width: (root.body-w + 10px) * clamp(root.grow, 0.0, 1.0);
     height: 38px;
-    clip: true;
+    clip: !root.dragging;
+    z: root.dragging ? 10 : 0;
+
+    body := Rectangle {
+        x: root.drag-dx;
+        y: 0px;
+        width: root.body-w;
+        height: root.height;
+        opacity: clamp(root.pop, 0.0, 1.0);
+        transform-scale: (0.6 + 0.4 * clamp(root.pop, 0.0, 1.2)) * root.lift;
 
     // The "+N" tile: the groups that did not fit. A click opens the group list
     // with them (like a group tile opens the list of its tabs).
@@ -250,6 +297,9 @@ component TileEntry inherits Rectangle {
         fill: root.item.tile-color;
         icon: root.item.icon;
         has-icon: root.item.has-icon;
+        drop-shadow-blur: root.dragging ? 12px : 0px;
+        drop-shadow-color: #00000080;
+        drop-shadow-offset-y: 4px;
     }
     if root.item.badge >= 2 : Rectangle {
         x: 29px - self.width;
@@ -272,18 +322,37 @@ component TileEntry inherits Rectangle {
         y: 0px;
         width: root.item.overflow ? 30px : 29px;
         height: root.height;
+        enabled: !root.item.closing;
+        // Pointer x in window space, so it does not change while the tile follows the pointer.
+        property <length> abs-x: self.absolute-position.x + self.mouse-x;
         property <length> press-x;
+        property <bool> left-held: false;
         property <bool> was-dragged: false;
+        moved => {
+            if (self.left-held && !root.item.overflow && abs(self.abs-x - self.press-x) >= 6px) {
+                root.dragging = true;
+                root.drag-dx = self.abs-x - self.press-x;
+            }
+        }
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
-                self.press-x = self.mouse-x;
+                self.press-x = self.abs-x;
+                self.left-held = true;
                 self.was-dragged = false;
             } else if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
                 if (!root.item.overflow) { root.context(); }
             } else if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
-                if (!root.item.overflow && abs(self.mouse-x - self.press-x) >= 20px) {
+                self.left-held = false;
+                if (!root.item.overflow && abs(self.abs-x - self.press-x) >= 20px) {
                     self.was-dragged = true;
-                    root.drag(self.mouse-x - self.press-x);
+                    // The model reorders at once: drop the offset without a spring-back.
+                    root.drag-dx = 0px;
+                    root.dragging = false;
+                    root.drag(self.abs-x - self.press-x);
+                } else {
+                    // Not far enough to move: the tile springs back.
+                    root.dragging = false;
+                    root.drag-dx = 0px;
                 }
             }
         }
@@ -312,7 +381,7 @@ component TileEntry inherits Rectangle {
             x: 3px;
             y: 3px;
         }
-        speaker-area := TouchArea { clicked => { root.toggle-mute(); } }
+        speaker-area := TouchArea { enabled: !root.item.closing; clicked => { root.toggle-mute(); } }
     }
     Text {
         x: 32px;
@@ -345,7 +414,7 @@ component TileEntry inherits Rectangle {
         y: 0px;
         width: root.slot-w;
         height: root.height;
-        enabled: root.item.active && !root.editing;
+        enabled: root.item.active && !root.editing && !root.item.closing;
         clicked => { root.edit-title(); }
     }
     // Close button: 16 px round hit area at the right end of the active
@@ -372,9 +441,10 @@ component TileEntry inherits Rectangle {
             y: (parent.height - self.height) / 2;
         }
         close-area := TouchArea {
-            enabled: root.item.active && !root.editing;
+            enabled: root.item.active && !root.editing && !root.item.closing;
             clicked => { root.close(); }
         }
+    }
     }
 }
 
@@ -2254,7 +2324,7 @@ export component ShellWindow inherits Window {
     changed pinned-x => { root.layout-changed(); }
     property <length> island-max: max(80px, min(460px, root.width - 2 * (root.left-end + 6px + 10px)));
     property <length> edit-w: root.island-max + 20px;
-    property <length> normal-w: clamp(row.preferred-width + 17px, 38px, root.island-max);
+    property <length> normal-w: clamp(row.preferred-width + 7px, 38px, root.island-max);
     // The find bar takes the island's place and size, like the address field.
     property <float> edit-t: (root.editing || root.finding || root.menu-open) ? 1.0 : 0.0;
     animate edit-t {
@@ -2514,7 +2584,9 @@ export component ShellWindow inherits Window {
                 visible: root.edit-t < 0.99;
                 row := HorizontalLayout {
                     alignment: start;
-                    spacing: 10px;
+                    // The 10 px gap lives inside each tile (see TileEntry), so a closing tile
+                    // takes its gap along.
+                    spacing: 0px;
                     for tile in root.tiles : TileEntry {
                         item: tile;
                         editing: root.editing;

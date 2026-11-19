@@ -36,4 +36,10 @@ export global Theme {
     out property <duration> groups-ms: self.reduce-motion ? 120ms : 350ms;
     // Switch knob slide; instant with Reduce Motion.
     out property <duration> toggle-ms: self.reduce-motion ? 0ms : 200ms;
+    // Tab tiles (island): a new tile grows in with a spring overshoot, a closed one shrinks and
+    // fades out; instant with Reduce Motion (src/ui.rs then also drops closing tiles at once).
+    out property <duration> spring-ms: self.reduce-motion ? 0ms : 220ms;
+    out property <duration> close-ms: self.reduce-motion ? 0ms : 160ms;
+    // The spring easing itself, cubic-bezier(0.34, 1.56, 0.64, 1) (an overshoot), is written
+    // inline where it is used (TileEntry): Slint cannot expose an easing property.
 }

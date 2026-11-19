@@ -210,6 +210,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-19: ADB6 done: uBO $redirect rules now answered locally with the stand-in resource (CEF stream handler, CORS header); 7 checks passed. Next: ADB7.
 - 2026-11-19: ADB7 done: the Launchpad that opened over a blank tab closes when that tab gets a page (test windows navigate after creation); 7 checks passed. Next: ADB8 real-use check.
 - 2026-11-19: ADB8 done: logs show YouTube video streaming (qoe stats), no video/image hosts blocked, no panics, Launchpad no longer covers the page; screenshots black (windows off screen, app not activated). ima3.js still a hard block. New build installed in /Applications. AN track approved ("evet"). Next: AN1.
+- 2026-11-19: AN1 done: tiles grow in and shrink out with a spring, a dragged tile follows the pointer with a lift; reorder slide is still instant; 7 checks passed. User added AN2b (every button's behaviour) and the QA everyday-use sweep ("Evet aq"). Next: QA1 report, AN2b.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -324,12 +325,18 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - [x] ADB8. Real-use check YouTube watch/home, CNN; bisect privacy list and scriptlets if still broken (check: page and player visible) — worker: ui
 
 ## AN: Animations and behaviours (opened 2026-11-19, user: "diger bir eksik de animasyonlar davranislar"; picked: tabs, panels and menus, scrolling and gestures, page loading; feel like Arc; plan approved: "evet", including the engine-cef change for AN3)
-- [ ] AN1. Tab open/close/reorder animations, spring feel (check: 7 checks) — worker: focused
+- [x] AN1. Tab open/close/reorder animations, spring feel (check: 7 checks) — worker: focused
 - [ ] AN2. Panels, menus, popovers, Launchpad open/close scale+fade (check: 7 checks) — worker: focused
 - [ ] AN3. Thin page-load progress bar fed by CEF loading progress (check: 7 checks) — worker: heavy
 - [ ] AN4. Two-finger swipe back/forward with an arrow indicator (check: 7 checks) — worker: heavy
 - [ ] AN5. Pinch-to-zoom on the page, smooth scrolling check (check: 7 checks) — worker: focused
+- [ ] AN2b. Every button and clickable in the shell: hover, press (scale ~0.94 + darken), release spring, focus ring, disabled look, one shared component; audit list of every clickable and its state (user: "buton davranislari animayonalri , yani hersey") (check: 7 checks + audit list) — worker: focused
 - [ ] AN6. Real-use check with screenshots, one release build, install (check: screenshots; user tries gestures) — worker: ui
+
+## QA: Everyday-use sweep (opened 2026-11-19, user: "halen problemler var", asked which: "hersey"; plan approved: "Evet aq", including bringing the throwaway test window to the front, no clicks or keystrokes)
+- [ ] QA1. Sweep 15 common sites with a throwaway profile: logs, window screenshots, blocked requests, errors (check: report with per-site state) — worker: ui
+- [ ] QA2. Merge findings and user screenshots into one ranked problem list, split into fix tasks (check: list in PLAN.md) — planner
+- [ ] QA3+. One fix task per problem (check: 7 checks), one build and install at the end — worker: per task
 
 ## Notes
 - The cef crate 156.2.0 uses a macro-based API (`wrap_load_handler!`, `wrap_life_span_handler!`, `wrap_client!`, etc.) for handler implementations. Task 34 requires rewriting handlers using these macros.
