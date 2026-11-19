@@ -34,6 +34,11 @@ impl OxiraLoadHandler {
     /// a new nonce. At the start of a load the old nonce is dropped first, so
     /// reports of the previous page are ignored. Nothing is injected without
     /// a policy or for a page that gets no hiding.
+    ///
+    /// Scriptlets: at the start of the load only (never at the end), the
+    /// policy's `injected_script` runs as is in the main frame before the host
+    /// rules, even when there are no hide selectors; same gates as the rules.
+    /// Subframes are not covered yet.
     fn inject_cosmetic(&self, frame: &Frame, url: &Url, finished: bool) {
         if !finished {
             lock(&self.inner.cosmetic_nonces).remove(&self.view);
@@ -47,6 +52,9 @@ impl OxiraLoadHandler {
             lock(&self.inner.cosmetic_nonces).remove(&self.view);
             return;
         };
+        if let Some(script) = cosmetic::scriptlet_script(&hiding, finished) {
+            frame.execute_java_script(Some(&CefString::from(script)), None, 0);
+        }
         if let Some(script) = cosmetic::host_script(&cosmetic::rules(&hiding.hide_selectors)) {
             frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
         }

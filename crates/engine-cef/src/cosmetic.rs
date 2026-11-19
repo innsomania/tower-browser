@@ -17,6 +17,12 @@
 //!   logged), checks the nonce of the view's current load, asks
 //!   `RequestPolicy::generic_hiding` and appends the rules for the returned
 //!   selectors to the same style element.
+//! - **Scriptlets.** The `injected_script` of the policy's answer (uBlock
+//!   Origin style scriptlets, already wrapped in `try/catch` by the engine) is
+//!   run as is, once, at the START of the load in the main frame, before the
+//!   host CSS script and never again at the end of the load. It runs even when
+//!   there are no hide selectors, under the same gates as below. Subframes
+//!   are not covered yet.
 //!
 //! Where it runs: the MAIN frame of `http` and `https` pages in normal,
 //! private and protected views ([`should_inject`]); not for the error page,
@@ -27,7 +33,7 @@
 //! ([`login_bridge::js_literal`]) set with `textContent`, never by plain
 //! string formatting into a script or markup. Nothing here is logged or kept.
 
-use engine_api::Url;
+use engine_api::{CosmeticHiding, Url};
 
 use crate::login_bridge::js_literal;
 
@@ -147,6 +153,16 @@ pub(crate) fn rules<S: AsRef<str>>(selectors: &[S]) -> String {
         css.push_str("{display:none!important}\n");
     }
     css
+}
+
+/// The scriptlet script to run in the main frame, if any: only at the start of
+/// a load (`finished == false`, so it runs once per load) and only when the
+/// policy returned a non-empty script. The text is used as is.
+pub(crate) fn scriptlet_script(hiding: &CosmeticHiding, finished: bool) -> Option<&str> {
+    if finished || hiding.injected_script.is_empty() {
+        return None;
+    }
+    Some(hiding.injected_script.as_str())
 }
 
 /// Script that puts `css` into the page's style element, creating it when it
@@ -415,6 +431,22 @@ mod tests {
         let css = rules(&selectors);
         assert!(css.len() <= MAX_CSS);
         assert!(css.len() > MAX_CSS - 100);
+    }
+
+    #[test]
+    fn the_scriptlet_script_runs_only_at_load_start_when_not_empty() {
+        let hiding = CosmeticHiding {
+            injected_script: "try{a();}catch(e){}".into(),
+            ..CosmeticHiding::default()
+        };
+        assert_eq!(
+            scriptlet_script(&hiding, false),
+            Some("try{a();}catch(e){}")
+        );
+        assert_eq!(scriptlet_script(&hiding, true), None);
+        let empty = CosmeticHiding::default();
+        assert_eq!(scriptlet_script(&empty, false), None);
+        assert_eq!(scriptlet_script(&empty, true), None);
     }
 
     #[test]
