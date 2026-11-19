@@ -59,17 +59,23 @@ pub(crate) fn format_sites(sites: &BTreeMap<String, PrivacyMode>) -> String {
         .join(";")
 }
 
-/// Run one filter update and, when the engine was rebuilt, swap it into `privacy`.
+/// Run one filter update (lists and the scriptlet resource file) and, when the
+/// engine was rebuilt or the resources changed, swap a freshly loaded engine
+/// (resources applied) into `privacy`.
 pub(crate) async fn run_update(
     cache: FilterCache,
     lists: Vec<FilterList>,
+    resources: FilterList,
     privacy: Arc<PrivacyEngine>,
     now_ms: i64,
     force: bool,
 ) -> Result<UpdateReport, AppError> {
     let client = core_filters::http_client().map_err(|e| AppError::Filters(e.to_string()))?;
     let report = cache.update(&client, &lists, now_ms, force).await;
-    if report.engine_rebuilt {
+    let res = cache
+        .update_resources(&client, &resources, now_ms, force)
+        .await;
+    if report.engine_rebuilt || res.changed {
         let loaded = tokio::task::spawn_blocking(move || cache.load_engine())
             .await
             .map_err(|e| AppError::Filters(e.to_string()))?;

@@ -85,5 +85,10 @@ pub fn offline(profile: PathBuf) -> BrowserConfig {
     let mut config = BrowserConfig::new(profile);
     config.filter_auto_update = false;
     config.danger_sources = Vec::new();
+    // Never reach the real network: a closed local port fails at once.
+    config.filter_resources = core_filters::FilterList::new(
+        "ublock-resources",
+        "http://127.0.0.1:1/resources.json".parse().unwrap(),
+    );
     config
 }

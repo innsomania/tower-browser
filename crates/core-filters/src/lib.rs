@@ -15,10 +15,16 @@
 //! in the same directory, then a rename):
 //!
 //! - `<id>.txt`: the list body, exactly as downloaded.
+//! - `ublock-resources.json`: the scriptlet resource file (see
+//!   [`default_resources`]), stored like a list body but with the `.json`
+//!   extension so it is never read as filter rules. Its `.meta` works the same.
 //! - `<id>.meta`: text, one `key=value` line each: `etag`, `last_modified`
 //!   (both omitted when the server sent none) and `fetched_at_ms`.
 //! - `engine.bin`: [`PrivacyEngine::serialize`] output built from every
-//!   `*.txt` file in the directory, in file-name order.
+//!   `*.txt` file in the directory, in file-name order. It carries no scriptlet
+//!   resources; they are applied from the `.json` file after every load or rebuild.
+//!   Lists whose file stem starts with `ublock-` are trusted (may use `trusted-*`
+//!   scriptlets).
 //!
 //! One updater per cache directory is assumed.
 
@@ -50,6 +56,14 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum number of redirects followed.
 const MAX_REDIRECTS: usize = 5;
 const ENGINE_FILE: &str = "engine.bin";
+/// Extension of list bodies.
+const LIST_EXT: &str = "txt";
+/// Extension of the scriptlet resource file.
+const RESOURCES_EXT: &str = "json";
+/// Id of the scriptlet resource file.
+const RESOURCES_ID: &str = "ublock-resources";
+/// File-stem prefix of trusted lists.
+const TRUSTED_PREFIX: &str = "ublock-";
 
 /// Errors from this crate.
 #[derive(Debug, thiserror::Error)]
@@ -100,7 +114,8 @@ impl FilterList {
     }
 }
 
-/// The default lists: `EasyList` and `EasyPrivacy`.
+/// The default lists: `EasyList`, `EasyPrivacy` and the uBlock Origin lists
+/// (filters, privacy, unbreak, quick-fixes). Lists with an `ublock-` id are trusted.
 #[must_use]
 pub fn default_lists() -> Vec<FilterList> {
     [
@@ -109,10 +124,40 @@ pub fn default_lists() -> Vec<FilterList> {
             "easyprivacy",
             "https://easylist.to/easylist/easyprivacy.txt",
         ),
+        (
+            "ublock-filters",
+            "https://ublockorigin.github.io/uAssets/filters/filters.txt",
+        ),
+        (
+            "ublock-privacy",
+            "https://ublockorigin.github.io/uAssets/filters/privacy.txt",
+        ),
+        (
+            "ublock-unbreak",
+            "https://ublockorigin.github.io/uAssets/filters/unbreak.txt",
+        ),
+        (
+            "ublock-quick-fixes",
+            "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
+        ),
     ]
     .into_iter()
     .filter_map(|(id, url)| Some(FilterList::new(id, Url::parse(url).ok()?)))
     .collect()
+}
+
+/// The scriptlet resource file (id `ublock-resources`): MPL-2.0 data derived from
+/// uBlock Origin, downloaded at runtime and never bundled.
+///
+/// # Panics
+/// Never in practice: the URL is a constant that parses.
+#[must_use]
+pub fn default_resources() -> FilterList {
+    FilterList::new(
+        RESOURCES_ID,
+        Url::parse("https://raw.githubusercontent.com/ghostery/adblocker/master/packages/adblocker/assets/ublock-origin/resources.json")
+            .expect("constant URL parses"),
+    )
 }
 
 /// Build the HTTP client used for list downloads: fixed user agent, 30 s timeout,
@@ -142,6 +187,16 @@ pub enum ListOutcome {
     Skipped,
     /// The update failed; the previously cached copy was left untouched.
     Failed(String),
+}
+
+/// Result of [`FilterCache::update_resources`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResourcesReport {
+    /// What happened to the resource file.
+    pub outcome: ListOutcome,
+    /// Whether the body on disk changed (the caller should reload the engine).
+    pub changed: bool,
 }
 
 /// Result of [`FilterCache::update`].
@@ -248,8 +303,8 @@ impl FilterCache {
         }
     }
 
-    fn txt_path(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{id}.txt"))
+    fn body_path(&self, id: &str, ext: &str) -> PathBuf {
+        self.dir.join(format!("{id}.{ext}"))
     }
 
     fn meta_path(&self, id: &str) -> PathBuf {
@@ -257,8 +312,13 @@ impl FilterCache {
     }
 
     /// Cached metadata, only when the body file is readable too.
+    #[cfg(test)]
     fn read_meta(&self, id: &str) -> Option<Meta> {
-        fs::metadata(self.txt_path(id)).ok()?;
+        self.read_meta_ext(id, LIST_EXT)
+    }
+
+    fn read_meta_ext(&self, id: &str, ext: &str) -> Option<Meta> {
+        fs::metadata(self.body_path(id, ext)).ok()?;
         Meta::parse(&fs::read_to_string(self.meta_path(id)).ok()?)
     }
 
@@ -330,6 +390,7 @@ impl FilterCache {
         &self,
         client: &Client,
         list: &FilterList,
+        ext: &str,
         now_ms: i64,
         force: bool,
     ) -> (ListOutcome, bool) {
@@ -339,7 +400,7 @@ impl FilterCache {
                 false,
             );
         }
-        let meta = self.read_meta(&list.id);
+        let meta = self.read_meta_ext(&list.id, ext);
         if let Some(m) = &meta {
             let age = now_ms.saturating_sub(m.fetched_at_ms);
             if !force && (0..UPDATE_INTERVAL_MS).contains(&age) {
@@ -369,7 +430,7 @@ impl FilterCache {
                 etag,
                 last_modified,
             } => {
-                if let Err(e) = write_atomic(&self.txt_path(&list.id), text.as_bytes()) {
+                if let Err(e) = write_atomic(&self.body_path(&list.id, ext), text.as_bytes()) {
                     return (ListOutcome::Failed(e.to_string()), false);
                 }
                 let new_meta = Meta {
@@ -399,7 +460,8 @@ impl FilterCache {
         let mut results = Vec::with_capacity(lists.len());
         let mut changed = false;
         for list in lists {
-            let (outcome, did_change) = self.update_one(client, list, now_ms, force).await;
+            let (outcome, did_change) =
+                self.update_one(client, list, LIST_EXT, now_ms, force).await;
             changed |= did_change;
             results.push((list.id.clone(), outcome));
         }
@@ -438,6 +500,24 @@ impl FilterCache {
         report
     }
 
+    /// Update the scriptlet resource file `res` (stored as `<id>.json`) with the
+    /// same rules as [`FilterCache::update`]: 24 h skip unless `force`, conditional
+    /// headers, size cap, atomic writes, and a failure keeps the old copy. Does not
+    /// touch `engine.bin` (it carries no resources); when `changed` is true the
+    /// caller reloads the engine so the new resources are applied.
+    pub async fn update_resources(
+        &self,
+        client: &Client,
+        res: &FilterList,
+        now_ms: i64,
+        force: bool,
+    ) -> ResourcesReport {
+        let (outcome, changed) = self
+            .update_one(client, res, RESOURCES_EXT, now_ms, force)
+            .await;
+        ResourcesReport { outcome, changed }
+    }
+
     /// Load the engine from the cache without touching the network (offline
     /// fallback). Fast path: `engine.bin`. If it is missing or corrupt, rebuild
     /// from the cached `*.txt` files and rewrite it. `None` when no list is cached.
@@ -446,6 +526,7 @@ impl FilterCache {
         if let Ok(bytes) = fs::read(self.dir.join(ENGINE_FILE))
             && let Ok(engine) = PrivacyEngine::deserialize(&bytes)
         {
+            apply_resources(&self.dir, &engine);
             return Some(engine);
         }
         rebuild_engine_file(&self.dir).ok().flatten()
@@ -461,8 +542,9 @@ enum Fetched {
     },
 }
 
-/// Texts of all `*.txt` files in `dir`, in file-name order. Unreadable files are skipped.
-fn cached_texts(dir: &Path) -> Vec<String> {
+/// `(file stem, text)` of all `*.txt` files in `dir`, in file-name order.
+/// Unreadable files are skipped.
+fn cached_texts(dir: &Path) -> Vec<(String, String)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -470,7 +552,7 @@ fn cached_texts(dir: &Path) -> Vec<String> {
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
-            p.extension().is_some_and(|x| x == "txt")
+            p.extension().is_some_and(|x| x == LIST_EXT)
                 && !p
                     .file_name()
                     .is_some_and(|n| n.to_string_lossy().starts_with('.'))
@@ -479,21 +561,38 @@ fn cached_texts(dir: &Path) -> Vec<String> {
     paths.sort();
     paths
         .iter()
-        .filter_map(|p| fs::read_to_string(p).ok())
+        .filter_map(|p| {
+            let stem = p.file_stem()?.to_string_lossy().into_owned();
+            Some((stem, fs::read_to_string(p).ok()?))
+        })
         .collect()
 }
 
-/// Build the engine from the cached texts and rewrite `engine.bin`.
-/// `Ok(None)` when no list is cached.
+/// Apply the cached scriptlet resources to `engine`. A missing or unparsable
+/// file is ignored: the engine still works, just without scriptlets.
+fn apply_resources(dir: &Path, engine: &PrivacyEngine) {
+    let path = dir.join(format!("{RESOURCES_ID}.{RESOURCES_EXT}"));
+    if let Ok(json) = fs::read_to_string(path) {
+        let _ = engine.use_resources_json(&json);
+    }
+}
+
+/// Build the engine from the cached texts and rewrite `engine.bin`. Lists whose
+/// file stem starts with `ublock-` are trusted. Cached scriptlet resources are
+/// applied to the returned engine. `Ok(None)` when no list is cached.
 fn rebuild_engine_file(dir: &Path) -> Result<Option<PrivacyEngine>, FilterError> {
     let texts = cached_texts(dir);
     if texts.is_empty() {
         return Ok(None);
     }
-    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-    let engine = PrivacyEngine::from_lists(&refs);
+    let refs: Vec<(&str, bool)> = texts
+        .iter()
+        .map(|(stem, text)| (text.as_str(), stem.starts_with(TRUSTED_PREFIX)))
+        .collect();
+    let engine = PrivacyEngine::from_lists_with_trust(&refs);
     fs::create_dir_all(dir).map_err(|e| io_err(&e))?;
     write_atomic(&dir.join(ENGINE_FILE), &engine.serialize())?;
+    apply_resources(dir, &engine);
     Ok(Some(engine))
 }
 

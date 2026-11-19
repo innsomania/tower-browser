@@ -383,10 +383,17 @@ impl PrivacyEngine {
     }
 
     /// Swap in the compiled filters of `other`, keeping this engine's site
-    /// modes and counters (those of `other` are dropped).
+    /// modes and counters (those of `other` are dropped). When `other` has
+    /// scriptlet resources they are adopted (and replace this engine's);
+    /// otherwise this engine's resources are applied to the new filters.
     pub fn replace_filters(&self, other: PrivacyEngine) {
+        let other_resources =
+            std::mem::take(&mut *other.resources.write().unwrap_or_else(|e| e.into_inner()));
         let mut new = other.engine.into_inner().unwrap_or_else(|e| e.into_inner());
-        let resources = self.resources.read().unwrap_or_else(|e| e.into_inner());
+        let mut resources = self.resources.write().unwrap_or_else(|e| e.into_inner());
+        if !other_resources.is_empty() {
+            *resources = other_resources;
+        }
         new.use_resources(resources.clone());
         drop(resources);
         *self.engine.write().unwrap_or_else(|e| e.into_inner()) = new;
@@ -1292,6 +1299,24 @@ example.com#@#.banner-ad\nexample.com##div[data-ad]\n";
         let d = PrivacyEngine::deserialize(&bytes).unwrap();
         d.use_resources_json(RES_JSON).unwrap();
         let r = d.cosmetic_hiding(&page("https://example.com/")).unwrap();
+        assert!(r.injected_script.contains("setConstant"));
+    }
+
+    #[test]
+    fn replace_filters_adopts_resources_of_other() {
+        let list = "example.com##+js(set, foo, 1)";
+        let e = PrivacyEngine::from_lists(&[list]);
+        // No resources anywhere: no script.
+        let r = e.cosmetic_hiding(&page("https://example.com/")).unwrap();
+        assert!(r.injected_script.is_empty());
+        let other = PrivacyEngine::from_lists(&[list]);
+        other.use_resources_json(RES_JSON).unwrap();
+        e.replace_filters(other);
+        let r = e.cosmetic_hiding(&page("https://example.com/")).unwrap();
+        assert!(r.injected_script.contains("setConstant"));
+        // A later replace without resources keeps the adopted ones.
+        e.replace_filters(PrivacyEngine::from_lists(&[list]));
+        let r = e.cosmetic_hiding(&page("https://example.com/")).unwrap();
         assert!(r.injected_script.contains("setConstant"));
     }
 

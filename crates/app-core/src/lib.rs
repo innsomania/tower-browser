@@ -94,6 +94,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 pub use core_filters::{
     DangerSource, FilterList, ListOutcome, UpdateReport, default_danger_sources, default_lists,
+    default_resources,
 };
 pub use core_import::{ChromiumKind, ImportError, Source as ImportSource};
 #[cfg(target_os = "macos")]
@@ -212,9 +213,13 @@ pub struct BrowserConfig {
     /// Creates the source of system memory figures, called once at start.
     /// Set it with [`BrowserConfig::with_memory_source`].
     pub memory_source: Arc<dyn Fn() -> Box<dyn SystemMemorySource> + Send + Sync>,
-    /// Filter lists kept up to date in `<profile>/filters` (default: `EasyList` and
-    /// `EasyPrivacy`).
+    /// Filter lists kept up to date in `<profile>/filters` (default: `EasyList`,
+    /// `EasyPrivacy` and the uBlock Origin lists).
     pub filter_lists: Vec<FilterList>,
+    /// Scriptlet resource file kept up to date next to the lists (default: the
+    /// uBlock Origin resources). Tests that must not reach the network can point
+    /// it at a local server.
+    pub filter_resources: FilterList,
     /// Dangerous-site lists kept up to date in `<profile>/danger` (default: the open
     /// Phishing.Database list). Refreshed together with the filter lists; empty
     /// means only the built-in test site (`dangerous.oxira.test`) is blocked.
@@ -250,6 +255,7 @@ impl BrowserConfig {
             resource_tick: Some(Duration::from_secs(5)),
             memory_source: Arc::new(|| Box::new(SysinfoSource::new())),
             filter_lists: default_lists(),
+            filter_resources: default_resources(),
             danger_sources: default_danger_sources(),
             filter_auto_update: true,
             downloads_dir: None,

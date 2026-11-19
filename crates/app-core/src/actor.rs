@@ -809,6 +809,7 @@ impl Actor {
     fn spawn_update(&self, force: bool, reply: Option<Reply<UpdateReport>>) {
         let cache = FilterCache::new(self.config.profile_dir.join("filters"));
         let lists = self.config.filter_lists.clone();
+        let resources = self.config.filter_resources.clone();
         let danger_cache = DangerCache::new(self.config.profile_dir.join("danger"));
         let sources = self.config.danger_sources.clone();
         let danger = Arc::clone(&self.danger);
@@ -817,7 +818,7 @@ impl Actor {
         let now_ms = (self.config.clock)();
         tokio::spawn(async move {
             let _guard = lock.lock().await;
-            let result = privacy::run_update(cache, lists, privacy, now_ms, force).await;
+            let result = privacy::run_update(cache, lists, resources, privacy, now_ms, force).await;
             // Same schedule and same lock; a failure here never changes the reply.
             privacy::run_danger_update(danger_cache, sources, danger, now_ms, force).await;
             match reply {

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use engine_api::{RequestDecision, ResourceRequest, ResourceType, ViewId};
+use engine_api::{RequestDecision, RequestPolicy, ResourceRequest, ResourceType, ViewId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -171,18 +171,164 @@ async fn setup() -> (Server, TempDir, FilterCache, Client) {
 }
 
 #[test]
-fn default_lists_are_easylist_and_easyprivacy() {
+fn default_lists_are_easylist_easyprivacy_and_ublock() {
     let l = default_lists();
-    assert_eq!(l.len(), 2);
+    let got: Vec<(&str, &str)> = l.iter().map(|x| (x.id.as_str(), x.url.as_str())).collect();
     assert_eq!(
-        l[0].url.as_str(),
-        "https://easylist.to/easylist/easylist.txt"
-    );
-    assert_eq!(
-        l[1].url.as_str(),
-        "https://easylist.to/easylist/easyprivacy.txt"
+        got,
+        vec![
+            ("easylist", "https://easylist.to/easylist/easylist.txt"),
+            (
+                "easyprivacy",
+                "https://easylist.to/easylist/easyprivacy.txt"
+            ),
+            (
+                "ublock-filters",
+                "https://ublockorigin.github.io/uAssets/filters/filters.txt"
+            ),
+            (
+                "ublock-privacy",
+                "https://ublockorigin.github.io/uAssets/filters/privacy.txt"
+            ),
+            (
+                "ublock-unbreak",
+                "https://ublockorigin.github.io/uAssets/filters/unbreak.txt"
+            ),
+            (
+                "ublock-quick-fixes",
+                "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt"
+            ),
+        ]
     );
     assert!(l.iter().all(|x| valid_id(&x.id)));
+    let r = default_resources();
+    assert_eq!(r.id, "ublock-resources");
+    assert!(r.url.as_str().ends_with("/ublock-origin/resources.json"));
+    assert!(valid_id(&r.id));
+}
+
+const RES_JSON: &str = r#"{"scriptlets":[
+    {"name":"trusted-set-constant.js","aliases":["trusted-set.js"],"body":"function trustedSetConstant(){ /*TS*/ }","dependencies":[]}
+],"redirects":[]}"#;
+const SCRIPTLET_RULE: &str = "example.com##+js(trusted-set, a, 1)\n";
+
+fn resources_list(server: &Server) -> FilterList {
+    FilterList::new(
+        "ublock-resources",
+        Url::parse(&format!("{}/res.json", server.base)).unwrap(),
+    )
+}
+
+fn script_for_example(e: &PrivacyEngine) -> String {
+    e.cosmetic_hiding(&Url::parse("https://example.com/").unwrap())
+        .map(|c| c.injected_script)
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn resources_are_stored_as_json_and_not_fed_to_the_parser() {
+    let server = Server::start().await;
+    server.body("/res.json", RES_JSON, Some("\"r1\""));
+    let dir = TempDir::new();
+    let cache = FilterCache::new(dir.0.clone());
+    let client = http_client().unwrap();
+    let rep = cache
+        .update_resources(&client, &resources_list(&server), 1_000, false)
+        .await;
+    assert_eq!(rep.outcome, ListOutcome::Updated);
+    assert!(rep.changed);
+    assert_eq!(
+        fs::read_to_string(dir.0.join("ublock-resources.json")).unwrap(),
+        RES_JSON
+    );
+    assert!(dir.0.join("ublock-resources.meta").is_file());
+    assert!(!dir.0.join("ublock-resources.txt").exists());
+    assert!(cached_texts(&dir.0).is_empty());
+    // Only resources cached: still no engine to load.
+    assert!(cache.load_engine().is_none());
+}
+
+#[tokio::test]
+async fn trusted_list_with_resources_gets_a_script_untrusted_does_not() {
+    let server = Server::start().await;
+    server.body("/res.json", RES_JSON, None);
+    server.body("/ublock-x.txt", SCRIPTLET_RULE, None);
+    server.body("/plain-x.txt", SCRIPTLET_RULE, None);
+    let client = http_client().unwrap();
+    let list = |id: &str| {
+        FilterList::new(
+            id,
+            Url::parse(&format!("{}/{id}.txt", server.base)).unwrap(),
+        )
+    };
+
+    // Trusted `ublock-` list.
+    let dir = TempDir::new();
+    let cache = FilterCache::new(dir.0.clone());
+    cache
+        .update_resources(&client, &resources_list(&server), 1_000, false)
+        .await;
+    let rep = cache
+        .update(&client, &[list("ublock-x")], 1_000, false)
+        .await;
+    assert!(rep.engine_rebuilt);
+    assert!(script_for_example(&cache.load_engine().unwrap()).contains("trustedSetConstant"));
+    // engine.bin fast path: resources are applied after deserialize.
+    assert!(dir.0.join("engine.bin").is_file());
+    let engine = PrivacyEngine::deserialize(&fs::read(dir.0.join("engine.bin")).unwrap()).unwrap();
+    assert!(script_for_example(&engine).is_empty());
+    assert!(script_for_example(&cache.load_engine().unwrap()).contains("trustedSetConstant"));
+    // Rebuild path (engine.bin removed) applies them too.
+    fs::remove_file(dir.0.join("engine.bin")).unwrap();
+    assert!(script_for_example(&cache.load_engine().unwrap()).contains("trustedSetConstant"));
+
+    // Untrusted list: the trusted scriptlet is refused.
+    let dir2 = TempDir::new();
+    let cache2 = FilterCache::new(dir2.0.clone());
+    cache2
+        .update_resources(&client, &resources_list(&server), 1_000, false)
+        .await;
+    cache2
+        .update(&client, &[list("plain-x")], 1_000, false)
+        .await;
+    assert!(script_for_example(&cache2.load_engine().unwrap()).is_empty());
+}
+
+#[tokio::test]
+async fn resources_skip_within_24h_and_failure_keeps_old_copy() {
+    let server = Server::start().await;
+    server.body("/res.json", RES_JSON, Some("\"r1\""));
+    let dir = TempDir::new();
+    let cache = FilterCache::new(dir.0.clone());
+    let client = http_client().unwrap();
+    let res = resources_list(&server);
+    assert_eq!(
+        cache
+            .update_resources(&client, &res, 1_000, false)
+            .await
+            .outcome,
+        ListOutcome::Updated
+    );
+    let n = server.count();
+    let skipped = cache.update_resources(&client, &res, 2_000, false).await;
+    assert_eq!(skipped.outcome, ListOutcome::Skipped);
+    assert!(!skipped.changed);
+    assert_eq!(server.count(), n);
+    // Forced and unchanged: conditional 304.
+    let nm = cache.update_resources(&client, &res, 3_000, true).await;
+    assert_eq!(nm.outcome, ListOutcome::NotModified);
+    assert!(!nm.changed);
+    // Server error after a day: old copy stays.
+    server.set("/res.json", Route::Status(500));
+    let failed = cache
+        .update_resources(&client, &res, 3_000 + DAY, false)
+        .await;
+    assert!(matches!(failed.outcome, ListOutcome::Failed(_)));
+    assert!(!failed.changed);
+    assert_eq!(
+        fs::read_to_string(dir.0.join("ublock-resources.json")).unwrap(),
+        RES_JSON
+    );
 }
 
 #[tokio::test]
