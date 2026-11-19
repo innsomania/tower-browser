@@ -217,6 +217,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 - 2026-11-19: QA3b diagnosed, no code change: the CEF 156 binary (Spotify CDN) has no H.264/AAC (MSE and canPlayType false; VP9 and AV1 work); Twitch shows #4000 with blocking on and off. Fix needs a CEF build with proprietary codecs; waiting for the user's decision. Next: QA3d, then QA3c.
 - 2026-11-19: QA3d worker hit the usage limit (12:23-15:30), relaunched 15:35. User re-prioritised ("Evet"): AN track paused; only everyday-use blockers now, in order QA3c (black page), 37d/37e (YouTube stutter), then B2/R6 (Google sign-in, needs Apple certificate) and QA3b (codecs) by user decision. QA3c task written as diagnose-first (capture artifact vs real). Next: QA3d result, then QA3c.
 - 2026-11-19: QA3d done, no code change: the empty home is YouTube's normal no-history state (support.google.com/youtube/answer/95725); blocking on and off look the same. Possible small filter follow-ups noted: doubleclick pagead/id blocked (uBO limits it to two domains), ad_status.js blocked instead of redirected, generate_204 rule source unknown. Next: QA3c.
+- 2026-11-19: QA3c done, no code change: black page not reproduced; -l and -R captures both show Wikipedia and YouTube; 3 restore starts (session kept, no --wake-tabs) all draw the YouTube tab; no freeze/was_hidden lines; code path cannot freeze the active tab (core-tabs can_become). Side finding in the same runs: a normal restore start also opens an extra "New tab" window with the Launchpad on top of the restored window. Next: user decision on that, then 37d.
 
 ## M4: Real CEF Integration (34-37 approved 2026-11-06; 38-42 proposed)
 - [x] 34. Real CEF browser creation: `CreateView` → `CefBrowserHost::CreateBrowserSync()` with native window handle (NSView*); wire `LifeSpanHandler::on_after_created` to store `Arc<Browser>` in ViewMap; `LifeSpanHandler::on_before_popup` for popups.
@@ -345,7 +346,7 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - [ ] QA3+. One fix task per problem (check: 7 checks), one build and install at the end — worker: per task
 - [x] QA3a. CNN: first-party scripts (z.cdp-dev.cnn.com zion-web-client, zfh-3.js) blocked, a news box loses its image and "Watch CNN Live" overlaps a headline; find the rule and add an exception (check: 7 checks + cnn real-use screenshot) — worker: focused
 - [~] QA3b. Twitch home video "Error #4000": tell ad-block (edge.ads.twitch.tv) from missing codec (H.264/proprietary codecs in the CEF build); fix the cause (check: 7 checks + twitch real-use screenshot) — worker: focused
-- [ ] QA3c. Page area draws black while the window is in the background (likely the user's "black page" reports); investigate the CEF view/occlusion path and fix (check: 7 checks + background-window screenshot) — worker: heavy
+- [x] QA3c. Page area draws black while the window is in the background (likely the user's "black page" reports); investigate the CEF view/occlusion path and fix (check: 7 checks + background-window screenshot) — worker: heavy
 - [x] QA3d. YouTube home shows "Try searching to get started" in a fresh profile; confirm it is YouTube's normal no-history state (compare Chrome fresh profile) or a blocked request (generate_204) (check: report, fix only if Oxira's fault) — worker: ui
 
 ## Notes
