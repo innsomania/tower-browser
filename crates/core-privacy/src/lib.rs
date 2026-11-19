@@ -7,10 +7,11 @@
 //! Cosmetic filtering (hiding the gaps blocked ads leave) is part of the
 //! request policy: [`PrivacyEngine`] answers with CSS selectors from the same
 //! lists, per page host, and for the class and id names a page reports. It
-//! is as local as the rest: no network, nothing stored. Only element-hiding
-//! selectors are used: no scriptlets (`injected_script`), no procedural
-//! filters. A site whose privacy mode is `off` gets no hiding, like no
-//! blocking. Selectors are checked before they leave ([`safe_selector`]) and
+//! is as local as the rest: no network, nothing stored. Element-hiding
+//! selectors are used, and scriptlets (`##+js(...)` rules, run from the
+//! resource file given to [`PrivacyEngine::use_resources_json`]) fill
+//! `injected_script`; there are no procedural filters. A site whose privacy
+//! mode is `off` gets no hiding and no script, like no blocking. Selectors are checked before they leave ([`safe_selector`]) and
 //! their number is capped ([`MAX_HIDE_SELECTORS`], [`MAX_GENERIC_SELECTORS`]).
 
 use std::collections::HashMap;
@@ -22,6 +23,9 @@ use std::sync::{Mutex, RwLock};
 use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
+use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType as AdResourceType};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use engine_api::{
     CosmeticHiding, RequestDecision, RequestPolicy, ResourceRequest, ResourceType, ViewId,
 };
@@ -38,6 +42,9 @@ pub enum PrivacyError {
     /// The serialized filter engine could not be loaded.
     #[error("cannot load serialized filter engine: {0}")]
     Deserialize(String),
+    /// The scriptlet resource file is not valid.
+    #[error("invalid scriptlet resources: {0}")]
+    Resources(String),
 }
 
 /// How aggressively a site is protected.
@@ -126,6 +133,9 @@ struct Modes {
 /// Request blocker with per-site modes and local counters.
 pub struct PrivacyEngine {
     engine: RwLock<Engine>,
+    /// Parsed scriptlet resources; the engine does not serialize them, so they
+    /// are kept here and reapplied when the engine is replaced.
+    resources: RwLock<Vec<Resource>>,
     modes: RwLock<Modes>,
     total: AtomicU64,
     per_view: Mutex<HashMap<ViewId, u64>>,
@@ -143,6 +153,13 @@ pub const MAX_HIDE_SELECTORS: usize = 5000;
 
 /// Most generic selectors returned for one report of class and id names.
 pub const MAX_GENERIC_SELECTORS: usize = 2000;
+
+/// Largest scriptlet script returned for one page, in bytes; a bigger one is
+/// dropped (empty string).
+pub const MAX_INJECTED_SCRIPT_BYTES: usize = 256 * 1024;
+
+/// Permission bit a `trusted-*` scriptlet needs (and a trusted list grants).
+const TRUSTED_PERMISSION: PermissionMask = PermissionMask::from_bits(1);
 
 /// Longest selector accepted, in bytes.
 const MAX_SELECTOR_LEN: usize = 1000;
@@ -204,6 +221,79 @@ fn normalize_host(host: &str) -> String {
     host.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+fn json_strings(value: Option<&serde_json::Value>) -> Vec<String> {
+    value
+        .and_then(serde_json::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Parses a scriptlet resource file into engine resources. Redirects of an
+/// unknown content type are skipped.
+fn parse_resources(json: &str) -> Result<Vec<Resource>, PrivacyError> {
+    let bad = |e: String| PrivacyError::Resources(e);
+    let root: serde_json::Value = serde_json::from_str(json).map_err(|e| bad(e.to_string()))?;
+    let root = root
+        .as_object()
+        .ok_or_else(|| bad("top level is not an object".to_owned()))?;
+    let mut out = Vec::new();
+    for (key, is_scriptlet) in [("scriptlets", true), ("redirects", false)] {
+        let Some(list) = root.get(key) else { continue };
+        let list = list
+            .as_array()
+            .ok_or_else(|| bad(format!("`{key}` is not an array")))?;
+        for entry in list {
+            let name = entry
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| bad(format!("an entry of `{key}` has no name")))?;
+            let body = entry
+                .get("body")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| bad(format!("`{name}` has no body")))?;
+            let aliases = json_strings(entry.get("aliases"));
+            let (kind, dependencies, permission) = if is_scriptlet {
+                let kind = if name.ends_with(".fn") {
+                    MimeType::FnJavascript
+                } else {
+                    MimeType::ApplicationJavascript
+                };
+                let trusted = std::iter::once(name)
+                    .chain(aliases.iter().map(String::as_str))
+                    .any(|n| n.starts_with("trusted-"));
+                let permission = if trusted {
+                    TRUSTED_PERMISSION
+                } else {
+                    PermissionMask::default()
+                };
+                (kind, json_strings(entry.get("dependencies")), permission)
+            } else {
+                let mime = entry
+                    .get("contentType")
+                    .and_then(serde_json::Value::as_str)
+                    .map_or(MimeType::Unknown, MimeType::from);
+                if mime == MimeType::Unknown {
+                    continue;
+                }
+                (mime, Vec::new(), PermissionMask::default())
+            };
+            out.push(Resource {
+                name: name.to_owned(),
+                aliases,
+                kind: AdResourceType::Mime(kind),
+                content: BASE64.encode(body),
+                dependencies,
+                permission,
+            });
+        }
+    }
+    Ok(out)
+}
+
 fn adblock_type(t: ResourceType) -> &'static str {
     match t {
         ResourceType::Document => "document",
@@ -221,6 +311,7 @@ impl PrivacyEngine {
     fn with_engine(engine: Engine) -> Self {
         Self {
             engine: RwLock::new(engine),
+            resources: RwLock::new(Vec::new()),
             modes: RwLock::new(Modes::default()),
             total: AtomicU64::new(0),
             per_view: Mutex::new(HashMap::new()),
@@ -238,6 +329,47 @@ impl PrivacyEngine {
         Self::with_engine(Engine::new_with_filter_set(set))
     }
 
+    /// Like [`PrivacyEngine::from_lists`], but each list carries a trust flag:
+    /// a trusted list (`true`) may use `trusted-*` scriptlets, an untrusted one
+    /// (`false`) may not.
+    #[must_use]
+    pub fn from_lists_with_trust(lists: &[(&str, bool)]) -> Self {
+        let mut set = FilterSet::new(false);
+        for (list, trusted) in lists {
+            let permissions = if *trusted {
+                TRUSTED_PERMISSION
+            } else {
+                PermissionMask::default()
+            };
+            set.add_filter_list(
+                (*list).to_owned(),
+                ParseOptions {
+                    permissions,
+                    ..ParseOptions::default()
+                },
+            );
+        }
+        Self::with_engine(Engine::new_with_filter_set(set))
+    }
+
+    /// Parse a scriptlet resource file (uBlock Origin / Ghostery JSON) and use
+    /// it for `##+js(...)` rules, replacing earlier resources. Returns how many
+    /// resources were loaded. The text comes from the caller; nothing is
+    /// fetched or stored here.
+    ///
+    /// # Errors
+    /// Returns [`PrivacyError::Resources`] when the JSON is malformed.
+    pub fn use_resources_json(&self, json: &str) -> Result<usize, PrivacyError> {
+        let parsed = parse_resources(json)?;
+        let count = parsed.len();
+        self.engine
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .use_resources(parsed.clone());
+        *self.resources.write().unwrap_or_else(|e| e.into_inner()) = parsed;
+        Ok(count)
+    }
+
     /// An engine without any filter rules (only Strict third-party blocking applies).
     #[must_use]
     pub fn empty() -> Self {
@@ -253,7 +385,10 @@ impl PrivacyEngine {
     /// Swap in the compiled filters of `other`, keeping this engine's site
     /// modes and counters (those of `other` are dropped).
     pub fn replace_filters(&self, other: PrivacyEngine) {
-        let new = other.engine.into_inner().unwrap_or_else(|e| e.into_inner());
+        let mut new = other.engine.into_inner().unwrap_or_else(|e| e.into_inner());
+        let resources = self.resources.read().unwrap_or_else(|e| e.into_inner());
+        new.use_resources(resources.clone());
+        drop(resources);
         *self.engine.write().unwrap_or_else(|e| e.into_inner()) = new;
     }
 
@@ -446,10 +581,16 @@ impl RequestPolicy for PrivacyEngine {
         let res = self.engine_read().url_cosmetic_resources(page.as_str());
         let mut exceptions: Vec<String> = res.exceptions.into_iter().collect();
         exceptions.sort_unstable();
+        let injected_script = if res.injected_script.len() > MAX_INJECTED_SCRIPT_BYTES {
+            String::new()
+        } else {
+            res.injected_script
+        };
         Some(CosmeticHiding {
             hide_selectors: clean_selectors(res.hide_selectors, MAX_HIDE_SELECTORS),
             exceptions,
             generichide: res.generichide,
+            injected_script,
         })
     }
 
@@ -1078,5 +1219,91 @@ example.com#@#.banner-ad\nexample.com##div[data-ad]\n";
         assert_eq!(PrivacyMode::default(), PrivacyMode::Balanced);
         assert!("Strict".parse::<PrivacyMode>().is_err());
         assert!("".parse::<PrivacyMode>().is_err());
+    }
+
+    const RES_JSON: &str = r#"{"scriptlets":[
+        {"name":"set-constant.js","aliases":["set.js"],"body":"function setConstant(){ /*SC*/ }","dependencies":["safe-self.fn"]},
+        {"name":"safe-self.fn","aliases":[],"body":"function safeSelf(){}","dependencies":[]},
+        {"name":"trusted-xyz.js","aliases":[],"body":"function trustedXyz(){ /*TX*/ }","dependencies":[]}
+    ],"redirects":[
+        {"name":"noop.txt","aliases":[],"body":"","contentType":"text/plain"},
+        {"name":"weird","aliases":[],"body":"x","contentType":"application/x-weird"}
+    ]}"#;
+
+    fn page(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn parses_scriptlet_resources() {
+        let res = parse_resources(RES_JSON).unwrap();
+        assert_eq!(res.len(), 4);
+        let sc = &res[0];
+        assert_eq!(sc.name, "set-constant.js");
+        assert_eq!(sc.aliases, vec!["set.js".to_owned()]);
+        assert_eq!(sc.dependencies, vec!["safe-self.fn".to_owned()]);
+        assert_eq!(
+            sc.kind,
+            AdResourceType::Mime(MimeType::ApplicationJavascript)
+        );
+        assert_eq!(sc.permission.to_bits(), 0);
+        assert_eq!(
+            BASE64.decode(&sc.content).unwrap(),
+            b"function setConstant(){ /*SC*/ }"
+        );
+        assert_eq!(res[1].kind, AdResourceType::Mime(MimeType::FnJavascript));
+        assert_eq!(res[2].permission.to_bits(), 1);
+        assert_eq!(res[3].kind, AdResourceType::Mime(MimeType::TextPlain));
+    }
+
+    #[test]
+    fn scriptlet_rule_fills_injected_script() {
+        let e = PrivacyEngine::from_lists(&["example.com##+js(set, foo, 1)"]);
+        assert_eq!(e.use_resources_json(RES_JSON).unwrap(), 4);
+        let hit = e.cosmetic_hiding(&page("https://example.com/")).unwrap();
+        assert!(hit.injected_script.contains("setConstant"));
+        let miss = e.cosmetic_hiding(&page("https://other.org/")).unwrap();
+        assert!(miss.injected_script.is_empty());
+    }
+
+    #[test]
+    fn trusted_scriptlets_need_trusted_list() {
+        let list = "example.com##+js(trusted-xyz, a)";
+        let e = PrivacyEngine::from_lists(&[list]);
+        e.use_resources_json(RES_JSON).unwrap();
+        let r = e.cosmetic_hiding(&page("https://example.com/")).unwrap();
+        assert!(r.injected_script.is_empty());
+        let t = PrivacyEngine::from_lists_with_trust(&[(list, true)]);
+        t.use_resources_json(RES_JSON).unwrap();
+        let r = t.cosmetic_hiding(&page("https://example.com/")).unwrap();
+        assert!(r.injected_script.contains("trustedXyz"));
+    }
+
+    #[test]
+    fn resources_survive_replace_and_deserialize() {
+        let list = "example.com##+js(set, foo, 1)";
+        let e = PrivacyEngine::from_lists(&[]);
+        e.use_resources_json(RES_JSON).unwrap();
+        e.replace_filters(PrivacyEngine::from_lists(&[list]));
+        let r = e.cosmetic_hiding(&page("https://example.com/")).unwrap();
+        assert!(r.injected_script.contains("setConstant"));
+
+        let bytes = PrivacyEngine::from_lists(&[list]).serialize();
+        let d = PrivacyEngine::deserialize(&bytes).unwrap();
+        d.use_resources_json(RES_JSON).unwrap();
+        let r = d.cosmetic_hiding(&page("https://example.com/")).unwrap();
+        assert!(r.injected_script.contains("setConstant"));
+    }
+
+    #[test]
+    fn mode_off_gives_no_script_and_bad_json_errors() {
+        let e = PrivacyEngine::from_lists(&["example.com##+js(set, foo, 1)"]);
+        e.use_resources_json(RES_JSON).unwrap();
+        e.set_site_mode("example.com", PrivacyMode::Off);
+        assert!(e.cosmetic_hiding(&page("https://example.com/")).is_none());
+        assert!(matches!(
+            e.use_resources_json("{not json"),
+            Err(PrivacyError::Resources(_))
+        ));
     }
 }

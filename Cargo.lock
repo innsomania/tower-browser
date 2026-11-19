@@ -1297,7 +1297,9 @@ name = "core-privacy"
 version = "0.1.0"
 dependencies = [
  "adblock",
+ "base64 0.22.1",
  "engine-api",
+ "serde_json",
  "thiserror 2.0.21",
  "url",
 ]

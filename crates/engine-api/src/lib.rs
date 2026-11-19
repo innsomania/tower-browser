@@ -717,6 +717,9 @@ pub struct CosmeticHiding {
     pub exceptions: Vec<String>,
     /// The page opted out of generic hiding: do not report class/id names.
     pub generichide: bool,
+    /// The scriptlet JavaScript for this page, empty when none. To be run in
+    /// the page before its own scripts.
+    pub injected_script: String,
 }
 
 /// Decides whether opening a page in a view's main frame must be stopped and
