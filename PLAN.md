@@ -348,6 +348,7 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - [~] QA3b. Twitch home video "Error #4000": tell ad-block (edge.ads.twitch.tv) from missing codec (H.264/proprietary codecs in the CEF build); fix the cause (check: 7 checks + twitch real-use screenshot) — worker: focused
 - [x] QA3c. Page area draws black while the window is in the background (likely the user's "black page" reports); investigate the CEF view/occlusion path and fix (check: 7 checks + background-window screenshot) — worker: heavy
 - [x] QA3d. YouTube home shows "Try searching to get started" in a fresh profile; confirm it is YouTube's normal no-history state (compare Chrome fresh profile) or a blocked request (generate_204) (check: report, fix only if Oxira's fault) — worker: ui
+- 2026-11-19: Extra window on restore checked, no code change: the QA3c session was made with --second-window, so it held two windows (blank tab in window 0, YouTube in window 1); restore log shows CreateView window 0 about:blank then window 1 youtube, and actor.rs init only adds a fresh window when no window was restored. The blank window and its Launchpad were the saved session, not a bug. Next: 37d YouTube stutter measurement.
 
 ## Notes
 - The cef crate 156.2.0 uses a macro-based API (`wrap_load_handler!`, `wrap_life_span_handler!`, `wrap_client!`, etc.) for handler implementations. Task 34 requires rewriting handlers using these macros.
