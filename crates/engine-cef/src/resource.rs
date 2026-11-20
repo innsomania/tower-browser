@@ -78,9 +78,10 @@ impl Slots {
     }
 
     /// Marks the view frozen. True when CEF must be told (live, not frozen yet).
+    /// A view that is meant to be shown is never frozen.
     pub fn freeze(&mut self, view: ViewId) -> bool {
         match self.views.get_mut(&view) {
-            Some(s) if !s.discarded && !s.frozen => {
+            Some(s) if !s.discarded && !s.frozen && !s.visible => {
                 s.frozen = true;
                 true
             }
@@ -269,9 +270,13 @@ mod tests {
     #[test]
     fn freeze_is_idempotent_and_unfreeze_respects_visibility() {
         let (mut s, v) = slots();
+        // Only a hidden view can be frozen (see the visible guard test).
+        s.set_visible(v, false);
         assert!(s.freeze(v));
         assert!(!s.freeze(v));
-        assert!(s.unfreeze(v));
+        // Frozen views are hidden, so unfreeze needs no `was_hidden(0)`.
+        assert!(!s.unfreeze(v));
+        assert!(!s.get(v).unwrap().frozen);
         assert!(!s.unfreeze(v));
         // A hidden view stays hidden after unfreeze.
         assert!(s.freeze(v));
@@ -283,6 +288,20 @@ mod tests {
         s.set_visible(v, true);
         assert!(!s.get(v).unwrap().frozen);
         assert!(!s.freeze(ViewId(9)));
+    }
+
+    #[test]
+    fn a_visible_view_is_never_frozen() {
+        let (mut s, v) = slots();
+        assert!(s.get(v).unwrap().visible);
+        assert!(!s.freeze(v));
+        assert!(!s.get(v).unwrap().frozen);
+        // Hidden: freeze works; shown again: the freeze ends and stays off.
+        s.set_visible(v, false);
+        assert!(s.freeze(v));
+        s.set_visible(v, true);
+        assert!(!s.freeze(v));
+        assert!(!s.get(v).unwrap().frozen);
     }
 
     #[test]

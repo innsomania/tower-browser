@@ -448,6 +448,17 @@ impl Inner {
                             crate::native_mac::set_hidden(host.window_handle(), false);
                         }
                         host.was_hidden(0);
+                    } else {
+                        // `window_info.hidden` is not honoured for a child
+                        // NSView: a page-opened background tab was stacked on
+                        // top of the active page and shown while core-tabs
+                        // still counted it as Background (and then froze it).
+                        // Hide the native view explicitly, as `SetVisible` does.
+                        // SAFETY: same live `NSView*` as above; main thread.
+                        #[cfg(target_os = "macos")]
+                        unsafe {
+                            crate::native_mac::set_hidden(host.window_handle(), true);
+                        }
                     }
                 }
                 self.views.set_browser(view, browser);

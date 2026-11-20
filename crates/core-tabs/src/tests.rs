@@ -1185,3 +1185,26 @@ fn sibling_managers_share_ids_and_create_views_in_their_own_window() {
         }]
     ));
 }
+
+#[test]
+fn page_opened_background_tab_is_created_hidden_and_the_active_tab_is_never_frozen() {
+    let mut m = TabManager::new();
+    let (first, _) = m.open(u("https://a.test/"), true);
+    // A tab the page opened (popup, target=_blank) is a background tab.
+    let (second, cmds) = m.open(u("https://b.test/"), false);
+    assert!(matches!(
+        cmds.as_slice(),
+        [EngineCommand::CreateView { visible: false, .. }]
+    ));
+    assert_eq!(lc(&m, first), Lifecycle::Active);
+    assert_eq!(lc(&m, second), Lifecycle::Background);
+    // The engine must keep that view hidden: only the background one may freeze.
+    assert!(m.freeze(first).is_err());
+    assert_eq!(lc(&m, first), Lifecycle::Active);
+    assert_eq!(
+        m.freeze(second).unwrap(),
+        vec![EngineCommand::Freeze {
+            view: second.view()
+        }]
+    );
+}
