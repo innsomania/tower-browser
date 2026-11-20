@@ -584,6 +584,173 @@ mod imp {
             }
             x += size.width + BUTTON_GAP - 2.0;
         }
+        grow_button_ancestors(window, frame_view);
+        if std::env::var_os("OXIRA_CEF_DEBUG").is_some() {
+            log_button_hits(window, frame_view);
+        }
+    }
+
+    /// Smallest rectangle `(x, y, width, height)` that holds both `a` and `b`.
+    fn union_rect(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+        let x = a.0.min(b.0);
+        let y = a.1.min(b.1);
+        let right = (a.0 + a.2).max(b.0 + b.2);
+        let top = (a.1 + a.3).max(b.1 + b.3);
+        (x, y, right - x, top - y)
+    }
+
+    #[cfg(test)]
+    mod button_geometry_tests {
+        use super::union_rect;
+
+        #[test]
+        fn union_grows_a_short_title_bar_to_hold_a_lower_button() {
+            // Title bar 28 pt tall at the top of a 760 pt window (y 732..760);
+            // button frame 16 pt tall whose bottom is 9 pt below the bar.
+            let bar = (0.0, 732.0, 1100.0, 28.0);
+            let button = (22.0, 723.0, 14.0, 16.0);
+            let grown = union_rect(bar, button);
+            assert_eq!(grown, (0.0, 723.0, 1100.0, 37.0));
+            // The button centre is inside the grown rectangle.
+            let (cx, cy) = (button.0 + button.2 / 2.0, button.1 + button.3 / 2.0);
+            assert!(cx >= grown.0 && cx <= grown.0 + grown.2);
+            assert!(cy >= grown.1 && cy <= grown.1 + grown.3);
+        }
+
+        #[test]
+        fn union_keeps_a_rectangle_that_already_holds_the_button() {
+            let bar = (0.0, 700.0, 1100.0, 60.0);
+            let button = (22.0, 723.0, 14.0, 16.0);
+            assert_eq!(union_rect(bar, button), bar);
+        }
+    }
+
+    fn rect_tuple(r: NSRect) -> (f64, f64, f64, f64) {
+        (r.origin.x, r.origin.y, r.size.width, r.size.height)
+    }
+
+    /// The title bar views are only 28 pt tall, but the buttons sit centred in
+    /// the 38 pt pill, so their lower part lies outside those views and a click
+    /// there never reaches them (hit testing stops at a superview whose bounds
+    /// do not hold the point). Grows every view between a button and the frame
+    /// view just enough to hold all three buttons. The grown views pass clicks
+    /// outside the buttons on to the Slint surface (the title bar views already
+    /// did for their 28 pt), so nothing else changes.
+    fn grow_button_ancestors(window: &NSWindow, frame_view: &NSView) {
+        let buttons: Vec<_> = [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ]
+        .into_iter()
+        .filter_map(|kind| window.standardWindowButton(kind))
+        .collect();
+        let Some(first) = buttons.first() else {
+            return;
+        };
+        // Ancestors, outermost first, so a grown container is in place before
+        // the view inside it is measured.
+        let mut chain = Vec::new();
+        // SAFETY: plain getter on a live view; main thread.
+        let mut view = unsafe { first.superview() };
+        while let Some(v) = view {
+            if std::ptr::eq(&*v, frame_view) {
+                break;
+            }
+            // SAFETY: plain getter on a live view; main thread.
+            view = unsafe { v.superview() };
+            chain.push(v);
+        }
+        for v in chain.iter().rev() {
+            let mut need = rect_tuple(v.convertRect_toView(v.bounds(), Some(frame_view)));
+            for b in &buttons {
+                need = union_rect(
+                    need,
+                    rect_tuple(b.convertRect_toView(b.bounds(), Some(frame_view))),
+                );
+            }
+            let now = rect_tuple(v.convertRect_toView(v.bounds(), Some(frame_view)));
+            if need == now {
+                continue;
+            }
+            // SAFETY: plain getter on a live view; main thread.
+            if let Some(parent) = unsafe { v.superview() } {
+                let r = parent.convertRect_fromView(
+                    NSRect::new(NSPoint::new(need.0, need.1), NSSize::new(need.2, need.3)),
+                    Some(frame_view),
+                );
+                v.setFrame(r);
+            }
+        }
+    }
+
+    /// Debug only (`OXIRA_CEF_DEBUG`): per window button, its frame in window
+    /// coordinates, its superview class and the class of the view the theme
+    /// frame's hit test returns at the button centre.
+    fn log_button_hits(window: &NSWindow, frame_view: &NSView) {
+        // Probe: a point in the title bar band, away from the buttons.
+        let probe = NSPoint::new(
+            frame_view.bounds().size.width / 2.0,
+            frame_view.bounds().size.height - 5.0,
+        );
+        println!(
+            "chrome: probe title bar band hit={}",
+            frame_view.hitTest(probe).map_or_else(
+                || "nil".to_string(),
+                |h| h.class().name().to_string_lossy().into_owned()
+            )
+        );
+        for (name, kind) in [
+            ("close", NSWindowButton::CloseButton),
+            ("minimize", NSWindowButton::MiniaturizeButton),
+            ("zoom", NSWindowButton::ZoomButton),
+        ] {
+            let Some(button) = window.standardWindowButton(kind) else {
+                continue;
+            };
+            let frame = button.convertRect_toView(button.bounds(), Some(frame_view));
+            let centre = NSPoint::new(
+                frame.origin.x + frame.size.width / 2.0,
+                frame.origin.y + frame.size.height / 2.0,
+            );
+            // SAFETY: plain getter on a live view; main thread.
+            let parent = unsafe { button.superview() };
+            let parent_info = parent.map_or_else(
+                || "none".to_string(),
+                |p| {
+                    let f = p.convertRect_toView(p.bounds(), Some(frame_view));
+                    format!(
+                        "{} frame=({:.0},{:.0} {:.0}x{:.0})",
+                        p.class().name().to_string_lossy(),
+                        f.origin.x,
+                        f.origin.y,
+                        f.size.width,
+                        f.size.height
+                    )
+                },
+            );
+            let hit = frame_view.hitTest(centre);
+            let (hit_class, is_button) = hit.map_or_else(
+                || ("nil".to_string(), false),
+                |h| {
+                    let mut ok = false;
+                    let mut v = Some(h.clone());
+                    while let Some(cur) = v {
+                        if std::ptr::eq(&*cur, &***button) {
+                            ok = true;
+                            break;
+                        }
+                        // SAFETY: plain getter on a live view; main thread.
+                        v = unsafe { cur.superview() };
+                    }
+                    (h.class().name().to_string_lossy().into_owned(), ok)
+                },
+            );
+            println!(
+                "chrome: button {name} window-frame=({:.0},{:.0} {:.0}x{:.0}) superview={parent_info} hit={hit_class} hits_button={is_button}",
+                frame.origin.x, frame.origin.y, frame.size.width, frame.size.height
+            );
+        }
     }
 
     /// Installs the band, the glass views and the left pill. `content` is the

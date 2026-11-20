@@ -355,3 +355,4 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - The cef crate 156.2.0 uses a macro-based API (`wrap_load_handler!`, `wrap_life_span_handler!`, `wrap_client!`, etc.) for handler implementations. Task 34 requires rewriting handlers using these macros.
 - crates/engine-cef is a stub excluded from the workspace. On 2026-11-06 it failed clippy and fmt and its test binary could not load the CEF framework. The workspace without it passes 261 tests. The app bundle and DMG in target/release were not tested by Claude.
 - Real CEF integration blocked on macro-based handler rewrite (Task 34).
+- 2026-11-20: 38a traffic-light click fix (title bar views grown to hold the buttons; hit-test log proves hits in both windows); 7 checks pass. User click test pending. Settings + right-pill menu plan approved; order: 38b site check, new-tab animation, settings/menus, video.
