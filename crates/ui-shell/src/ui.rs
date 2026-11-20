@@ -1387,9 +1387,19 @@ impl Ctx {
     }
 
     /// A click on a group tile (`group` is its index, -1 for the "+N" tile):
-    /// opens the group list, or closes it on a second click.
+    /// a site with one tab is no group, so its tile just activates that tab
+    /// (any open list closes); a group of two or more tabs and the "+N" tile
+    /// open the list, or close it on a second click.
     fn show_group_list(&self, group: i32) {
         self.leave_editing();
+        if let Ok(g) = usize::try_from(group) {
+            let single = self.vm.borrow().group_is_single(g);
+            if single {
+                self.pop.close();
+                self.act(|m| m.click_group(g));
+                return;
+            }
+        }
         let vm = self.vm.borrow();
         let kind = match usize::try_from(group) {
             Ok(g) => match vm.group_site(g) {

@@ -662,16 +662,23 @@ impl ViewModel {
             .or_else(|| g.tabs.first().copied())
     }
 
-    /// A pick of group `group` in the "+N" list: activates the group's tab
-    /// that was active last (else its first tab). Nothing for an unknown group
-    /// or when that tab is already the active one. A click on a group tile
-    /// does not come here: it opens the group's tab list
-    /// ([`ViewModel::group_list_rows`]).
+    /// A pick of group `group` in the "+N" list, or a click on the tile of a
+    /// one-tab group ([`ViewModel::group_is_single`]): activates the group's
+    /// tab that was active last (else its first tab). Nothing for an unknown
+    /// group or when that tab is already the active one. A click on the tile
+    /// of a group with two or more tabs does not come here: it opens the
+    /// group's tab list ([`ViewModel::group_list_rows`]).
     pub fn click_group(&mut self, group: usize) -> Vec<Command> {
         match self.group_tab(group) {
             Some(id) if Some(id) != self.active => self.activate_tab(id),
             _ => Vec::new(),
         }
+    }
+
+    /// Whether group `group` exists and holds exactly one tab. Such a tile
+    /// activates its tab directly instead of opening a list.
+    pub fn group_is_single(&self, group: usize) -> bool {
+        self.groups().get(group).is_some_and(|g| g.tabs.len() == 1)
     }
 
     /// The site key of group `group`, if it exists.
@@ -1650,6 +1657,24 @@ mod tests {
         assert_eq!(vm.groups()[0].tabs, [1, 3, 4]);
         // Same site, same color for every tab of the group.
         assert_eq!(tiles[0].color, color_of("wikipedia.org"));
+    }
+
+    #[test]
+    fn one_tab_group_is_single_and_click_activates_its_tab() {
+        let mut vm = ViewModel::new();
+        open_titled(&mut vm, 1, "https://en.wikipedia.org/wiki/A", "A", true);
+        open_titled(&mut vm, 2, "https://www.rust-lang.org/", "Rust", false);
+        assert!(vm.group_is_single(1));
+        assert_eq!(vm.click_group(1), vec![Command::ActivateTab(2)]);
+        assert!(!vm.group_is_single(9), "an unknown group is not single");
+    }
+
+    #[test]
+    fn two_tab_group_is_not_single() {
+        let mut vm = ViewModel::new();
+        open_titled(&mut vm, 1, "https://en.wikipedia.org/wiki/A", "A", true);
+        open_titled(&mut vm, 2, "https://tr.wikipedia.org/wiki/B", "B", false);
+        assert!(!vm.group_is_single(0));
     }
 
     fn icon(n: u8) -> Favicon {
