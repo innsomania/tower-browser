@@ -146,8 +146,8 @@ component SuggestIcon inherits Rectangle {
         source: root.item.icon;
         width: 16px;
         height: 16px;
-        x: 4px;
-        y: 4px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
         image-fit: contain;
     }
     if !root.item.has-icon : Image {
@@ -182,13 +182,16 @@ component Tile inherits Rectangle {
         source: root.icon;
         width: 16px;
         height: 16px;
-        x: 4px;
-        y: 4px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
         image-fit: contain;
     }
     Text {
         visible: !root.has-icon;
         text: root.letter;
+        width: parent.width;
+        height: parent.height;
+        y: 0.08 * self.font-size;
         color: #ffffff;
         font-size: 9px;
         font-weight: 700;
@@ -1220,8 +1223,8 @@ export component PopWindow inherits Window {
                                         source: item.icon;
                                         width: 16px;
                                         height: 16px;
-                                        x: 4px;
-                                        y: 4px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
                                         image-fit: contain;
                                     }
                                     if !item.has-icon : Image {
@@ -1716,12 +1719,15 @@ export component PopWindow inherits Window {
                                         source: row.icon;
                                         width: 16px;
                                         height: 16px;
-                                        x: 4px;
-                                        y: 4px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
                                         image-fit: contain;
                                     }
                                     if !row.has-icon : Text {
                                         text: row.letter;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        y: 0.08 * self.font-size;
                                         color: #ffffff;
                                         font-size: 9px;
                                         font-weight: 700;
@@ -2108,12 +2114,15 @@ export component PopWindow inherits Window {
                                         source: tile.icon;
                                         width: 32px;
                                         height: 32px;
-                                        x: 13px;
-                                        y: 13px;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
                                         image-fit: contain;
                                     }
                                     if !tile.has-icon : Text {
                                         text: tile.letter;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        y: 0.08 * self.font-size;
                                         color: #ffffff;
                                         font-size: 24px;
                                         font-weight: 600;
