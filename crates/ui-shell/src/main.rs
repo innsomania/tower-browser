@@ -21,11 +21,11 @@
 //! native views under the transparent Slint surface (`chrome_native.rs`); the
 //! colors come from the `appearance.*` settings (`theme.rs`), read at start,
 //! and follow the system light/dark setting and "Reduce Transparency" /
-//! "Reduce Motion" while running (a change made in the settings window repaints every window at once).
+//! "Reduce Motion" while running (a change made in the settings panel repaints every window at once).
 //! The band background's slow drift (`appearance.band_motion`, "Animated background" in Settings → Appearance,
 //! applied to every window at once) is a Core Animation on the native blobs; it stops by itself while Reduce Motion
 //! or macOS Low Power Mode is on or the window is not visible (minimized, covered, on another Space; per window,
-//! from `NSWindow.occlusionState`), and starts again when they end (`chrome_native`). Shortcuts: Cmd+, settings window (also the dots menu's "All settings…"; one window for the app, app-wide, see below), Cmd+T new tab, Cmd+W close,
+//! from `NSWindow.occlusionState`), and starts again when they end (`chrome_native`). Shortcuts: Cmd+, settings panel (opens or closes it; also the dots menu's "All settings…"; one panel for the app, app-wide, see below), Cmd+T new tab, Cmd+W close,
 //! Cmd+N new window, Cmd+Shift+N private window, Cmd+Shift+W close the window (the last one quits; the
 //! window you press it in is the one that acts), Cmd+L address field, Cmd+K Launchpad (like Cmd+T), Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
 //! find bar replaces the island; Enter / Cmd+G next, Shift+Enter / Shift+Cmd+G previous, Esc or ✕
@@ -76,11 +76,15 @@
 //! `newtab.show_sponsored` setting (stored through the settings worker, also from private and protected windows;
 //! also a switch in Settings > Privacy) reaches every open window (`settings_changed`).
 //!
-//! The settings window (`settings_ui`, `settings_worker`, `ui/settings.slint`, rules in `settings_logic`) is its own
-//! normal window, one for the whole app: Cmd+, or the dots menu's "All settings…" opens it, a second time brings it
-//! forward; Esc does not close it, the red button does. It has a sidebar (General, Privacy, Site permissions,
-//! Passwords, Resource mode, Downloads, Appearance, Import, Default browser) that turns into a section picker
-//! below 640 px; smallest sizes: settings 480 x 400, browser window 480 x 360. It always works on the normal
+//! The settings panel (`settings_ui`, `settings_worker`, `ui/settings.slint`, rules in `settings_logic`) is docked
+//! on the right of a browser window, from under the top bar to the bottom, 420 px wide (narrower, down to 320 px, on
+//! narrow windows so page stays visible; `panels::layout::settings_frame`). It lies over the page, which stays
+//! visible and clickable beside it, and follows its window (a native child window, `chrome_native::settings_attach`;
+//! it slides in, at once with Reduce Motion). One panel for the whole app: the dots menu's "All settings…" opens it
+//! in that window (moving it from another), Cmd+, opens or closes it; ✕, Esc while it has the keyboard, and closing
+//! its window close it. It has a section picker (General, Privacy, Site permissions, Passwords, Resource mode,
+//! Downloads, Appearance, Import, Default browser; the component's sidebar needs 640 px); smallest browser window:
+//! 480 x 360. It always works on the normal
 //! profile, also when opened from a private or protected window, stores every change at once, and reads and
 //! writes only on the core thread. "Make Oxira the default browser" asks macOS (its own dialog); an unbundled
 //! development run shows the button disabled.
@@ -101,9 +105,9 @@
 //! import"). There is no profile row: a profile is a launch option (`--profile-name`) and cannot be switched while
 //! running. Above the rows sits a quick settings block: the "Ad blocking" switch (`privacy.default`: off stores `off`,
 //! on stores `balanced`, also after `strict`), the theme mode (Auto / Light / Dark, `appearance.mode`) and the active
-//! tab's zoom (disabled without a tab). The two settings go through the settings worker like the Settings window's, so
+//! tab's zoom (disabled without a tab). The two settings go through the settings worker like the settings panel's, so
 //! they apply live, also from private and protected windows. A click there keeps the menu open (and pins a hover-opened
-//! one); the keyboard selection skips the block. The settings window opens on a given section too (`Command::ShowSettings(Some(..))`: the shield popover's
+//! one); the keyboard selection skips the block. The settings panel opens on a given section too (`Command::ShowSettings(Some(..))`: the shield popover's
 //! "Privacy settings…" opens Privacy).
 //!
 //! Saved logins use the same overlay window (two more panels). When a page reports a submitted
@@ -137,7 +141,7 @@
 //! The shield in the right pill opens the shield popover (`PopMode::Shield`) under it: the site, the
 //! requests blocked on this page and in total, the five most blocked domains (or "Nothing blocked on
 //! this page yet"), a Strict / Balanced / Off picker for this site and a "Privacy settings…" row
-//! that opens the settings window. The icon itself never shows a number. A pick stores the mode
+//! that opens the settings panel. The icon itself never shows a number. A pick stores the mode
 //! (the default mode clears the site's override), reloads the tab and says so in a hint line. The
 //! data is read on the panel worker when it opens and refreshed about every 500 ms while it is
 //! open. Pages without a host and protected windows show the counts with the picker off; private
@@ -234,7 +238,7 @@ struct Env {
     panels: panels::RequestSender,
     /// Asks the settings worker (one for the app) for answers.
     settings: settings_worker::RequestSender,
-    /// The `appearance.*` settings in force (changes with the settings window).
+    /// The `appearance.*` settings in force (changes with the settings panel).
     appearance: Cell<Appearance>,
     /// The `newtab.show_sponsored` setting now (a new window starts with it).
     show_sponsored: Cell<bool>,
@@ -251,8 +255,13 @@ thread_local! {
     /// The open windows, reachable from callbacks queued on the UI thread.
     static WINDOWS: RefCell<BTreeMap<WindowId, Rc<WindowUi>>> = const { RefCell::new(BTreeMap::new()) };
     static ENV: RefCell<Option<Rc<Env>>> = const { RefCell::new(None) };
-    /// The settings window (one for the app), created the first time it is opened.
+    /// The settings panel's component (one for the app), created the first time it is opened.
     static SETTINGS: RefCell<Option<Rc<SettingsUi>>> = const { RefCell::new(None) };
+    /// The window the settings panel is open in (or about to be, while its native host starts).
+    static SETTINGS_IN: Cell<Option<WindowId>> = const { Cell::new(None) };
+    /// The settings component's window is the native panel host (`chrome_native::settings_install`).
+    #[cfg(target_os = "macos")]
+    static SETTINGS_HOSTED: Cell<bool> = const { Cell::new(false) };
     /// The window that asked the suggestion worker last: its answers go there.
     static SUGGEST_TARGET: Cell<Option<WindowId>> = const { Cell::new(None) };
 }
@@ -569,7 +578,7 @@ fn start_core(
                         }
                     });
                 });
-                // The settings worker's answers go to the settings window (when it exists), and
+                // The settings worker's answers go to the settings panel (when it exists), and
                 // every snapshot also reaches the open windows (the Launchpad's sponsored switch).
                 let settings = settings_worker::spawn_worker(handle.clone(), |reply| {
                     let _ = slint::invoke_from_event_loop(move || {
@@ -863,8 +872,8 @@ fn apply_look(win: &WindowUi, appearance: &Appearance, system: SystemLook) {
     }
 }
 
-/// Gives the settings window (when it exists) the colors of the current appearance. It is never a
-/// private window, so it never gets the private palette.
+/// Gives the settings panel (when it exists) the colors of the current appearance. It never gets
+/// the private palette, also in a private window.
 fn apply_settings_look(env: &Env) {
     let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) else {
         return;
@@ -874,10 +883,13 @@ fn apply_settings_look(env: &Env) {
         &palette_of(&appearance, system, false),
         appearance.mode.is_dark(system.dark),
         system.reduce_motion,
+        system.reduce_transparency,
     );
+    #[cfg(target_os = "macos")]
+    chrome_native::settings_paint(&look_of(&appearance, system, false));
 }
 
-/// The settings window shows a new `appearance.*` choice: every open window repaints at once, each
+/// The settings panel shows a new `appearance.*` choice: every open window repaints at once, each
 /// with its own rules (a private window stays violet).
 fn appearance_changed(appearance: Appearance) {
     let Some(env) = env() else { return };
@@ -889,9 +901,9 @@ fn appearance_changed(appearance: Appearance) {
     apply_settings_look(&env);
 }
 
-/// The settings worker sent a fresh snapshot (after any change, from the Settings window, the
+/// The settings worker sent a fresh snapshot (after any change, from the settings panel, the
 /// Launchpad's menu of any window or the first load): an `appearance.*` change repaints every window
-/// (also when the Settings window is not open), and every window's Launchpad follows
+/// (also when the settings panel is not open), and every window's Launchpad follows
 /// `newtab.show_sponsored`. The dots menus' quick settings follow the theme mode and the
 /// default blocking mode.
 fn settings_changed(snapshot: &settings_worker::Snapshot) {
@@ -928,15 +940,26 @@ fn normal_tab() -> Option<u64> {
     })
 }
 
-/// Opens the settings window, or brings the one that exists forward (one for the app).
-fn open_settings(section: Option<settings_logic::Section>) {
+/// Opens the settings panel (one for the app) in `window`, moving it there from another window;
+/// open there already, it switches section, or closes with `toggle` (⌘,).
+fn open_settings(window: WindowId, section: Option<settings_logic::Section>, toggle: bool) {
     let Some(env) = env() else { return };
+    let shown = SETTINGS_IN.with(Cell::get);
+    if panels::settings_step(shown.as_ref(), &window, toggle) == panels::SettingsStep::Close {
+        close_settings(true);
+        return;
+    }
     let existing = SETTINGS.with(|s| s.borrow().clone());
+    let created = existing.is_none();
     let ui = match existing {
         Some(ui) => ui,
         None => {
             let settings = env.settings.clone();
             let hooks = settings_ui::Hooks {
+                close: Box::new(|| {
+                    // Never moves windows inside the component's own callback.
+                    let _ = slint::invoke_from_event_loop(|| close_settings(true));
+                }),
                 ask: Box::new(move |request| settings.send(request)),
                 normal_tab: Box::new(normal_tab),
                 appearance_changed: Box::new(appearance_changed),
@@ -956,7 +979,7 @@ fn open_settings(section: Option<settings_logic::Section>) {
             let ui = match SettingsUi::new(hooks, env.appearance.get()) {
                 Ok(ui) => ui,
                 Err(err) => {
-                    eprintln!("oxira: opening the settings window failed: {err}");
+                    eprintln!("oxira: opening the settings panel failed: {err}");
                     return;
                 }
             };
@@ -965,9 +988,91 @@ fn open_settings(section: Option<settings_logic::Section>) {
             ui
         }
     };
-    if let Err(err) = ui.open(section) {
-        eprintln!("oxira: showing the settings window failed: {err}");
+    SETTINGS_IN.with(|s| s.set(Some(window)));
+    if created {
+        // Its own window must not flash before it becomes the panel.
+        #[cfg(target_os = "macos")]
+        ui.slint_window()
+            .set_position(slint::PhysicalPosition::new(-30_000, -30_000));
     }
+    if let Err(err) = ui.open(section) {
+        eprintln!("oxira: showing the settings panel failed: {err}");
+        SETTINGS_IN.with(|s| s.set(None));
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if SETTINGS_HOSTED.with(Cell::get) {
+        dock_settings(window);
+    } else if created {
+        start_settings_host(&ui);
+    }
+}
+
+/// Closes the settings panel; `animate` false when its window is going.
+fn close_settings(animate: bool) {
+    SETTINGS_IN.with(|s| s.set(None));
+    #[cfg(target_os = "macos")]
+    chrome_native::settings_detach(animate);
+    // Without the native host the settings are a plain window.
+    #[cfg(not(target_os = "macos"))]
+    if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
+        let _ = (ui.hide(), animate);
+    }
+}
+
+/// Puts the hosted settings panel into `window`.
+#[cfg(target_os = "macos")]
+fn dock_settings(window: WindowId) {
+    let key = window_ui(window).and_then(|w| w.native.get());
+    if !key.is_some_and(chrome_native::settings_attach) {
+        println!("settings panel: not attached");
+        SETTINGS_IN.with(|s| s.set(None));
+    }
+}
+
+/// Waits for the settings component's native handle, makes its window the panel host (see
+/// `chrome_native::settings_install`) and docks it where it was asked for, if still wanted. On
+/// failure the component is dropped, so the next open starts again.
+#[cfg(target_os = "macos")]
+fn start_settings_host(ui: &Rc<SettingsUi>) {
+    fn give_up(ui: &SettingsUi) {
+        println!("settings panel: not installed");
+        let _ = ui.hide();
+        SETTINGS_IN.with(|s| s.set(None));
+        SETTINGS.with(|s| s.borrow_mut().take());
+    }
+    let timer = Rc::new(Timer::default());
+    let timer_in = timer.clone();
+    let tries = Cell::new(0u32);
+    let ui = ui.clone();
+    timer.start(TimerMode::Repeated, Duration::from_millis(20), move || {
+        let handle = ui.slint_window().window_handle();
+        let Ok(wh) = handle.window_handle() else {
+            tries.set(tries.get() + 1);
+            if tries.get() >= 150 {
+                timer_in.stop();
+                give_up(&ui);
+            }
+            return;
+        };
+        timer_in.stop();
+        let (RawWindowHandle::AppKit(h), Some(env)) = (wh.as_raw(), env()) else {
+            return;
+        };
+        // SAFETY: `h.ns_view` is the live content view of the settings window; this timer runs
+        // on the main thread.
+        let content = unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+        let look = look_of(&env.appearance.get(), env.system.get(), false);
+        if !chrome_native::settings_install(content, &look) {
+            give_up(&ui);
+            return;
+        }
+        SETTINGS_HOSTED.with(|h| h.set(true));
+        if let Some(window) = SETTINGS_IN.with(Cell::get) {
+            dock_settings(window);
+        }
+    });
+    // The timer's closure keeps itself alive until it stops.
 }
 
 /// Shows the suggestion panel's window and, once it has a native handle, makes
@@ -1113,7 +1218,13 @@ fn close_window_ui(window: WindowId, hide: bool) {
     // The suggestion panel's window must go too, or the loop would not end.
     let _ = win.shell.panel_window.hide();
     let _ = win.shell.pop_window.hide();
+    if SETTINGS_IN.with(Cell::get) == Some(window) {
+        close_settings(false);
+    }
     if open_count() == 0 {
+        if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
+            let _ = ui.hide();
+        }
         if hide {
             let _ = win.shell.window.hide();
         }
@@ -1181,7 +1292,8 @@ fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error
         (index + 1) << 32,
         move |cmd| match cmd {
             Command::CloseWindow => close_window_ui(window, true),
-            Command::ShowSettings(section) => open_settings(section),
+            Command::ShowSettings(section) => open_settings(window, section, false),
+            Command::ToggleSettings => open_settings(window, None, true),
             Command::Quit => quit_app(),
             other => sender.send_to(window, other),
         },
@@ -1419,7 +1531,7 @@ fn wire_fullscreen(shell: &Rc<Shell>, key: chrome_native::WindowKey) {
 }
 
 /// "Quit Oxira" in the dots menu: ends the app the way closing the last window does. Every window
-/// is marked as closing and hidden (with its panels and the settings window), then the event loop
+/// is marked as closing and hidden (with its panels, the settings panel included), then the event loop
 /// stops; `run_with_core` then quits and joins the core, which saves the session, exactly as after
 /// the last window's red button. No `CloseWindow` goes to the core, so no window leaves the saved
 /// session (what is saved is what the user had open). Nothing heavy runs here.

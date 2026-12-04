@@ -647,10 +647,62 @@ pub fn login_rows(entries: &[LoginEntry]) -> Vec<LoginRow> {
 
 // ---------------------------------------------------------------- layout
 
+/// What a request for the settings panel does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsStep {
+    /// No panel shows: open it in the asking window.
+    Open,
+    /// It shows in another window: move it to the asking one.
+    Move,
+    /// It shows in the asking window and stays (switching to the requested section, if any).
+    Stay,
+    /// Close it.
+    Close,
+}
+
+/// The rule of the one settings panel: `shown_in` is the window it shows in, `from` the asking
+/// window. With `toggle` (⌘,) asking again in the same window closes it; otherwise ("All
+/// settings…", "Privacy settings…") it stays open. Another window always gets the panel.
+#[must_use]
+pub fn settings_step<W: PartialEq>(shown_in: Option<&W>, from: &W, toggle: bool) -> SettingsStep {
+    match shown_in {
+        None => SettingsStep::Open,
+        Some(w) if w != from => SettingsStep::Move,
+        Some(_) if toggle => SettingsStep::Close,
+        Some(_) => SettingsStep::Stay,
+    }
+}
+
 /// Sizes of the overlay panels, in logical pixels from the main window's
 /// top-left corner. The native host and the tests use the same numbers.
 pub mod layout {
     use super::PopMode;
+
+    /// Width of the settings panel docked on the right.
+    pub const SETTINGS_WIDTH: f64 = 420.0;
+    /// The narrowest the settings panel gets: its rows (text beside a control) still fit.
+    pub const SETTINGS_MIN_WIDTH: f64 = 320.0;
+    /// Page left visible beside the settings panel, as long as the panel keeps
+    /// [`SETTINGS_MIN_WIDTH`].
+    pub const SETTINGS_PAGE_MIN: f64 = 320.0;
+
+    /// The settings panel: docked to the window's right edge, from under the top band to the
+    /// window's bottom. [`SETTINGS_WIDTH`] wide, narrower on a narrow window so that
+    /// [`SETTINGS_PAGE_MIN`] of the page stays visible, never under [`SETTINGS_MIN_WIDTH`] and
+    /// never wider than the window.
+    #[must_use]
+    pub fn settings_frame(win_w: f64, win_h: f64) -> Frame {
+        let width = (win_w - SETTINGS_PAGE_MIN)
+            .clamp(SETTINGS_MIN_WIDTH, SETTINGS_WIDTH)
+            .min(win_w.max(0.0));
+        let top = crate::CHROME_HEIGHT;
+        Frame {
+            left: (win_w - width).max(0.0),
+            top,
+            width,
+            height: (win_h - top).max(0.0),
+        }
+    }
 
     /// Width of the three right-pill menus (downloads, dots menu, shield): one
     /// standard place under the pill, so a menu never moves.
@@ -1422,7 +1474,7 @@ pub const MENU_PRIVATE_NOTE: &str = "Open a normal window to import";
 /// tools). Disabled in a protected window; a private window has it.
 pub const MENU_DEV_TOOLS_LABEL: &str = "Developer tools";
 
-/// The row that opens the settings window (also in private and protected windows; the settings
+/// The row that opens the settings panel (also in private and protected windows; the settings
 /// are app-wide).
 pub const MENU_SETTINGS_LABEL: &str = "All settings…";
 
@@ -1433,7 +1485,7 @@ pub const MENU_SETTINGS_LABEL: &str = "All settings…";
 pub const MENU_QUICK_HEIGHT: f64 = 3.0 * layout::MENU_ROW + layout::MENU_SEPARATOR;
 
 /// The setting the quick "Ad blocking" switch reads and writes: the default blocking mode, the
-/// one the Settings window's Privacy section sets (per-site modes still take precedence).
+/// one the Settings panel's Privacy section sets (per-site modes still take precedence).
 pub const MENU_BLOCKING_KEY: &str = "privacy.default";
 
 /// Whether the switch is on for a stored [`MENU_BLOCKING_KEY`] value: only `off` turns blocking
@@ -1540,7 +1592,7 @@ pub enum MenuAction {
     Find,
     /// ⌘P: print the active page.
     Print,
-    /// ⌘,: open the settings window.
+    /// ⌘,: open the settings panel.
     Settings,
     /// Import bookmarks and history of this browser.
     Browser(ImportSource),
@@ -3691,5 +3743,37 @@ mod group_list_tests {
         assert_eq!(one.top, layout::PILL_MENU_TOP);
         let narrow = layout::frame(PopMode::Shield, 3, 300.0, 400.0);
         assert!(narrow.left >= 0.0 && narrow.left + narrow.width <= 300.0);
+    }
+
+    #[test]
+    fn the_settings_panel_docks_right_over_the_full_height_below_the_band() {
+        let f = layout::settings_frame(1100.0, 760.0);
+        assert_eq!(f.width, layout::SETTINGS_WIDTH);
+        assert_eq!(f.left + f.width, 1100.0);
+        assert_eq!(f.top, crate::CHROME_HEIGHT);
+        assert_eq!(f.top + f.height, 760.0);
+    }
+
+    #[test]
+    fn the_settings_panel_narrows_to_keep_the_page_visible() {
+        let capped = layout::settings_frame(700.0, 500.0);
+        assert_eq!(capped.width, 380.0);
+        assert_eq!(capped.left, layout::SETTINGS_PAGE_MIN);
+        // The smallest browser window: the panel keeps its own minimum.
+        let smallest = layout::settings_frame(480.0, 360.0);
+        assert_eq!(smallest.width, layout::SETTINGS_MIN_WIDTH);
+        assert_eq!(smallest.left, 160.0);
+        let tiny = layout::settings_frame(200.0, 40.0);
+        assert_eq!((tiny.left, tiny.width, tiny.height), (0.0, 200.0, 0.0));
+    }
+
+    #[test]
+    fn cmd_comma_toggles_the_settings_panel_and_other_windows_take_it_over() {
+        for toggle in [false, true] {
+            assert_eq!(settings_step(None, &1, toggle), SettingsStep::Open);
+            assert_eq!(settings_step(Some(&2), &1, toggle), SettingsStep::Move);
+        }
+        assert_eq!(settings_step(Some(&1), &1, true), SettingsStep::Close);
+        assert_eq!(settings_step(Some(&1), &1, false), SettingsStep::Stay);
     }
 }

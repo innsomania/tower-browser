@@ -1,16 +1,17 @@
-//! The settings window on the UI thread: it turns the worker's [`Snapshot`] into the properties of
+//! The settings panel on the UI thread: it turns the worker's [`Snapshot`] into the properties of
 //! `SettingsWindow` (`ui/settings.slint`) and the window's callbacks into worker requests
 //! ([`settings_worker`]). The pure rules (sections, narrow layout, validation, parsing) are in
 //! `settings_logic`.
 //!
-//! There is one settings window per app. It is app-wide: it reads and writes the NORMAL profile's
-//! settings, saved logins and remembered site permissions, also when it was opened from a private
+//! There is one settings panel per app, docked in the browser window it was opened from. It is
+//! app-wide: it reads and writes the NORMAL profile's
+//! settings, saved logins and remembered site permissions, also when it shows in a private
 //! or protected window (this is the one place those lists appear), and its import rows work there
-//! because the settings window is not a private window. Every change is stored at once (no Save
+//! because the settings panel never runs on a private profile. Every change is stored at once (no Save
 //! button) and the window then shows what the core answered; a refused change shows the core's text
 //! above the cards. Appearance changes are handed to the application (`Hooks::appearance_changed`),
-//! which repaints every open window. The window has the system's red close button and no Esc
-//! handling; closing it drops nothing.
+//! which repaints every open window. The ✕ button, Esc and ⌘, close the panel
+//! (`Hooks::close`); closing it drops nothing.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -39,6 +40,8 @@ pub type DefaultDone = Box<dyn Fn(Result<(), String>) + Send + Sync>;
 
 /// What the window needs from the application (the binary owns the native calls and the windows).
 pub struct Hooks {
+    /// The user closes the panel (✕, Esc or ⌘,).
+    pub close: Box<dyn Fn()>,
     /// Sends a request to the settings worker.
     pub ask: Box<dyn Fn(Request)>,
     /// The id of the active tab of a normal window (an import goes through its window).
@@ -85,7 +88,7 @@ struct State {
     default_status: Option<DefaultBrowser>,
 }
 
-/// The settings window and its state.
+/// The settings panel and its state.
 pub struct SettingsUi {
     window: SettingsWindow,
     state: RefCell<State>,
@@ -178,8 +181,9 @@ impl SettingsUi {
         Ok(ui)
     }
 
-    /// Shows the window (again: brings it forward) and reads everything fresh. With `section`
-    /// the window switches to that section (also when it is open already); with `None` it keeps
+    /// Shows the component's window (the application docks it), gives it the keyboard focus and
+    /// reads everything fresh. With `section`
+    /// the panel switches to that section (also when it is open already); with `None` it keeps
     /// the one it shows ([`settings_logic::section_to_show`]).
     ///
     /// # Errors
@@ -187,11 +191,21 @@ impl SettingsUi {
     pub fn open(&self, section: Option<Section>) -> Result<(), slint::PlatformError> {
         self.window
             .set_section(logic::section_to_show(self.window.get_section(), section));
-        self.window.show()?;
+        // Shown once: docked, the application alone puts the native window in and out.
+        if !self.window.window().is_visible() {
+            self.window.show()?;
+        }
+        self.window.invoke_take_keyboard();
         self.render();
         self.refresh_default_browser();
         (self.hooks.ask)(Request::Load);
         Ok(())
+    }
+
+    /// The component's window, whose native view the application docks in a browser window.
+    #[must_use]
+    pub fn slint_window(&self) -> &slint::Window {
+        self.window.window()
     }
 
     /// Hides the window (the app is quitting).
@@ -202,11 +216,20 @@ impl SettingsUi {
         self.window.hide()
     }
 
-    /// The window's colors and motion, from the application's palette for this window.
-    pub fn set_look(&self, palette: &Palette, dark: bool, reduce_motion: bool) {
+    /// The panel's colors, motion and transparency, from the application's palette for it.
+    pub fn set_look(
+        &self,
+        palette: &Palette,
+        dark: bool,
+        reduce_motion: bool,
+        reduce_transparency: bool,
+    ) {
         let theme = self.window.global::<Theme>();
         crate::ui::Shell::set_theme_colors(&theme, palette);
         theme.set_reduce_motion(reduce_motion);
+        theme.set_reduce_transparency(reduce_transparency);
+        // On macOS the native glass lies under the panel (`chrome_native::settings_install`).
+        theme.set_native(cfg!(target_os = "macos"));
         self.state.borrow_mut().dark = dark;
         self.render();
     }
@@ -286,6 +309,7 @@ impl SettingsUi {
                 });
             }};
         }
+        on!(on_close_requested, |ui| (ui.hooks.close)());
         on!(on_choose, |ui, group, id| ui
             .choose(group.as_str(), id.as_str()));
         on!(on_toggle_band_motion, |ui| {

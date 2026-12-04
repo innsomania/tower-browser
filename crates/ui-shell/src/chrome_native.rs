@@ -59,8 +59,9 @@ pub use imp::{
     Look, PanelEvents, PopEvents, WindowKey, add_page_view, apply, begin_window_drag,
     disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_install,
     panel_set, pick_csv_file, pick_folder, pop_install, pop_pointer, pop_set, reduce_motion,
-    reduce_transparency, set_island, set_page_blank, set_page_fullscreen, system_is_dark,
-    toggle_window_fullscreen, utc_offset_ms, window_is_fullscreen, zoom_window,
+    reduce_transparency, set_island, set_page_blank, set_page_fullscreen, settings_attach,
+    settings_detach, settings_install, settings_paint, system_is_dark, toggle_window_fullscreen,
+    utc_offset_ms, window_is_fullscreen, zoom_window,
 };
 
 #[cfg(target_os = "macos")]
@@ -126,24 +127,25 @@ mod imp {
 
     use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool};
+    use objc2::runtime::{AnyObject, Bool, ProtocolObject};
     use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, class, msg_send};
     use objc2_app_kit::{
-        NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-        NSApplication, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSEvent, NSEventMask,
-        NSEventType, NSGradient, NSImage, NSImageScaling, NSImageView, NSModalResponseOK,
-        NSOpenPanel, NSTitlePosition, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-        NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
-        NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification,
-        NSWindowDidChangeOcclusionStateNotification, NSWindowDidEndLiveResizeNotification,
-        NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-        NSWindowDidResizeNotification, NSWindowOcclusionState, NSWindowOrderingMode,
-        NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+        NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance, NSAppearanceCustomization,
+        NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSAutoresizingMaskOptions,
+        NSBox, NSBoxType, NSColor, NSEvent, NSEventMask, NSEventType, NSGradient, NSImage,
+        NSImageScaling, NSImageView, NSModalResponseOK, NSOpenPanel, NSTitlePosition, NSView,
+        NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+        NSVisualEffectView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
+        NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification,
+        NSWindowDidEndLiveResizeNotification, NSWindowDidEnterFullScreenNotification,
+        NSWindowDidExitFullScreenNotification, NSWindowDidResizeNotification,
+        NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
+        NSWorkspace,
     };
     use objc2_foundation::{
-        NSArray, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSProcessInfo,
-        NSProcessInfoPowerStateDidChangeNotification, NSRect, NSRunLoop, NSRunLoopCommonModes,
-        NSSize, NSString, NSTimeZone, NSTimer,
+        NSArray, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSPoint,
+        NSProcessInfo, NSProcessInfoPowerStateDidChangeNotification, NSRect, NSRunLoop,
+        NSRunLoopCommonModes, NSSize, NSString, NSTimeZone, NSTimer,
     };
 
     use super::BAND_HEIGHT;
@@ -1750,6 +1752,263 @@ mod imp {
                 .insert(key, PopHostState { shared, glass: g })
         });
         true
+    }
+
+    /// Duration of the settings panel's slide, in seconds.
+    const SETTINGS_SLIDE_S: f64 = 0.2;
+    /// How far right of its place the panel starts (and ends) its slide, fading.
+    const SETTINGS_SLIDE_BY: f64 = 48.0;
+
+    /// The window the settings panel is docked in, and what watches that window's size.
+    struct SettingsDock {
+        key: WindowKey,
+        parent: Retained<NSWindow>,
+        observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    }
+
+    /// The settings panel's native host: one window for the app, a child of the window it shows in.
+    struct SettingsHost {
+        child: Retained<NSWindow>,
+        glass: Glass,
+        dock: RefCell<Option<SettingsDock>>,
+        /// The slide out is running.
+        closing: Cell<bool>,
+        /// Grows with every attach and detach, so a finished slide out knows it is still wanted.
+        generation: Cell<u64>,
+    }
+
+    thread_local! {
+        static SETTINGS_HOST: RefCell<Option<Rc<SettingsHost>>> = const { RefCell::new(None) };
+    }
+
+    fn settings_host() -> Option<Rc<SettingsHost>> {
+        SETTINGS_HOST.with(|h| h.borrow().clone())
+    }
+
+    /// The panel's place in screen coordinates (`panels::layout::settings_frame`).
+    fn settings_place(parent: &NSWindow) -> Option<NSRect> {
+        let content = parent.contentView()?;
+        let in_window = content.convertRect_toView(content.bounds(), None);
+        let screen = parent.convertRectToScreen(in_window);
+        let f = panels::layout::settings_frame(screen.size.width, screen.size.height);
+        let top = screen.origin.y + screen.size.height - f.top;
+        Some(NSRect::new(
+            NSPoint::new(screen.origin.x + f.left, top - f.height),
+            NSSize::new(f.width, f.height),
+        ))
+    }
+
+    fn settings_reposition() {
+        let Some(host) = settings_host() else {
+            return;
+        };
+        let parent = host.dock.borrow().as_ref().map(|d| d.parent.clone());
+        if let Some(frame) = parent.and_then(|p| settings_place(&p)) {
+            host.child.setFrame_display(frame, true);
+        }
+    }
+
+    fn slid(frame: NSRect) -> NSRect {
+        NSRect::new(
+            NSPoint::new(frame.origin.x + SETTINGS_SLIDE_BY, frame.origin.y),
+            frame.size,
+        )
+    }
+
+    /// Animates the panel window to `frame` and `alpha`, then calls `done`.
+    fn settings_slide(
+        child: &Retained<NSWindow>,
+        frame: NSRect,
+        alpha: f64,
+        done: impl Fn() + 'static,
+    ) {
+        let child = child.clone();
+        let changes = RcBlock::new(move |context: NonNull<NSAnimationContext>| {
+            // SAFETY: AppKit passes the live current context for this call.
+            unsafe { context.as_ref() }.setDuration(SETTINGS_SLIDE_S);
+            let animator = child.animator();
+            animator.setFrame_display(frame, true);
+            animator.setAlphaValue(alpha);
+        });
+        let done = RcBlock::new(done);
+        NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
+    }
+
+    /// Takes the panel out of its window at once; the window gets the keyboard back.
+    fn settings_undock(host: &SettingsHost) {
+        let Some(dock) = host.dock.borrow_mut().take() else {
+            return;
+        };
+        host.closing.set(false);
+        let center = NSNotificationCenter::defaultCenter();
+        for observer in &dock.observers {
+            // SAFETY: a token this center returned; removed once.
+            unsafe { center.removeObserver(observer.as_ref()) };
+        }
+        let was_key = host.child.isKeyWindow();
+        dock.parent.removeChildWindow(&host.child);
+        host.child.orderOut(None);
+        host.child.setIgnoresMouseEvents(true);
+        if was_key {
+            dock.parent.makeKeyWindow();
+        }
+    }
+
+    /// Makes `view` (the content view of the settings component's own, already shown window) the
+    /// settings panel: no window of its own any more, glass under it, hidden until
+    /// [`settings_attach`]. Returns false (and changes nothing) off the main thread or without a
+    /// window.
+    pub fn settings_install(view: &NSView, look: &Look) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let Some(child) = view.window() else {
+            println!("settings panel: view has no window");
+            return false;
+        };
+        // SAFETY: plain getter on a live view; main thread.
+        let Some(frame_view) = (unsafe { view.superview() }) else {
+            println!("settings panel: content view has no superview");
+            return false;
+        };
+        child.setOpaque(false);
+        child.setBackgroundColor(Some(&NSColor::clearColor()));
+        child.setHasShadow(false);
+        child.setIgnoresMouseEvents(true);
+        child.setCollectionBehavior(NSWindowCollectionBehavior::IgnoresCycle);
+        let g = glass(mtm, frame_view.bounds(), POP_RADIUS);
+        g.view
+            .setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        g.view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        frame_view.addSubview_positioned_relativeTo(
+            &g.view,
+            NSWindowOrderingMode::Below,
+            Some(view),
+        );
+        paint_panel(&g, look);
+        child.orderOut(None);
+        let host = Rc::new(SettingsHost {
+            child,
+            glass: g,
+            dock: RefCell::new(None),
+            closing: Cell::new(false),
+            generation: Cell::new(0),
+        });
+        SETTINGS_HOST.with(|h| *h.borrow_mut() = Some(host));
+        true
+    }
+
+    /// Repaints the settings panel's glass (never with a private look).
+    pub fn settings_paint(look: &Look) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        if let Some(host) = settings_host() {
+            paint_panel(&host.glass, look);
+        }
+    }
+
+    /// Docks the settings panel in the window `key` (moving it from another one) and gives it the
+    /// keyboard. A panel that was not showing there slides in from the right; at once with Reduce
+    /// Motion. False before [`settings_install`] or for an unknown window.
+    pub fn settings_attach(key: WindowKey) -> bool {
+        if MainThreadMarker::new().is_none() {
+            return false;
+        }
+        let Some(host) = settings_host() else {
+            return false;
+        };
+        let Some(parent) = CHROME.with(|c| c.borrow().get(&key).map(|c| c.window.clone())) else {
+            return false;
+        };
+        let Some(place) = settings_place(&parent) else {
+            return false;
+        };
+        host.generation.set(host.generation.get() + 1);
+        let there =
+            host.dock.borrow().as_ref().is_some_and(|d| d.key == key) && !host.closing.get();
+        if !there {
+            settings_undock(&host);
+            // SAFETY: both are live windows of this application; main thread.
+            unsafe { parent.addChildWindow_ordered(&host.child, NSWindowOrderingMode::Above) };
+            let block = RcBlock::new(|_n: NonNull<NSNotification>| settings_reposition());
+            let center = NSNotificationCenter::defaultCenter();
+            // SAFETY: the names are AppKit's constants.
+            let names = unsafe {
+                [
+                    NSWindowDidResizeNotification,
+                    NSWindowDidEndLiveResizeNotification,
+                    NSWindowDidEnterFullScreenNotification,
+                    NSWindowDidExitFullScreenNotification,
+                ]
+            };
+            let observers = names
+                .map(|name| {
+                    // SAFETY: the block runs on the posting (main) thread and captures nothing.
+                    unsafe {
+                        center.addObserverForName_object_queue_usingBlock(
+                            Some(name),
+                            Some(&parent),
+                            None,
+                            &block,
+                        )
+                    }
+                })
+                .into();
+            *host.dock.borrow_mut() = Some(SettingsDock {
+                key,
+                parent: parent.clone(),
+                observers,
+            });
+        }
+        host.child.setIgnoresMouseEvents(false);
+        if there || reduce_motion() {
+            host.child.setFrame_display(place, true);
+            host.child.setAlphaValue(1.0);
+            host.child.makeKeyAndOrderFront(None);
+        } else {
+            host.child.setFrame_display(slid(place), true);
+            host.child.setAlphaValue(0.0);
+            host.child.makeKeyAndOrderFront(None);
+            settings_slide(&host.child, place, 1.0, || {});
+        }
+        true
+    }
+
+    /// Closes the settings panel: it slides out to the right (`animate`, unless Reduce Motion)
+    /// or goes at once (its window is closing). Does nothing when it is not docked.
+    pub fn settings_detach(animate: bool) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let Some(host) = settings_host() else {
+            return;
+        };
+        let Some(parent) = host.dock.borrow().as_ref().map(|d| d.parent.clone()) else {
+            return;
+        };
+        let generation = host.generation.get() + 1;
+        host.generation.set(generation);
+        if !animate || reduce_motion() {
+            settings_undock(&host);
+            return;
+        }
+        host.closing.set(true);
+        host.child.setIgnoresMouseEvents(true);
+        if host.child.isKeyWindow() {
+            parent.makeKeyWindow();
+        }
+        let out = slid(host.child.frame());
+        settings_slide(&host.child, out, 0.0, move || {
+            if let Some(host) = settings_host()
+                && host.generation.get() == generation
+            {
+                settings_undock(&host);
+            }
+        });
     }
 
     /// Corner radius of the page area (`tokens.md` section 3, equals the window's).

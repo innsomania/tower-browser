@@ -1,4 +1,4 @@
-//! The pure logic of the settings window (no Slint, no AppKit, no app-core calls): the section
+//! The pure logic of the settings panel (no Slint, no AppKit, no app-core calls): the section
 //! list, the narrow-window rule, and the parsing, validation and grouping of the values the
 //! window edits. `settings_ui` renders and wires it.
 //!
@@ -11,17 +11,11 @@ use std::fmt::Write as _;
 
 use app_core::{LoginSummary, PermissionKind, SitePermission};
 
-/// The app's name as the settings window shows it (one place, so a rename touches one line).
+/// The app's name as the settings panel shows it (one place, so a rename touches one line).
 pub const APP_NAME: &str = "Oxira";
 
 /// Below this window width (logical px) the sidebar turns into a row of section buttons on top.
 pub const NARROW_BELOW: f32 = 640.0;
-
-/// Smallest settings window (logical px); mirrored by `min-width` / `min-height` in
-/// `ui/settings.slint`.
-pub const MIN_WIDTH: f32 = 480.0;
-/// See [`MIN_WIDTH`].
-pub const MIN_HEIGHT: f32 = 400.0;
 
 /// Smallest browser window (logical px): 480 x 360 keeps the left pill, a shortened island and the
 /// right pill on one band. Mirrored by `min-width` / `min-height` of `ShellWindow` in
@@ -30,7 +24,7 @@ pub const BROWSER_MIN_WIDTH: f32 = 480.0;
 /// See [`BROWSER_MIN_WIDTH`].
 pub const BROWSER_MIN_HEIGHT: f32 = 360.0;
 
-/// How the settings window lays out its navigation.
+/// How the settings panel lays out its navigation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
     /// Sidebar on the left, cards on the right.
@@ -118,7 +112,7 @@ impl Section {
     }
 }
 
-/// The section index the settings window shows when it is opened: the requested section, or,
+/// The section index the settings panel shows when it is opened: the requested section, or,
 /// when none is asked for (⌘, and the dots menu's "All settings…"), the one it already shows (the
 /// last used one; the first on a new window). `current` out of range counts as the first one.
 #[must_use]
@@ -641,7 +635,6 @@ mod tests {
         assert_eq!(layout_for(639.9), Layout::Narrow);
         assert_eq!(layout_for(640.0), Layout::Wide);
         assert_eq!(layout_for(1000.0), Layout::Wide);
-        const { assert!(MIN_WIDTH < NARROW_BELOW) };
         const { assert!(BROWSER_MIN_WIDTH <= 500.0 && BROWSER_MIN_HEIGHT <= 400.0) };
     }
 

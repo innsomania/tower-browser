@@ -1,5 +1,6 @@
-// The settings window (design/mockups/settings.html, D2): a sidebar with the sections on the left
-// and cards on the right (rows of "label + description, control"). Below 640 px the sidebar turns
+// The settings panel, docked on the right of a browser window (native host: `settings_install` in
+// src/chrome_native.rs). Design (design/mockups/settings.html, D2): a sidebar with the sections on
+// the left and cards on the right (rows of "label + description, control"). Below 640 px the sidebar turns
 // into one section picker on top (the rule is `layout_for` in src/settings_logic.rs). The window
 // holds no logic: src/settings_ui.rs fills the properties from the core's answers and turns the
 // callbacks into requests. Colors and motion come from `Theme` (set from src/theme.rs); with
@@ -422,13 +423,20 @@ component Note inherits Text {
 }
 
 export component SettingsWindow inherits Window {
-    title: "Settings";
-    // Smallest window (MIN_WIDTH / MIN_HEIGHT in src/settings_logic.rs).
-    min-width: 480px;
-    min-height: 400px;
-    preferred-width: 920px;
-    preferred-height: 680px;
-    background: Theme.page;
+    title: "";
+    no-frame: true;
+    // The glass under the panel is native; the native host also sizes the window
+    // (`panels::layout::settings_frame`).
+    background: transparent;
+    preferred-width: 420px;
+    preferred-height: 600px;
+    forward-focus: keys;
+
+    // The ✕ button, Esc and ⌘, close the panel.
+    callback close-requested();
+    public function take-keyboard() {
+        keys.focus();
+    }
 
     // The sidebar entries; `id` is the section's index.
     in property <[ChoiceItem]> section-choices;
@@ -508,9 +516,32 @@ export component SettingsWindow inherits Window {
     property <length> side-width: root.narrow ? 0px : 190px;
 
     // Placed by hand (no top-level layout), so the window's size limits do not depend on `narrow`.
-    Rectangle {
+    keys := FocusScope {
         width: root.width;
         height: root.height;
+        key-pressed(event) => {
+            if (event.text == Key.Escape || (event.modifiers.meta && event.text == ",")) {
+                root.close-requested();
+                return accept;
+            }
+            return reject;
+        }
+        // The pop window's rounded surface: the theme's solid glass color underneath, the `pop`
+        // tint over it and the `pop-border` edge.
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: (Theme.native && !Theme.reduce-transparency) ? Theme.glass-solid.with-alpha(0.6) : Theme.glass-solid;
+            border-radius: 20px;
+        }
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: Theme.reduce-transparency ? transparent : Theme.pop;
+            border-radius: 20px;
+            border-width: 1px;
+            border-color: Theme.pop-border;
+        }
         if !root.narrow : Rectangle {
             x: 0px;
             width: root.side-width;
@@ -555,7 +586,8 @@ export component SettingsWindow inherits Window {
                 Select {
                     x: 16px;
                     y: 11px;
-                    width: parent.width - 32px;
+                    // Leaves room for the ✕ button.
+                    width: parent.width - 68px;
                     choices: root.section-choices;
                     label: root.section-label;
                     picked(id) => { root.choose("section", id); }
@@ -877,5 +909,29 @@ export component SettingsWindow inherits Window {
                 }
             }
         }
+    }
+
+    Rectangle {
+        x: root.width - 44px;
+        y: 12px;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: close-area.has-hover ? Theme.accent-soft : transparent;
+        animate background { duration: Theme.hover-ms; easing: ease-out; }
+        accessible-role: button;
+        accessible-label: "Close settings";
+        accessible-action-default => { root.close-requested(); }
+        PressShade { pressed: close-area.pressed; border-radius: 8px; }
+        Image {
+            source: @image-url("icons/close.svg");
+            colorize: close-area.has-hover ? Theme.text : Theme.text-secondary;
+            image-fit: contain;
+            width: 10px;
+            height: 10px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        close-area := TouchArea { clicked => { root.close-requested(); } }
     }
 }

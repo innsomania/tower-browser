@@ -1462,7 +1462,7 @@ impl Ctx {
     }
 
     /// The dots menu's "Sponsorlu kısayollar" switch: the `newtab.show_sponsored` setting (the
-    /// Settings window has the same switch), stored through the settings worker.
+    /// Settings panel has the same switch), stored through the settings worker.
     fn launchpad_toggle_sponsored(&self) {
         if self.pop.state.borrow().mode != Some(PopMode::Launchpad) {
             return;
@@ -1525,7 +1525,7 @@ impl Ctx {
         self.act(|m| m.zoom(action));
     }
 
-    /// The dots menu's "Ayarlar…": closes the panel and opens the settings window (⌘,).
+    /// The dots menu's "Ayarlar…": closes the panel and opens the settings panel (⌘,).
     fn launchpad_settings(&self) {
         self.pop.close();
         (self.sink)(Command::ShowSettings(None));
@@ -1735,7 +1735,7 @@ impl Ctx {
         self.pop.render(self.vm.borrow().tabs());
     }
 
-    /// "Privacy settings…": closes the popover and opens the settings window on its Privacy
+    /// "Privacy settings…": closes the popover and opens the settings panel on its Privacy
     /// section (also when the window is open already).
     fn shield_settings(&self) {
         self.pop.close();
@@ -2412,7 +2412,7 @@ impl Shell {
         let c = ctx.clone();
         window.on_close_window(move || c.act(ViewModel::close_window));
         let c = ctx.clone();
-        window.on_show_settings(move || c.act(|_| vec![Command::ShowSettings(None)]));
+        window.on_show_settings(move || c.act(|_| vec![Command::ToggleSettings]));
         let c = ctx.clone();
         window.on_tile_menu(move |g| {
             let group = usize::try_from(g).unwrap_or(usize::MAX);
@@ -2629,7 +2629,7 @@ impl Shell {
         self.window.set_app_dark(dark);
     }
 
-    /// The `newtab.show_sponsored` setting changed (any window, the Settings window, the CLI):
+    /// The `newtab.show_sponsored` setting changed (any window, the Settings panel, the CLI):
     /// the Launchpad's "Sponsorlu" section follows.
     pub fn set_show_sponsored(&self, on: bool) {
         self.pop.set_sponsored(on, self.vm.borrow().tabs());
@@ -2877,7 +2877,7 @@ impl Shell {
     }
 
     /// Sets the colors of a window's `Theme` global from a palette (also used by the settings
-    /// window, which has its own global).
+    /// panel, which has its own global).
     pub fn set_theme_colors(t: &Theme, p: &Palette) {
         t.set_page(color(p.page_bg));
         t.set_divider(color(p.divider));

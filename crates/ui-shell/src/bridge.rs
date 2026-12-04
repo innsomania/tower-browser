@@ -361,8 +361,8 @@ async fn execute(
             Some(window) => handle.close_window(window).await,
             None => Ok(()),
         },
-        // Handled by the application before the bridge (the settings window, the quit).
-        Command::ShowSettings(_) | Command::Quit => Ok(()),
+        // Handled by the application before the bridge (the settings panel, the quit).
+        Command::ShowSettings(_) | Command::ToggleSettings | Command::Quit => Ok(()),
         Command::CloseTab(id) => handle.close_tab(to_core(id)).await,
         Command::ActivateTab(id) => handle.activate(to_core(id)).await,
         Command::Navigate { tab, input } => handle.navigate(to_core(tab), &input).await,

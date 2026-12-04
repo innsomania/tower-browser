@@ -351,11 +351,15 @@ pub enum Command {
     /// Close this window with all its tabs (⌘⇧W). The application decides
     /// what that means for the last window (it quits).
     CloseWindow,
-    /// Open the settings window (⌘, and the dots menu's "All settings…"), on the given section
-    /// (the shield popover's "Privacy settings…" asks for [`Section::Privacy`]) or, with `None`,
-    /// on the one it shows (the last used one). If the window is open it switches and comes to
-    /// the front. Handled by the application's window code, never sent to the core.
+    /// Open the settings panel in this window (the dots menu's "All settings…"), on the given
+    /// section (the shield popover's "Privacy settings…" asks for [`Section::Privacy`]) or, with
+    /// `None`, on the one it shows (the last used one). If the panel is open it switches and takes
+    /// the keyboard; from another window it moves here. Handled by the application's window code,
+    /// never sent to the core.
     ShowSettings(Option<Section>),
+    /// ⌘,: like `ShowSettings(None)`, but closes the panel when it is open in this window
+    /// ([`crate::panels::settings_step`]). Never sent to the core.
+    ToggleSettings,
     /// Quit the app (the dots menu's "Quit Oxira"): the same way as closing the last window
     /// (`quit_app` in `main.rs`: the event loop stops, then the core saves the session and is
     /// joined). Handled by the application's window code, never sent to the core.

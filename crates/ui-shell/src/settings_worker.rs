@@ -1,4 +1,4 @@
-//! The settings window's worker: every read and write of a setting, a remembered site permission,
+//! The settings panel's worker: every read and write of a setting, a remembered site permission,
 //! a saved login or an import runs here, on the core thread's runtime, never on the UI thread.
 //!
 //! The window is app-wide: it always works on the normal profile (`BrowserHandle`'s settings,
@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 
 use crate::panels::ImportOutcome;
 
-/// Everything the settings window shows, read in one go.
+/// Everything the settings panel shows, read in one go.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     /// Setting key to effective value (the default when nothing is stored).
