@@ -32,6 +32,11 @@ export global Theme {
     // Search panel opening (dim and card): fade and a small scale; with Reduce Motion only a
     // 120 ms fade (the scale is dropped where it is used).
     out property <duration> search-ms: self.reduce-motion ? 120ms : 200ms;
+    // Pop panels (menus, popovers, lists) and the suggestion panel opening use `pop-ms` and
+    // `search-ms`: fade and a small scale; with Reduce Motion only the fade.
+    out property <duration> pop-ms: self.reduce-motion ? 120ms : 200ms;
+    // Pop panels (the Launchpad too) closing: fade and a smaller scale, then the window hides.
+    out property <duration> pop-close-ms: self.reduce-motion ? 80ms : 120ms;
     // Launchpad opening (new-tab button, Cmd+T/K): fade and scale; Reduce Motion: 120 ms fade only.
     out property <duration> launchpad-ms: self.reduce-motion ? 120ms : 240ms;
     // Group list opening: fade and a slide; with Reduce Motion no slide, 120 ms fade.

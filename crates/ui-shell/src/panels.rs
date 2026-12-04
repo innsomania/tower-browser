@@ -673,6 +673,195 @@ pub fn settings_step<W: PartialEq>(shown_in: Option<&W>, from: &W, toggle: bool)
     }
 }
 
+// ------------------------------------------------- pop panels: open and close
+
+/// How long after the native show a panel's fade/scale-in is started, so that it starts
+/// from 0 on a rendered frame.
+pub const POP_IN_DELAY_MS: u64 = 50;
+
+/// What the native host of a panel window does with the window's opacity (the glass under
+/// the content does not fade with the content).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopFade {
+    /// Invisible at once (just shown; [`PopFade::In`] follows).
+    Clear,
+    /// Fade to opaque over this time.
+    In(std::time::Duration),
+    /// Closing: no more input, the keyboard goes back, fade out over this time.
+    Out(std::time::Duration),
+}
+
+/// What an opening panel has to do about its animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopOpen {
+    /// This panel is already open: nothing restarts.
+    Keep,
+    /// Opened again while it was closing: it fades back from where it is.
+    Resume,
+    /// Starts from 0: [`PopMotion::open_due`] with `ticket` after [`POP_IN_DELAY_MS`].
+    /// `from_hidden` says that the window was not on screen.
+    Replay { ticket: u64, from_hidden: bool },
+}
+
+/// The open/close animation state of the pop panel window. It only decides; the host keeps
+/// the time and hands back the ticket, and a ticket that was overtaken does nothing.
+#[derive(Debug, Default)]
+pub struct PopMotion {
+    /// The panel in the window, until the window is hidden.
+    panel: Option<PopMode>,
+    is_in: bool,
+    closing: bool,
+    ticket: u64,
+}
+
+impl PopMotion {
+    /// The window's `pop-in` flag.
+    #[must_use]
+    pub fn is_in(&self) -> bool {
+        self.is_in
+    }
+
+    /// The window's `pop-closing` flag.
+    #[must_use]
+    pub fn is_closing(&self) -> bool {
+        self.closing
+    }
+
+    /// `mode` is being shown. Cancels a pending hide.
+    pub fn open(&mut self, mode: PopMode) -> PopOpen {
+        let before = self.panel.replace(mode);
+        if before == Some(mode) {
+            if !self.closing {
+                return PopOpen::Keep;
+            }
+            self.ticket += 1;
+            self.closing = false;
+            self.is_in = true;
+            return PopOpen::Resume;
+        }
+        self.ticket += 1;
+        self.closing = false;
+        self.is_in = false;
+        PopOpen::Replay {
+            ticket: self.ticket,
+            from_hidden: before.is_none(),
+        }
+    }
+
+    /// The delay after an open is over: true when the panel now animates in.
+    pub fn open_due(&mut self, ticket: u64) -> bool {
+        let due = ticket == self.ticket && self.panel.is_some() && !self.closing;
+        if due {
+            self.is_in = true;
+        }
+        due
+    }
+
+    /// Starts closing: the ticket for [`PopMotion::hide_due`], `None` when nothing is open.
+    pub fn close(&mut self) -> Option<u64> {
+        if self.panel.is_none() || self.closing {
+            return None;
+        }
+        self.ticket += 1;
+        self.closing = true;
+        self.is_in = false;
+        Some(self.ticket)
+    }
+
+    /// The close duration is over: true when the window is to be hidden now.
+    pub fn hide_due(&mut self, ticket: u64) -> bool {
+        let due = ticket == self.ticket && self.closing;
+        if due {
+            self.panel = None;
+            self.closing = false;
+        }
+        due
+    }
+}
+
+#[cfg(test)]
+mod pop_motion_tests {
+    use super::*;
+
+    fn replay(step: PopOpen) -> u64 {
+        match step {
+            PopOpen::Replay { ticket, .. } => ticket,
+            other => panic!("expected a replay, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pop_open_sets_the_flag_after_the_delay() {
+        let mut motion = PopMotion::default();
+        let step = motion.open(PopMode::Menu);
+        assert!(matches!(
+            step,
+            PopOpen::Replay {
+                from_hidden: true,
+                ..
+            }
+        ));
+        assert!(!motion.is_in());
+        assert!(motion.open_due(replay(step)));
+        assert!(motion.is_in());
+        assert_eq!(motion.open(PopMode::Menu), PopOpen::Keep);
+        assert!(motion.is_in());
+    }
+
+    #[test]
+    fn pop_switching_panels_replays_from_zero() {
+        let mut motion = PopMotion::default();
+        let first = replay(motion.open(PopMode::Menu));
+        let step = motion.open(PopMode::Downloads);
+        assert!(matches!(
+            step,
+            PopOpen::Replay {
+                from_hidden: false,
+                ..
+            }
+        ));
+        assert!(!motion.open_due(first));
+        assert!(!motion.is_in());
+        assert!(motion.open_due(replay(step)));
+    }
+
+    #[test]
+    fn pop_close_clears_the_flag_and_hides_after_the_close_duration() {
+        let mut motion = PopMotion::default();
+        assert_eq!(motion.close(), None);
+        let open = replay(motion.open(PopMode::Shield));
+        let hide = motion.close().expect("open");
+        assert!(!motion.is_in());
+        assert!(motion.is_closing());
+        // The open delay ends after the close: nothing comes back.
+        assert!(!motion.open_due(open));
+        assert_eq!(motion.close(), None);
+        assert!(motion.hide_due(hide));
+        assert!(!motion.is_closing());
+        assert!(!motion.hide_due(hide));
+    }
+
+    #[test]
+    fn pop_reopen_during_close_cancels_the_hide() {
+        let mut motion = PopMotion::default();
+        motion.open(PopMode::Launchpad);
+        let hide = motion.close().expect("open");
+        assert_eq!(motion.open(PopMode::Launchpad), PopOpen::Resume);
+        assert!(motion.is_in());
+        assert!(!motion.is_closing());
+        assert!(!motion.hide_due(hide));
+        let hide = motion.close().expect("open");
+        assert!(matches!(
+            motion.open(PopMode::History),
+            PopOpen::Replay {
+                from_hidden: false,
+                ..
+            }
+        ));
+        assert!(!motion.hide_due(hide));
+    }
+}
+
 /// Sizes of the overlay panels, in logical pixels from the main window's
 /// top-left corner. The native host and the tests use the same numbers.
 pub mod layout {

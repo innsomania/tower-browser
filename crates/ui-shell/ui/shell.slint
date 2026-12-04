@@ -638,22 +638,41 @@ export component SuggestWindow inherits Window {
     in property <[SuggestRow]> rows;
     in property <int> selected: 0;
     in property <int> hovered: -1;
+    // Set by the host a moment after the native window is shown with its first rows, and
+    // cleared when the rows are gone: the panel fades and scales in from its top edge once,
+    // not while the rows change under typing. It closes at once (it follows the typing).
+    in property <bool> panel-in: false;
+    property <float> panel-t: root.panel-in ? 1.0 : 0.0;
+    animate panel-t {
+        duration: root.panel-in ? Theme.search-ms : 0ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    property <float> panel-scale: Theme.reduce-motion ? 1.0 : 0.96 + 0.04 * root.panel-t;
 
     // The panel is ONE rounded surface, drawn here so it is readable over any page
     // (the native glass under it only adds the blur): an underlay of the theme's
     // solid glass color, the `pop` tint over it, and the `pop-border` edge. With
     // Reduce Transparency, or without native glass, the underlay is opaque.
     Rectangle {
+        transform-scale: root.panel-scale;
+        transform-origin: { x: self.width / 2, y: 0px };
+        opacity: root.panel-t;
         background: (Theme.native && !Theme.reduce-transparency) ? Theme.glass-solid.with-alpha(0.6) : Theme.glass-solid;
         border-radius: 22px;
     }
     Rectangle {
+        transform-scale: root.panel-scale;
+        transform-origin: { x: self.width / 2, y: 0px };
+        opacity: root.panel-t;
         background: Theme.reduce-transparency ? transparent : Theme.pop;
         border-radius: 22px;
         border-width: 1px;
         border-color: Theme.pop-border;
     }
     VerticalLayout {
+        transform-scale: root.panel-scale;
+        transform-origin: { x: self.width / 2, y: 0px };
+        opacity: root.panel-t;
         padding-top: 6px;
         padding-bottom: 8px;
         padding-left: 8px;
@@ -990,11 +1009,29 @@ export component PopWindow inherits Window {
     in property <int> search-selected: 0;
     in property <string> search-hint;
     in-out property <string> search-query;
-    // Opening animations (tokens section 6): 0 while the panel is not shown, 1 once it is.
-    // The window itself is shown and hidden natively at once, so the closing side is not seen.
-    property <float> groups-t: root.mode == 6 ? 1.0 : 0.0;
+    // Opening and closing animations (tokens section 6), the same flags for every mode.
+    // `pop-in` is set by the host a moment AFTER the native window is shown (and cleared on
+    // another panel and on close), so the fade/scale always starts from 0 on a rendered frame,
+    // on every open, not only the first. `pop-closing` is set while the panel fades out; the
+    // host hides the native window `pop-close-ms` later, and input is ignored meanwhile.
+    in property <bool> pop-in: false;
+    in property <bool> pop-closing: false;
+    property <float> pop-t: root.pop-in ? 1.0 : 0.0;
+    animate pop-t {
+        duration: root.pop-closing ? Theme.pop-close-ms : root.pop-in ? Theme.pop-ms : 0ms;
+        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    // The group list opens with its own fade and slide (`groups-t`), the Launchpad with its
+    // own (`launchpad-t`): the surface and content below are not faded or scaled for them
+    // while they open. The group list closes like every panel; the Launchpad closes through
+    // `launchpad-t`.
+    property <bool> pop-own: root.mode == 9 || (root.mode == 6 && !root.pop-closing);
+    property <float> pop-opacity: max(root.pop-own ? 1.0 : 0.0, root.pop-t);
+    property <float> pop-scale: Theme.reduce-motion || root.pop-own ? 1.0
+        : root.pop-closing ? 0.98 + 0.02 * root.pop-t : 0.96 + 0.04 * root.pop-t;
+    property <float> groups-t: root.mode == 6 && (root.pop-in || root.pop-closing) ? 1.0 : 0.0;
     animate groups-t {
-        duration: Theme.groups-ms;
+        duration: root.pop-in ? Theme.groups-ms : 0ms;
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
     }
     // Launchpad (mode 9, the new-tab button and ⌘T): the overlay is the
@@ -1011,12 +1048,9 @@ export component PopWindow inherits Window {
     in property <bool> launchpad-sponsored: true;
     in property <string> launchpad-placeholder;
     in-out property <bool> launchpad-menu-open: false;
-    // Set by the host a moment AFTER the native window is shown (and cleared on close), so the
-    // fade/scale always starts from 0 on a rendered frame, on every open, not only the first.
-    in property <bool> launchpad-in: false;
-    property <float> launchpad-t: (root.mode == 9 && root.launchpad-in) ? 1.0 : 0.0;
+    property <float> launchpad-t: (root.mode == 9 && root.pop-in) ? 1.0 : 0.0;
     animate launchpad-t {
-        duration: Theme.launchpad-ms;
+        duration: root.pop-closing ? Theme.pop-close-ms : root.pop-in ? Theme.launchpad-ms : 0ms;
         // A softer ease-out than the other panels: the strong curve finished 86 % of the move in
         // the first 70 ms, which reads as no animation.
         easing: cubic-bezier(0.22, 0.61, 0.36, 1);
@@ -1120,11 +1154,17 @@ export component PopWindow inherits Window {
     // One rounded surface, like the suggestion panel's: the theme's solid glass
     // color underneath, the `pop` tint over it and the `pop-border` edge.
     Rectangle {
+        opacity: root.pop-opacity;
+        transform-scale: root.pop-scale;
+        transform-origin: { x: self.width / 2, y: 0px };
         visible: root.mode != 8 && root.mode != 9;
         background: (Theme.native && !Theme.reduce-transparency) ? Theme.glass-solid.with-alpha(0.6) : Theme.glass-solid;
         border-radius: 20px;
     }
     Rectangle {
+        opacity: root.pop-opacity;
+        transform-scale: root.pop-scale;
+        transform-origin: { x: self.width / 2, y: 0px };
         visible: root.mode != 8 && root.mode != 9;
         background: Theme.reduce-transparency ? transparent : Theme.pop;
         border-radius: 20px;
@@ -1133,7 +1173,14 @@ export component PopWindow inherits Window {
     }
 
     keys := FocusScope {
+        opacity: root.pop-opacity;
+        transform-scale: root.pop-scale;
+        transform-origin: { x: self.width / 2, y: 0px };
         capture-key-pressed(event) => {
+            // A closing panel takes no more keys.
+            if (root.pop-closing) {
+                return accept;
+            }
             if (event.text == Key.Escape) {
                 root.dismiss();
                 return accept;
@@ -2119,7 +2166,8 @@ export component PopWindow inherits Window {
             }
             lp-card := Rectangle {
                 opacity: root.launchpad-t;
-                transform-scale: Theme.reduce-motion ? 1.0 : 0.96 + 0.04 * root.launchpad-t;
+                transform-scale: Theme.reduce-motion ? 1.0
+                    : root.pop-closing ? 0.98 + 0.02 * root.launchpad-t : 0.96 + 0.04 * root.launchpad-t;
                 property <length> top-y: max(parent.height * 10%, 24px);
                 property <length> wanted: 60px + root.launchpad-content-h + 16px;
                 property <color> ink: root.launchpad-dark ? #f2f2f4 : #111111;
@@ -2540,6 +2588,9 @@ export component PopWindow inherits Window {
             }
         }
     }
+
+    // A closing panel takes no more clicks.
+    if root.pop-closing : TouchArea { }
 }
 
 export component ShellWindow inherits Window {

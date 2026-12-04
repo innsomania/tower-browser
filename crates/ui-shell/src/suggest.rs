@@ -835,6 +835,52 @@ async fn answer(
     }
 }
 
+/// Decides when the suggestion panel animates in: only when it goes from no rows to rows,
+/// never while the rows change. The host waits and hands the ticket back.
+#[derive(Debug, Default)]
+pub struct RowsMotion {
+    shown: bool,
+    ticket: u64,
+}
+
+impl RowsMotion {
+    /// The panel now has `count` rows: a ticket when it just appeared.
+    pub fn rows(&mut self, count: usize) -> Option<u64> {
+        let shown = count > 0;
+        if shown == self.shown {
+            return None;
+        }
+        self.shown = shown;
+        self.ticket += 1;
+        shown.then_some(self.ticket)
+    }
+
+    /// Whether the appearance behind `ticket` is still the current one.
+    #[must_use]
+    pub fn due(&self, ticket: u64) -> bool {
+        self.shown && ticket == self.ticket
+    }
+}
+
+#[cfg(test)]
+mod panel_motion_tests {
+    use super::RowsMotion;
+
+    #[test]
+    fn panel_animates_only_when_rows_appear() {
+        let mut motion = RowsMotion::default();
+        assert_eq!(motion.rows(0), None);
+        let ticket = motion.rows(3).expect("appeared");
+        assert_eq!(motion.rows(5), None);
+        assert!(motion.due(ticket));
+        assert_eq!(motion.rows(0), None);
+        assert!(!motion.due(ticket));
+        let again = motion.rows(1).expect("appeared again");
+        assert!(!motion.due(ticket));
+        assert!(motion.due(again));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
