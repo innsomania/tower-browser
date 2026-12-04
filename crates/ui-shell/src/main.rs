@@ -687,6 +687,10 @@ static SUGGEST_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static FIND_TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static ZOOM_PERCENT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
 
+/// Test options `--settings-section` and `--settings-search`, read once after the start.
+static SETTINGS_SECTION: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+static SETTINGS_SEARCH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// Test option `--pin-tab`: the numbers of the tabs to pin (1 is the first).
 static PIN_TABS: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
 
@@ -706,6 +710,12 @@ fn run(options: &Options, data_dir: PathBuf) -> Result<(), Box<dyn std::error::E
     }
     if let Some(percent) = options.zoom_percent {
         let _ = ZOOM_PERCENT.set(percent);
+    }
+    if let Some(section) = options.settings_section {
+        let _ = SETTINGS_SECTION.set(section);
+    }
+    if let Some(text) = &options.settings_search {
+        let _ = SETTINGS_SEARCH.set(text.clone());
     }
     if !options.pin_tabs.is_empty() {
         let _ = PIN_TABS.set(options.pin_tabs.clone());
@@ -1005,6 +1015,23 @@ fn open_settings(window: WindowId, section: Option<settings_logic::Section>, tog
         dock_settings(window);
     } else if created {
         start_settings_host(&ui);
+    }
+}
+
+/// TEST option `--settings-search`: clicks the panel's search field and types `text`, as events of
+/// its own Slint window (nothing is sent through the system).
+fn type_settings_search(window: &slint::Window, text: &str) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    // Inside the search field: below the 48 px header; right of the sidebar in a wide window.
+    let wide = window.size().to_logical(window.scale_factor()).width >= 640.0;
+    let position = slint::LogicalPosition::new(if wide { 270.0 } else { 100.0 }, 63.0);
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    for c in text.chars() {
+        let text = slint::SharedString::from(c.to_string());
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
     }
 }
 
@@ -1615,6 +1642,30 @@ fn run_loop(
                     }
                 }
                 _ => {}
+            }
+        });
+    }
+
+    // TEST options `--settings-section` and `--settings-search`: open the settings panel of the
+    // first window the way ⌘, does, then type the text into its search field.
+    let settings_timer = Timer::default();
+    let search_timer = Rc::new(Timer::default());
+    if SETTINGS_SECTION.get().is_some() || SETTINGS_SEARCH.get().is_some() {
+        let search_timer = search_timer.clone();
+        settings_timer.start(TimerMode::SingleShot, Duration::from_secs(3), move || {
+            let Some(window) = WINDOWS.with(|w| w.borrow().keys().next().copied()) else {
+                return;
+            };
+            let section = SETTINGS_SECTION
+                .get()
+                .map(|n| settings_logic::Section::from_index(i32::from(*n)));
+            open_settings(window, section, false);
+            if let Some(text) = SETTINGS_SEARCH.get() {
+                search_timer.start(TimerMode::SingleShot, Duration::from_secs(1), move || {
+                    if let Some(ui) = SETTINGS.with(|s| s.borrow().clone()) {
+                        type_settings_search(ui.slint_window(), text);
+                    }
+                });
             }
         });
     }

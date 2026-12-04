@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use core_profiles::{PrivateProfile, ProfileId, ProfileRegistry};
 
-pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--show-close-button] [--suggest-text <text>] [--find-text <text>] [--zoom-percent <n>] [--pin-tab <n>] [--second-window <url>] [--private-window <url>] [--profile-name <name> | --private] [--profiles-root <dir>]";
+pub const USAGE: &str = "usage: ui-shell [--smoke] [--wake-tabs] [--mock-keychain] [--show-close-button] [--suggest-text <text>] [--find-text <text>] [--zoom-percent <n>] [--settings-section <n>] [--settings-search <text>] [--pin-tab <n>] [--second-window <url>] [--private-window <url>] [--profile-name <name> | --private] [--profiles-root <dir>]";
 
 /// Which profile to open.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -41,6 +41,13 @@ pub struct Options {
     /// TEST option: once the active tab has loaded, its site is zoomed to this percent (one of
     /// the zoom steps, 25 to 500). Never on by default.
     pub zoom_percent: Option<u16>,
+    /// TEST option: about 3 s after start the settings panel opens in the first window on this
+    /// section (its index in `settings_logic::SECTIONS`, 0 to 8), so a screenshot shows it without
+    /// a keyboard. Never on by default.
+    pub settings_section: Option<u8>,
+    /// TEST option: about 3 s after start the settings panel opens and, shortly after, this text is
+    /// typed into its search field, so a screenshot shows the results. Never on by default.
+    pub settings_search: Option<String>,
     /// TEST option (may be given several times): about 2 s after start the n-th tab of the strip
     /// (1 is the first) is pinned, so a screenshot shows the pinned pill without a mouse. Never
     /// on by default.
@@ -106,6 +113,29 @@ impl Options {
                         ));
                     }
                     options.zoom_percent = Some(percent);
+                }
+                "--settings-section" => {
+                    if options.settings_section.is_some() {
+                        return Err("--settings-section given twice".to_owned());
+                    }
+                    let value = rest.next().ok_or("--settings-section needs a number")?;
+                    let n: u8 = value
+                        .parse()
+                        .map_err(|_| format!("--settings-section needs a number, not {value:?}"))?;
+                    if n > 8 {
+                        return Err("--settings-section must be 0 to 8".to_owned());
+                    }
+                    options.settings_section = Some(n);
+                }
+                "--settings-search" => {
+                    if options.settings_search.is_some() {
+                        return Err("--settings-search given twice".to_owned());
+                    }
+                    let text = rest.next().ok_or("--settings-search needs a text")?;
+                    if text.trim().is_empty() {
+                        return Err("--settings-search needs a text".to_owned());
+                    }
+                    options.settings_search = Some(text.clone());
                 }
                 "--pin-tab" => {
                     let value = rest.next().ok_or("--pin-tab needs a number")?;
@@ -274,6 +304,30 @@ mod tests {
         assert!(parse(&["--find-text"]).is_err());
         assert!(parse(&["--find-text", " "]).is_err());
         assert!(parse(&["--find-text", "a", "--find-text", "b"]).is_err());
+    }
+
+    #[test]
+    fn settings_section_is_a_test_option_off_by_default() {
+        assert_eq!(parse(&[]).unwrap().settings_section, None);
+        let o = parse(&["--settings-section", "6", "--wake-tabs"]).unwrap();
+        assert_eq!(o.settings_section, Some(6));
+        assert!(o.wake_tabs);
+        assert!(USAGE.contains("--settings-section"));
+        assert!(parse(&["--settings-section"]).is_err());
+        assert!(parse(&["--settings-section", "9"]).is_err());
+        assert!(parse(&["--settings-section", "x"]).is_err());
+        assert!(parse(&["--settings-section", "1", "--settings-section", "2"]).is_err());
+    }
+
+    #[test]
+    fn settings_search_is_a_test_option_off_by_default() {
+        assert_eq!(parse(&[]).unwrap().settings_search, None);
+        let o = parse(&["--settings-search", "theme"]).unwrap();
+        assert_eq!(o.settings_search.as_deref(), Some("theme"));
+        assert!(USAGE.contains("--settings-search"));
+        assert!(parse(&["--settings-search"]).is_err());
+        assert!(parse(&["--settings-search", " "]).is_err());
+        assert!(parse(&["--settings-search", "a", "--settings-search", "b"]).is_err());
     }
 
     #[test]
