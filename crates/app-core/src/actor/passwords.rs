@@ -177,7 +177,7 @@ impl Actor {
         let rows = match self.storage.logins_for_origin(&origin) {
             Ok(rows) => rows,
             Err(err) => {
-                eprintln!("oxira: reading saved logins failed: {err}");
+                eprintln!("tower: reading saved logins failed: {err}");
                 return;
             }
         };
@@ -186,7 +186,7 @@ impl Actor {
             let key = match self.password_key() {
                 Ok(key) => key,
                 Err(err) => {
-                    eprintln!("oxira: saved logins cannot be compared: {err}");
+                    eprintln!("tower: saved logins cannot be compared: {err}");
                     return;
                 }
             };
@@ -197,7 +197,7 @@ impl Actor {
                 if same {
                     let now = (self.config.clock)();
                     if let Err(err) = self.storage.touch_login(row.id, now) {
-                        eprintln!("oxira: marking a login as used failed: {err}");
+                        eprintln!("tower: marking a login as used failed: {err}");
                     }
                     self.login_offers.remove(&view);
                     return;
@@ -290,7 +290,7 @@ impl Actor {
                     username: row.username,
                 });
             } else {
-                eprintln!("oxira: saved login {} cannot be decrypted; skipped", row.id);
+                eprintln!("tower: saved login {} cannot be decrypted; skipped", row.id);
             }
         }
         Ok(entries)
@@ -319,11 +319,11 @@ impl Actor {
         }
         let key = self.password_key()?;
         let Ok(bytes) = open(&key, &row.password) else {
-            eprintln!("oxira: saved login {id} cannot be decrypted; skipped");
+            eprintln!("tower: saved login {id} cannot be decrypted; skipped");
             return Ok(None);
         };
         let Ok(password) = String::from_utf8(bytes) else {
-            eprintln!("oxira: saved login {id} is not text; skipped");
+            eprintln!("tower: saved login {id} is not text; skipped");
             return Ok(None);
         };
         let now = (self.config.clock)();

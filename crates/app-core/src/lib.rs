@@ -1,4 +1,4 @@
-//! Async actor that owns the Oxira core: tab manager, storage and the engine.
+//! Async actor that owns the Tower core: tab manager, storage and the engine.
 //!
 //! [`Browser::start`] spawns one task that alone owns the [`TabManager`], the
 //! [`Storage`] and the engine. Callers talk to it through the cloneable
@@ -222,7 +222,7 @@ pub struct BrowserConfig {
     pub filter_resources: FilterList,
     /// Dangerous-site lists kept up to date in `<profile>/danger` (default: the open
     /// Phishing.Database list). Refreshed together with the filter lists; empty
-    /// means only the built-in test site (`dangerous.oxira.test`) is blocked.
+    /// means only the built-in test site (`dangerous.tower.test`) is blocked.
     pub danger_sources: Vec<DangerSource>,
     /// Start one background `update_filters(false)` after startup (default `true`; the
     /// 24 h skip in the filter cache keeps it cheap). Startup itself never waits for the

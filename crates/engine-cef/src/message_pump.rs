@@ -116,7 +116,7 @@ fn schedule(delay: Duration) {
 }
 
 wrap_browser_process_handler! {
-    struct OxiraBrowserProcessHandler;
+    struct TowerBrowserProcessHandler;
 
     impl BrowserProcessHandler {
         fn on_schedule_message_pump_work(&self, delay_ms: i64) {
@@ -127,16 +127,16 @@ wrap_browser_process_handler! {
 }
 
 wrap_app! {
-    struct OxiraApp;
+    struct TowerApp;
 
     impl App {
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            Some(OxiraBrowserProcessHandler::new())
+            Some(TowerBrowserProcessHandler::new())
         }
     }
 }
 
 /// The browser-process app that schedules the message pump.
 pub(crate) fn app() -> App {
-    OxiraApp::new()
+    TowerApp::new()
 }

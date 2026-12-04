@@ -1,4 +1,4 @@
-//! Engine-independent contract between the Oxira core and any web engine package.
+//! Engine-independent contract between the Tower core and any web engine package.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -6,6 +6,29 @@ use std::sync::Arc;
 use thiserror::Error;
 pub use url::Url;
 use zeroize::Zeroize;
+
+/// The short product name as a literal, for use inside `concat!`. This is the
+/// one place that spells the name; everything in [`brand`] comes from it.
+#[macro_export]
+macro_rules! product_name {
+    () => {
+        "Tower"
+    };
+}
+
+/// The product's names.
+pub mod brand {
+    /// Visible app name; also the name of the main program.
+    pub const PRODUCT_NAME: &str = crate::product_name!();
+    /// Full product name.
+    pub const FULL_NAME: &str = concat!(crate::product_name!(), " Browser");
+    /// Lower-case id.
+    pub const ID: &str = "tower";
+    /// macOS bundle identifier.
+    pub const BUNDLE_ID: &str = "app.tower.browser";
+    /// File name of the macOS app bundle.
+    pub const APP_BUNDLE_NAME: &str = concat!(crate::product_name!(), ".app");
+}
 
 /// Identifies one web view (one tab's page); allocated by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

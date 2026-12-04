@@ -19,6 +19,7 @@ path = "src/main.rs"
 test-support = ["dep:ed25519-dalek", "dep:sha2", "tokio/net", "tokio/io-util"]
 
 [dependencies]
+engine-api.workspace = true
 core-update.workspace = true
 ed25519-dalek = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }

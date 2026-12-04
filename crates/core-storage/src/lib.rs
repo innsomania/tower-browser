@@ -203,7 +203,7 @@ pub(crate) mod testutil {
         pub fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let dir =
-                std::env::temp_dir().join(format!("oxira-storage-{}-{n}", std::process::id()));
+                std::env::temp_dir().join(format!("tower-storage-{}-{n}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("create temp dir");
             TempDir(dir)
         }

@@ -139,7 +139,7 @@ pub(crate) async fn run_danger_update(
     let unavailable = |why: &str| {
         if guard.current().is_empty() {
             eprintln!(
-                "oxira: dangerous-site list unavailable ({why}); only the built-in test site is blocked"
+                "tower: dangerous-site list unavailable ({why}); only the built-in test site is blocked"
             );
         }
     };

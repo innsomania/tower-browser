@@ -55,7 +55,7 @@ use crate::{
     TRUSTED_KEYS, UPDATE_BASE_URL, UpdateError, check_sha256, verify_manifest,
 };
 
-const USER_AGENT: &str = "Oxira-Updater";
+const USER_AGENT: &str = concat!(engine_api::product_name!(), "-Updater");
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest silence while reading a body (not a limit on the whole download).
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -470,7 +470,7 @@ mod tests {
 
     fn manifest_text(channel: &str) -> String {
         format!(
-            "oxira-update 1\nchannel {channel}\nversion 1.4.2\n\
+            "tower-update 1\nchannel {channel}\nversion 1.4.2\n\
              file app https://h/app 10 {SHA_A}\n"
         )
     }

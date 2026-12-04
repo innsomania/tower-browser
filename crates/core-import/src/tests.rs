@@ -19,7 +19,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         let p = std::env::temp_dir().join(format!(
-            "oxira-import-test-{}-{}",
+            "tower-import-test-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));

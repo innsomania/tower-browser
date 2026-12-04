@@ -354,7 +354,7 @@ mod imp {
     const DRIFT_X: f64 = 0.06;
     const DRIFT_Y: f64 = 0.04;
     const DRIFT_TURN_DEGREES: f64 = 4.0;
-    const DRIFT_KEY: &str = "oxira.band.drift";
+    const DRIFT_KEY: &str = "tower.band.drift";
 
     /// macOS "Low Power Mode".
     fn low_power_mode() -> bool {
@@ -587,7 +587,7 @@ mod imp {
             x += size.width + BUTTON_GAP - 2.0;
         }
         grow_button_ancestors(window, frame_view);
-        if std::env::var_os("OXIRA_CEF_DEBUG").is_some() {
+        if std::env::var_os("TOWER_CEF_DEBUG").is_some() {
             log_button_hits(window, frame_view);
         }
     }
@@ -686,7 +686,7 @@ mod imp {
         }
     }
 
-    /// Debug only (`OXIRA_CEF_DEBUG`): per window button, its frame in window
+    /// Debug only (`TOWER_CEF_DEBUG`): per window button, its frame in window
     /// coordinates, its superview class and the class of the view the theme
     /// frame's hit test returns at the button centre.
     fn log_button_hits(window: &NSWindow, frame_view: &NSView) {
@@ -2352,7 +2352,7 @@ mod default_browser {
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{NSBundle, NSError, NSString, NSURL};
 
-    /// The path of this app's bundle (`.../Oxira.app`), or `None` when the program does not run
+    /// The path of this app's bundle (`.../Tower.app`), or `None` when the program does not run
     /// from an app bundle (a development run).
     pub fn bundle_path() -> Option<String> {
         let path = NSBundle::mainBundle().bundlePath().to_string();

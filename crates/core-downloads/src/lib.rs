@@ -280,7 +280,7 @@ pub fn unique_paths(dir: &Path, name: &str) -> Result<(PathBuf, PathBuf), Downlo
 /// final path is returned.
 ///
 /// On macOS the quarantine attribute `com.apple.quarantine` is then set to
-/// `0081;<unix seconds in lowercase hex>;Oxira;` (no UUID). Nothing else is
+/// `0081;<unix seconds in lowercase hex>;Tower;` (no UUID). Nothing else is
 /// written: in particular no `kMDItemWhereFroms`. `source_url` is accepted for
 /// future use only and is never stored in file metadata. If setting the flag
 /// fails, [`DownloadError::Quarantine`] is returned and the file stays at the
@@ -335,7 +335,7 @@ fn move_into_place(part: &Path, final_path: &Path) -> Result<PathBuf, DownloadEr
 #[cfg(target_os = "macos")]
 fn quarantine(path: &Path, now_ms: i64) -> Result<(), DownloadError> {
     let secs = now_ms.max(0) / 1000;
-    let value = format!("0081;{secs:x};Oxira;");
+    let value = format!("0081;{secs:x};{};", engine_api::brand::PRODUCT_NAME);
     xattr::set(path, "com.apple.quarantine", value.as_bytes()).map_err(|source| {
         DownloadError::Quarantine {
             path: path.to_path_buf(),
@@ -385,7 +385,7 @@ mod tests {
         fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let dir =
-                std::env::temp_dir().join(format!("oxira-downloads-{}-{n}", std::process::id()));
+                std::env::temp_dir().join(format!("tower-downloads-{}-{n}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("create temp dir");
             TempDir(dir)
         }
@@ -568,8 +568,8 @@ mod tests {
         let v = xattr::get(&out, "com.apple.quarantine").unwrap().unwrap();
         let v = String::from_utf8(v).unwrap();
         assert!(v.starts_with("0081;"), "{v}");
-        assert!(v.contains(";Oxira;"), "{v}");
-        assert_eq!(v, "0081;6553f100;Oxira;");
+        assert!(v.contains(";Tower;"), "{v}");
+        assert_eq!(v, "0081;6553f100;Tower;");
         assert!(
             xattr::get(&out, "com.apple.metadata:kMDItemWhereFroms")
                 .unwrap()

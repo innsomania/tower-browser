@@ -1726,7 +1726,7 @@ pub const MENU_CSV_LABEL: &str = "Import passwords from CSV file…";
 
 /// The row that quits the app (the same path as closing the last window, see
 /// `quit_app` in `main.rs`).
-pub const MENU_QUIT_LABEL: &str = "Quit Oxira";
+pub const MENU_QUIT_LABEL: &str = concat!("Quit ", engine_api::product_name!());
 
 /// Shown after a CSV import: the file holds every password in plain text.
 pub const CSV_DELETE_HINT: &str = "Delete the CSV file now; it holds your passwords in plain text.";
@@ -1735,7 +1735,10 @@ pub const CSV_DELETE_HINT: &str = "Delete the CSV file now; it holds your passwo
 pub const IMPORTING_TEXT: &str = "Importing…";
 
 /// Shown when Safari cannot be read without Full Disk Access.
-pub const FULL_DISK_ACCESS_TEXT: &str = "Oxira needs Full Disk Access to read Safari data. System Settings → Privacy & Security → Full Disk Access.";
+pub const FULL_DISK_ACCESS_TEXT: &str = concat!(
+    engine_api::product_name!(),
+    " needs Full Disk Access to read Safari data. System Settings → Privacy & Security → Full Disk Access."
+);
 
 /// The label of the button that opens the Full Disk Access settings.
 pub const OPEN_SETTINGS_LABEL: &str = "Open System Settings";
@@ -1842,7 +1845,7 @@ impl MenuRow {
 /// 4. All settings… (always), "Import from <Browser>" for each detected source in the given order
 ///    and the CSV row (off in a private or protected window), Developer tools (needs a tab; off
 ///    in a protected window).
-/// 5. Quit Oxira (always).
+/// 5. Quit Tower (always).
 ///
 /// Separators sit between these groups. `has_tab` is whether the window has an active tab.
 #[must_use]
@@ -2379,10 +2382,10 @@ pub fn spawn_worker(
                         match done {
                             Ok(()) => {
                                 if let Err(err) = handle.reload(app_core::TabId(tab)).await {
-                                    eprintln!("oxira: reload after a privacy change failed: {err}");
+                                    eprintln!("tower: reload after a privacy change failed: {err}");
                                 }
                             }
-                            Err(err) => eprintln!("oxira: changing the privacy mode failed: {err}"),
+                            Err(err) => eprintln!("tower: changing the privacy mode failed: {err}"),
                         }
                         if let Some(entry) = shields.get_mut(&window) {
                             entry.1 = None;
@@ -2432,7 +2435,7 @@ pub fn spawn_worker(
                         utc_offset_ms,
                     } => {
                         if let Err(err) = handle.clear_history(range, utc_offset_ms).await {
-                            eprintln!("oxira: clearing history failed: {err}");
+                            eprintln!("tower: clearing history failed: {err}");
                         }
                         continue;
                     }
@@ -2447,19 +2450,19 @@ pub fn spawn_worker(
                     Request::Downloads => force = true,
                     Request::Pause(row) => {
                         if let Err(err) = handle.pause_download(row).await {
-                            eprintln!("oxira: pause failed: {err}");
+                            eprintln!("tower: pause failed: {err}");
                         }
                         force = true;
                     }
                     Request::Resume(row) => {
                         if let Err(err) = handle.resume_download(row).await {
-                            eprintln!("oxira: resume failed: {err}");
+                            eprintln!("tower: resume failed: {err}");
                         }
                         force = true;
                     }
                     Request::Cancel(row) => {
                         if let Err(err) = handle.cancel_download(row).await {
-                            eprintln!("oxira: cancel failed: {err}");
+                            eprintln!("tower: cancel failed: {err}");
                         }
                         force = true;
                     }
@@ -3219,7 +3222,7 @@ mod tests {
                 "Import passwords from CSV file…",
                 "Developer tools",
                 "",
-                "Quit Oxira"
+                "Quit Tower"
             ]
         );
         let actions: Vec<&MenuAction> = rows.iter().map(|r| &r.action).collect();
@@ -3596,7 +3599,7 @@ mod tests {
         };
         assert_eq!(
             menu.status_text(false),
-            "Oxira needs Full Disk Access to read Safari data. System Settings → Privacy & Security → Full Disk Access."
+            "Tower needs Full Disk Access to read Safari data. System Settings → Privacy & Security → Full Disk Access."
         );
         assert!(menu.shows_settings_button(false));
         assert!(!ImportMenu::default().shows_settings_button(false));

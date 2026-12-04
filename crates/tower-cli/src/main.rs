@@ -1,6 +1,6 @@
 //! Headless demo driving app-core with the mock engine.
 //!
-//! Usage: `oxira-cli [--profile <dir> | --profile-name <name> | --private] [--profiles-root <dir>] <demo|tabs|open <input>|history <query>|search-engines|search-engine ...|privacy-mode ...|blocked|filters update|downloads|download ...|downloads-dir [path]|profiles ...|settings ...>`.
+//! Usage: `tower-cli [--profile <dir> | --profile-name <name> | --private] [--profiles-root <dir>] <demo|tabs|open <input>|history <query>|search-engines|search-engine ...|privacy-mode ...|blocked|filters update|downloads|download ...|downloads-dir [path]|profiles ...|settings ...>`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -13,7 +13,7 @@ use app_core::{
 use core_profiles::{PrivateProfile, Profile, ProfileId, ProfileRegistry};
 use engine_mock::MockEngine;
 
-const USAGE: &str = "usage: oxira-cli [options] <command>\n\
+const USAGE: &str = "usage: tower-cli [options] <command>\n\
 options (before the command; at most one of the first three):\n  \
 --profile <dir>        use this data directory directly (no profile registry)\n  \
 --profile-name <name>  use the profile with this name (default: the default profile)\n  \
@@ -127,7 +127,7 @@ fn parse_options(args: &[String]) -> Option<(Options, &[String])> {
             }
             [flag, value, tail @ ..] if flag == "--profiles-root" => {
                 if root.replace(PathBuf::from(value)).is_some() {
-                    eprintln!("oxira: --profiles-root given twice");
+                    eprintln!("tower: --profiles-root given twice");
                     return None;
                 }
                 rest = tail;
@@ -141,7 +141,7 @@ fn parse_options(args: &[String]) -> Option<(Options, &[String])> {
 
 fn set_selection(slot: &mut Option<Selection>, value: Selection) -> Option<()> {
     if slot.replace(value).is_some() {
-        eprintln!("oxira: use only one of --profile, --profile-name and --private");
+        eprintln!("tower: use only one of --profile, --profile-name and --private");
         return None;
     }
     Some(())
@@ -170,7 +170,7 @@ fn parse(args: &[String]) -> Option<(Options, Command)> {
         ("resource-mode", [mode]) => match mode.parse() {
             Ok(mode) => Command::SetResourceMode(mode),
             Err(err) => {
-                eprintln!("oxira: {err}");
+                eprintln!("tower: {err}");
                 return None;
             }
         },
@@ -221,7 +221,7 @@ fn parse(args: &[String]) -> Option<(Options, Command)> {
         _ => return None,
     };
     if matches!(command, Command::Profiles(_)) && !matches!(options.selection, Selection::Default) {
-        eprintln!("oxira: profiles commands take no profile option");
+        eprintln!("tower: profiles commands take no profile option");
         return None;
     }
     Some((options, command))
@@ -231,7 +231,7 @@ fn parse_privacy_mode(text: &str) -> Option<PrivacyMode> {
     match text.parse() {
         Ok(mode) => Some(mode),
         Err(err) => {
-            eprintln!("oxira: {err}");
+            eprintln!("tower: {err}");
             None
         }
     }
@@ -584,7 +584,7 @@ async fn main() -> ExitCode {
         return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
-                eprintln!("oxira: {message}");
+                eprintln!("tower: {message}");
                 ExitCode::from(2)
             }
         };
@@ -592,7 +592,7 @@ async fn main() -> ExitCode {
     let (profile, _private_guard) = match data_dir(&options) {
         Ok(found) => found,
         Err(message) => {
-            eprintln!("oxira: {message}");
+            eprintln!("tower: {message}");
             return ExitCode::from(2);
         }
     };
@@ -604,7 +604,7 @@ async fn main() -> ExitCode {
     let (handle, report) = match started {
         Ok(started) => started,
         Err(err) => {
-            eprintln!("oxira: {err}");
+            eprintln!("tower: {err}");
             return ExitCode::FAILURE;
         }
     };
@@ -619,7 +619,7 @@ async fn main() -> ExitCode {
     match result.and(closed) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("oxira: {err}");
+            eprintln!("tower: {err}");
             if matches!(
                 err,
                 AppError::InvalidSearchTemplate(_)

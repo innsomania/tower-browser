@@ -11,7 +11,7 @@ fn main_frame_url(frame: &Frame) -> Option<Url> {
     Url::parse(&CefString::from(&frame.url()).to_string()).ok()
 }
 
-impl OxiraLoadHandler {
+impl TowerLoadHandler {
     /// Puts the login bridge script into the main frame of a web page of an
     /// unprotected view, with a new nonce; any other page gets no script and
     /// no nonce (its bridge messages are then ignored).
@@ -27,7 +27,7 @@ impl OxiraLoadHandler {
     }
 }
 
-impl OxiraLoadHandler {
+impl TowerLoadHandler {
     /// Cosmetic hiding for a main frame at `url`: puts the host rules into the
     /// page (once; a style element that exists is kept) and, at the end of
     /// the load (`finished`), starts the collector of class and id names with
@@ -70,7 +70,7 @@ impl OxiraLoadHandler {
 }
 
 wrap_load_handler! {
-    pub struct OxiraLoadHandler {
+    pub struct TowerLoadHandler {
         view: ViewId,
         inner: Arc<Inner>,
     }

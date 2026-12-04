@@ -6,13 +6,13 @@
 //! - **Host rules.** When the main frame of a view starts loading (and again
 //!   when it ends, in case the document did not exist yet) the engine asks
 //!   [`RequestPolicy::cosmetic_hiding`](engine_api::RequestPolicy) for the
-//!   page and puts ONE `<style id="__oxira_cosmetic__">` element into the
+//!   page and puts ONE `<style id="__tower_cosmetic__">` element into the
 //!   page with a `display: none !important` rule per selector. An element that
 //!   already exists is left as it is, so nothing is added twice.
 //! - **Generic rules.** Unless the page opted out (`generichide`), a small
 //!   script (injected when the load ends) collects the class and id names of
 //!   the page, and of nodes added later (`MutationObserver`, batched, capped)
-//!   and reports them with `console.log` as `__oxira_cosmetic__:<nonce>:<json>`.
+//!   and reports them with `console.log` as `__tower_cosmetic__:<nonce>:<json>`.
 //!   `DisplayHandler::on_console_message` swallows those messages (never
 //!   logged), checks the nonce of the view's current load, asks
 //!   `RequestPolicy::generic_hiding` and appends the rules for the returned
@@ -38,7 +38,7 @@ use engine_api::{CosmeticHiding, Url};
 use crate::login_bridge::js_literal;
 
 /// Start of every report of the page script.
-pub(crate) const PREFIX: &str = "__oxira_cosmetic__:";
+pub(crate) const PREFIX: &str = "__tower_cosmetic__:";
 
 /// Longest report accepted, in bytes; longer ones are ignored.
 pub(crate) const MAX_MESSAGE: usize = 32 * 1024;
@@ -53,7 +53,7 @@ pub(crate) const MAX_NAME_LEN: usize = 100;
 pub(crate) const MAX_CSS: usize = 512 * 1024;
 
 /// Id of the style element in the page.
-const STYLE_ID: &str = "__oxira_cosmetic__";
+const STYLE_ID: &str = "__tower_cosmetic__";
 
 /// What a console message is, for cosmetic filtering.
 #[derive(Debug, PartialEq, Eq)]
@@ -211,7 +211,7 @@ const COLLECTOR_JS: &str = r#"
   var NONCE = '%NONCE%', PREFIX = '%PREFIX%', BATCH = %MAX_NAMES%, MAXLEN = %MAX_LEN%;
   var TOTAL = 5000, seen = Object.create(null), count = 0, wc = [], wi = [], timer = 0;
   var ok = /^[A-Za-z0-9_-]+$/;
-  try { if (window.__oxiraCosmeticObserver) window.__oxiraCosmeticObserver.disconnect(); } catch (e) {}
+  try { if (window.__towerCosmeticObserver) window.__towerCosmeticObserver.disconnect(); } catch (e) {}
   function add(kind, name) {
     if (count >= TOTAL || !name || name.length > MAXLEN || !ok.test(name)) return;
     var key = kind + name;
@@ -254,7 +254,7 @@ const COLLECTOR_JS: &str = r#"
     obs.observe(document.documentElement, {
       subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'id']
     });
-    window.__oxiraCosmeticObserver = obs;
+    window.__towerCosmeticObserver = obs;
   } catch (e) {}
 })();
 "#;
@@ -292,7 +292,7 @@ mod tests {
     fn other_messages_are_not_ours() {
         assert_eq!(parse_message("hello", Some(NONCE)), Report::NotOurs);
         assert_eq!(
-            parse_message(&format!("__oxira_login__:{NONCE}:{{}}"), Some(NONCE)),
+            parse_message(&format!("__tower_login__:{NONCE}:{{}}"), Some(NONCE)),
             Report::NotOurs
         );
         assert_eq!(parse_message("", None), Report::NotOurs);

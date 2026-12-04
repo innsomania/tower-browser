@@ -1,4 +1,4 @@
-//! CEF implementation of the Oxira engine API (macOS).
+//! CEF implementation of the Tower engine API (macOS).
 //!
 //! What works: starting CEF with an external message pump, one real browser
 //! per `CreateView` as a native child of a parent view the app provides,
@@ -8,7 +8,7 @@
 //! `ViewCreated`, `LoadStarted`, `LoadFinished`, `LoadFailed`, `UrlChanged`,
 //! `TitleChanged`, `FaviconChanged` (decoded page icon, see the README),
 //! `NavigationStateChanged` (back/forward availability),
-//! `ViewClosed`. Closing a tab closes only its browser, never the Oxira window
+//! `ViewClosed`. Closing a tab closes only its browser, never the Tower window
 //! (`do_close` detaches the browser's view). A popup request
 //! is cancelled in CEF and reported as `NewViewRequested`, so the app opens a
 //! new tab. A view whose browser cannot be created gets `LoadFailed`, then

@@ -32,7 +32,9 @@ const MAX_NAME_CHARS: usize = 64;
 /// Name of the profile created by [`ProfileRegistry::ensure_default`].
 const DEFAULT_NAME: &str = "Default";
 /// Prefix of private profile directories.
-const PRIVATE_PREFIX: &str = "oxira-private-";
+const PRIVATE_PREFIX: &str = "tower-private-";
+/// Prefix used before the product rename; only cleaned up, never created.
+const LEGACY_PRIVATE_PREFIX: &str = "oxira-private-";
 
 /// Errors from profile operations.
 #[derive(Debug, Error)]
@@ -185,7 +187,7 @@ impl ProfileRegistry {
             match Self::parse_line(line, &profiles) {
                 Some(p) => profiles.push(p),
                 None => eprintln!(
-                    "oxira: skipping corrupt line {} in {}",
+                    "tower: skipping corrupt line {} in {}",
                     n + 1,
                     file.display()
                 ),
@@ -433,7 +435,7 @@ pub struct PrivateProfile {
 }
 
 impl PrivateProfile {
-    /// Creates `oxira-private-<pid>-<n>` under the system temp directory
+    /// Creates `tower-private-<pid>-<n>` under the system temp directory
     /// (mode 0700 on unix).
     ///
     /// # Errors
@@ -483,8 +485,8 @@ impl Drop for PrivateProfile {
     }
 }
 
-/// Removes `oxira-private-*` directories in the temp directory whose process
-/// is no longer running. Returns how many were removed.
+/// Removes `tower-private-*` directories (and `oxira-private-*` leftovers from
+/// before the rename) in the temp directory whose process is no longer running. Returns how many were removed.
 pub fn cleanup_stale_private_dirs() -> usize {
     cleanup_stale_in(&std::env::temp_dir(), std::process::id())
 }
@@ -502,7 +504,10 @@ fn cleanup_stale_in(base: &Path, current_pid: u32) -> usize {
             continue;
         }
         let name = entry.file_name();
-        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(PRIVATE_PREFIX)) else {
+        let Some(rest) = name.to_str().and_then(|n| {
+            n.strip_prefix(PRIVATE_PREFIX)
+                .or_else(|| n.strip_prefix(LEGACY_PRIVATE_PREFIX))
+        }) else {
             continue;
         };
         let Some(pid) = rest.split('-').next().and_then(|p| p.parse::<u32>().ok()) else {
@@ -539,7 +544,7 @@ mod tests {
         fn new() -> Self {
             static N: AtomicU64 = AtomicU64::new(0);
             let dir = std::env::temp_dir().join(format!(
-                "oxira-test-profiles-{}-{}",
+                "tower-test-profiles-{}-{}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
             ));
@@ -729,12 +734,27 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_removes_only_dead_pid_dirs() {
+    fn cleanup_also_removes_dead_legacy_dirs_by_the_same_rules() {
         let t = TestDir::new();
         let dead = t.0.join("oxira-private-999999-0");
         let me = t.0.join(format!("oxira-private-{}-0", std::process::id()));
-        let other = t.0.join("something-else");
         let junk = t.0.join("oxira-private-abc-0");
+        for d in [&dead, &me, &junk] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let removed = cleanup_stale_in(&t.0, std::process::id());
+        assert!(!dead.exists());
+        assert!(me.exists() && junk.exists());
+        assert_eq!(removed, 1);
+    }
+
+    #[test]
+    fn cleanup_removes_only_dead_pid_dirs() {
+        let t = TestDir::new();
+        let dead = t.0.join("tower-private-999999-0");
+        let me = t.0.join(format!("tower-private-{}-0", std::process::id()));
+        let other = t.0.join("something-else");
+        let junk = t.0.join("tower-private-abc-0");
         for d in [&dead, &me, &other, &junk] {
             fs::create_dir_all(d).unwrap();
         }

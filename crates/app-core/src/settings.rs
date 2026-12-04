@@ -596,7 +596,7 @@ mod tests {
 
     #[test]
     fn values_persist_across_reopening_storage() {
-        let dir = std::env::temp_dir().join(format!("oxira-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tower-settings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("oxira.db");
         {
@@ -686,7 +686,7 @@ mod tests {
             assert_eq!(set(&s, "newtab.wallpaper", preset).unwrap().value, preset);
         }
         assert_eq!(set(&s, "newtab.wallpaper", " Mist ").unwrap().value, "mist");
-        let dir = std::env::temp_dir().join(format!("oxira-wall-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tower-wall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("wall.png");
         std::fs::write(&file, b"x").unwrap();
@@ -711,7 +711,7 @@ mod tests {
 
     #[test]
     fn newtab_values_persist_across_reopening_storage() {
-        let dir = std::env::temp_dir().join(format!("oxira-newtab-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tower-newtab-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("oxira.db");
         {
@@ -751,7 +751,7 @@ mod tests {
 
     #[test]
     fn band_motion_persists_across_reopening_storage() {
-        let dir = std::env::temp_dir().join(format!("oxira-band-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tower-band-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("oxira.db");
         {

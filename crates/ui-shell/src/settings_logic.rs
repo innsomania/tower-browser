@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use app_core::{LoginSummary, PermissionKind, SitePermission};
 
 /// The app's name as the settings panel shows it (one place, so a rename touches one line).
-pub const APP_NAME: &str = "Oxira";
+pub const APP_NAME: &str = engine_api::brand::PRODUCT_NAME;
 
 /// Below this window width (logical px) the sidebar turns into a row of section buttons on top.
 pub const NARROW_BELOW: f32 = 640.0;
@@ -1060,9 +1060,9 @@ mod tests {
 
     #[test]
     fn the_default_browser_status_follows_the_bundle_and_the_current_default() {
-        let own = Some("/Applications/Oxira.app");
+        let own = Some("/Applications/Tower.app");
         assert_eq!(
-            default_browser_status(own, Some("/Applications/Oxira.app/")),
+            default_browser_status(own, Some("/Applications/Tower.app/")),
             DefaultBrowser::Default
         );
         assert_eq!(
@@ -1083,11 +1083,11 @@ mod tests {
     fn the_default_browser_texts_and_button() {
         assert_eq!(
             DefaultBrowser::Default.text(),
-            "Oxira is your default browser"
+            "Tower is your default browser"
         );
         assert_eq!(
             DefaultBrowser::NotDefault.text(),
-            "Oxira is not your default browser"
+            "Tower is not your default browser"
         );
         assert_eq!(
             DefaultBrowser::Unbundled.note(),
@@ -1099,7 +1099,7 @@ mod tests {
         assert!(!DefaultBrowser::Unbundled.can_set());
         assert_eq!(
             DefaultBrowser::button_label(),
-            "Make Oxira the default browser"
+            "Make Tower the default browser"
         );
         assert_eq!(default_browser_result(&Ok(())), "");
         assert!(default_browser_result(&Err("no".into())).contains("no"));

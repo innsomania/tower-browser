@@ -1,4 +1,4 @@
-//! Command-line options and profile choice, the same way `oxira-cli` does it:
+//! Command-line options and profile choice, the same way `tower-cli` does it:
 //! the registry's default profile unless `--profile-name` or `--private`.
 
 use std::path::PathBuf;
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn default_profile_is_stable_and_named_finds_it() {
-        let root = std::env::temp_dir().join(format!("oxira-ui-launch-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("tower-ui-launch-{}", std::process::id()));
         let opts = Options {
             root: Some(root.clone()),
             ..Options::default()

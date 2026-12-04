@@ -19,7 +19,7 @@ use crate::favicon::{self, FaviconDownload};
 use crate::login_bridge::{self, Message};
 use crate::{Inner, lock};
 
-impl OxiraDisplayHandler {
+impl TowerDisplayHandler {
     /// A console message that is not the login bridge's: swallowed (1) when it
     /// is a report of the cosmetic collector, otherwise normal handling (0).
     /// A report is answered only when its nonce is the one of the view's
@@ -49,7 +49,7 @@ impl OxiraDisplayHandler {
 }
 
 wrap_display_handler! {
-    pub struct OxiraDisplayHandler {
+    pub struct TowerDisplayHandler {
         view: ViewId,
         inner: Arc<Inner>,
     }

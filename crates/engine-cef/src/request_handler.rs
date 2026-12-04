@@ -157,7 +157,7 @@ fn warn_url(
 }
 
 wrap_resource_request_handler! {
-    struct OxiraResourceRequestHandler {
+    struct TowerResourceRequestHandler {
         view: ViewId,
         inner: Arc<Inner>,
         // Set by `on_before_resource_load`, served by `resource_handler`.
@@ -225,7 +225,7 @@ wrap_resource_request_handler! {
 }
 
 wrap_request_handler! {
-    pub struct OxiraRequestHandler {
+    pub struct TowerRequestHandler {
         view: ViewId,
         inner: Arc<Inner>,
     }
@@ -278,7 +278,7 @@ wrap_request_handler! {
             _request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<ResourceRequestHandler> {
-            Some(OxiraResourceRequestHandler::new(self.view, self.inner.clone(), Arc::default()))
+            Some(TowerResourceRequestHandler::new(self.view, self.inner.clone(), Arc::default()))
         }
     }
 }

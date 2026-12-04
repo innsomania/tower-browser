@@ -141,6 +141,7 @@ impl SettingsUi {
     /// The platform's error when the window cannot be created.
     pub fn new(hooks: Hooks, appearance: Appearance) -> Result<Rc<Self>, slint::PlatformError> {
         let window = SettingsWindow::new()?;
+        window.set_product_name(engine_api::brand::PRODUCT_NAME.into());
         let ui = Rc::new(Self {
             window,
             state: RefCell::new(State {

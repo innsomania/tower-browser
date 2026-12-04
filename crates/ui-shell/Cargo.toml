@@ -20,13 +20,13 @@ all = { level = "warn", priority = -1 }
 cef = ["dep:engine-cef"]
 
 [[bin]]
-name = "oxira-helper"
-path = "src/bin/oxira-helper.rs"
+name = "tower-helper"
+path = "src/bin/tower-helper.rs"
 required-features = ["cef"]
 
 [[bin]]
-name = "oxira-bundle"
-path = "src/bin/oxira-bundle.rs"
+name = "tower-bundle"
+path = "src/bin/tower-bundle.rs"
 required-features = ["cef"]
 
 [dependencies]
