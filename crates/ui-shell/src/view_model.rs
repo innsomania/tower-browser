@@ -351,7 +351,7 @@ pub enum Command {
     /// Close this window with all its tabs (⌘⇧W). The application decides
     /// what that means for the last window (it quits).
     CloseWindow,
-    /// Open the settings window (⌘, and the dots menu's "Settings…"), on the given section
+    /// Open the settings window (⌘, and the dots menu's "All settings…"), on the given section
     /// (the shield popover's "Privacy settings…" asks for [`Section::Privacy`]) or, with `None`,
     /// on the one it shows (the last used one). If the window is open it switches and comes to
     /// the front. Handled by the application's window code, never sent to the core.

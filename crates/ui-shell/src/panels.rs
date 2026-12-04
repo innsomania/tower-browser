@@ -26,7 +26,8 @@
 //!   other panels ([`PopMode::Permission`]); Esc or a click outside is "Block"
 //!   this time only;
 //! * the dots menu ([`ImportMenu`], [`menu_rows`], [`step_menu_selection`],
-//!   [`import_status`]): the rows in Chrome's order (new tab / window, history,
+//!   [`import_status`]): a quick settings block ([`MENU_QUICK_HEIGHT`]: ad blocking,
+//!   theme mode, zoom), then the rows in Chrome's order (new tab / window, history,
 //!   downloads, bookmarks, privacy, find, print, settings, developer tools, quit)
 //!   with their shortcuts and enable rules, separators, the keyboard selection,
 //!   one "Import from <Browser>" row per browser found on this Mac plus "Import
@@ -83,6 +84,8 @@ use app_core::{
 };
 use tokio::sync::mpsc;
 
+use crate::settings_logic::MODE_CHOICES;
+use crate::theme::ModeChoice;
 use crate::view_model::{GroupListKind, group_name, short_domain};
 
 /// Pages shown per history page ("Show more" loads the next ones).
@@ -1421,7 +1424,61 @@ pub const MENU_DEV_TOOLS_LABEL: &str = "Developer tools";
 
 /// The row that opens the settings window (also in private and protected windows; the settings
 /// are app-wide).
-pub const MENU_SETTINGS_LABEL: &str = "Settings…";
+pub const MENU_SETTINGS_LABEL: &str = "All settings…";
+
+/// The height of the quick settings block at the top of the dots menu, above the rows: ad
+/// blocking, theme mode and page zoom (a row each) and a separator. It is not part of
+/// [`menu_rows`]: its controls do not close the menu and the keyboard selection skips them.
+/// `MenuQuickSettings` in ui/shell.slint draws it.
+pub const MENU_QUICK_HEIGHT: f64 = 3.0 * layout::MENU_ROW + layout::MENU_SEPARATOR;
+
+/// The setting the quick "Ad blocking" switch reads and writes: the default blocking mode, the
+/// one the Settings window's Privacy section sets (per-site modes still take precedence).
+pub const MENU_BLOCKING_KEY: &str = "privacy.default";
+
+/// Whether the switch is on for a stored [`MENU_BLOCKING_KEY`] value: only `off` turns blocking
+/// off (a missing or invalid value means balanced).
+#[must_use]
+pub fn quick_blocking_on(stored: &str) -> bool {
+    stored != "off"
+}
+
+/// The value the switch stores: on is the default mode, balanced.
+#[must_use]
+pub fn quick_blocking_value(on: bool) -> &'static str {
+    if on { "balanced" } else { "off" }
+}
+
+/// The segment of [`MODE_CHOICES`] that shows `mode`.
+#[must_use]
+pub fn quick_mode_index(mode: ModeChoice) -> usize {
+    MODE_CHOICES
+        .iter()
+        .position(|(id, _)| ModeChoice::parse(id) == Some(mode))
+        .unwrap_or(0)
+}
+
+/// The `appearance.mode` value and the mode of the clicked segment.
+#[must_use]
+pub fn quick_mode_at(index: i32) -> Option<(&'static str, ModeChoice)> {
+    let (id, _) = MODE_CHOICES.get(usize::try_from(index).ok()?)?;
+    Some((id, ModeChoice::parse(id)?))
+}
+
+/// The quick zoom control: the percent it shows and whether "−", the percent (back to 100 %)
+/// and "+" act. They need a tab.
+#[must_use]
+pub fn quick_zoom(percent: u16, has_tab: bool) -> (String, bool) {
+    let percent = if has_tab { percent } else { 100 };
+    (format!("{percent} %"), has_tab)
+}
+
+/// How far below the top of the menu's scrolled content the selected row starts (0 without a
+/// selection): the quick block, then the rows above it.
+#[must_use]
+pub fn menu_selected_top(rows: &[MenuRow], selected: Option<usize>) -> f64 {
+    selected.map_or(0.0, |i| MENU_QUICK_HEIGHT + menu_row_top(rows, i))
+}
 
 /// The row that imports passwords from a CSV file.
 pub const MENU_CSV_LABEL: &str = "Import passwords from CSV file…";
@@ -1541,7 +1598,7 @@ impl MenuRow {
 /// 2. History, Downloads (always: a private or protected window shows a note in the panel),
 ///    Bookmarks (always, like ⌥⌘B), Privacy and blocking (needs a tab, like the shield button).
 /// 3. Find…, Print… (need a tab, like ⌘F and ⌘P).
-/// 4. Settings… (always), "Import from <Browser>" for each detected source in the given order
+/// 4. All settings… (always), "Import from <Browser>" for each detected source in the given order
 ///    and the CSV row (off in a private or protected window), Developer tools (needs a tab; off
 ///    in a protected window).
 /// 5. Quit Oxira (always).
@@ -1863,12 +1920,14 @@ impl ImportMenu {
     }
 
     /// The content height in px the native host sizes the panel with ([`layout::frame`] adds the
-    /// header and the padding and caps the total): the rows and separators plus the status
-    /// block.
+    /// header and the padding and caps the total): the quick settings block, the rows and
+    /// separators plus the status block.
     #[must_use]
     pub fn host_height(&self, private: bool, protected: bool, has_tab: bool) -> usize {
         let rows = self.rows(private, protected, has_tab);
-        let px = menu_rows_height(&rows) + self.status_units(private) as f64 * layout::MENU_ROW;
+        let px = MENU_QUICK_HEIGHT
+            + menu_rows_height(&rows)
+            + self.status_units(private) as f64 * layout::MENU_ROW;
         // A small positive number of px, so the cast cannot lose anything that matters.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         {
@@ -2840,6 +2899,61 @@ mod tests {
     }
 
     #[test]
+    fn the_quick_block_comes_first_and_all_settings_keeps_its_shortcut() {
+        let rows = menu_rows(&[], false, false, true);
+        // The first row starts under the quick block; without a selection nothing scrolls.
+        assert_eq!(menu_selected_top(&rows, Some(0)), MENU_QUICK_HEIGHT);
+        assert_eq!(menu_selected_top(&rows, None), 0.0);
+        let settings = rows
+            .iter()
+            .find(|r| r.action == MenuAction::Settings)
+            .expect("settings row");
+        assert_eq!(
+            (settings.label.as_str(), settings.shortcut),
+            ("All settings…", "⌘,")
+        );
+    }
+
+    #[test]
+    fn the_menu_height_includes_the_quick_block_and_still_caps_at_the_window() {
+        let menu = ImportMenu::default();
+        let rows = menu.rows(false, false, true);
+        let height = menu.host_height(false, false, true);
+        assert_eq!(
+            height as f64,
+            (MENU_QUICK_HEIGHT + menu_rows_height(&rows)).ceil()
+        );
+        let tall = layout::frame(PopMode::Menu, height, 1200.0, 2000.0);
+        let short = layout::frame(PopMode::Menu, height, 1200.0, 300.0);
+        assert!(tall.height > height as f64);
+        assert!(short.height <= 300.0 && short.height < tall.height);
+    }
+
+    #[test]
+    fn quick_theme_and_blocking_map_to_the_stored_values() {
+        assert!(quick_blocking_on("balanced"));
+        assert!(quick_blocking_on("strict"));
+        assert!(quick_blocking_on(""));
+        assert!(!quick_blocking_on("off"));
+        assert_eq!(quick_blocking_value(true), "balanced");
+        assert_eq!(quick_blocking_value(false), "off");
+        for (i, (id, _)) in MODE_CHOICES.iter().enumerate() {
+            let index = i32::try_from(i).expect("small");
+            let (value, mode) = quick_mode_at(index).expect("a segment");
+            assert_eq!(value, *id);
+            assert_eq!(quick_mode_index(mode), i);
+        }
+        assert_eq!(quick_mode_at(-1), None);
+        assert_eq!(quick_mode_at(3), None);
+    }
+
+    #[test]
+    fn quick_zoom_is_disabled_without_a_tab() {
+        assert_eq!(quick_zoom(125, true), ("125 %".to_owned(), true));
+        assert_eq!(quick_zoom(125, false), ("100 %".to_owned(), false));
+    }
+
+    #[test]
     fn the_menu_lists_the_existing_actions_in_chromes_order() {
         let rows = menu_rows(&found(), false, false, true);
         assert_eq!(
@@ -2857,7 +2971,7 @@ mod tests {
                 "Find…",
                 "Print…",
                 "",
-                "Settings…",
+                "All settings…",
                 "Import from Chrome",
                 "Import from Safari",
                 "Import from Firefox",
@@ -3296,8 +3410,8 @@ mod tests {
         );
         assert!((idle.left + idle.width - (1100.0 - layout::PILL_MENU_RIGHT)).abs() < f64::EPSILON);
         assert!((idle.top - layout::PILL_MENU_TOP).abs() < f64::EPSILON);
-        // 19 rows, 4 of them separators.
-        let body = 15.0 * layout::MENU_ROW + 4.0 * layout::MENU_SEPARATOR;
+        // The quick settings block, then 19 rows, 4 of them separators.
+        let body = MENU_QUICK_HEIGHT + 15.0 * layout::MENU_ROW + 4.0 * layout::MENU_SEPARATOR;
         assert!(
             (idle.height - (layout::MENU_HEADER + body + layout::MENU_PAD_BOTTOM)).abs()
                 < f64::EPSILON

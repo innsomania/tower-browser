@@ -119,7 +119,7 @@ impl Section {
 }
 
 /// The section index the settings window shows when it is opened: the requested section, or,
-/// when none is asked for (⌘, and the dots menu's "Settings…"), the one it already shows (the
+/// when none is asked for (⌘, and the dots menu's "All settings…"), the one it already shows (the
 /// last used one; the first on a new window). `current` out of range counts as the first one.
 #[must_use]
 pub fn section_to_show(current: i32, requested: Option<Section>) -> i32 {

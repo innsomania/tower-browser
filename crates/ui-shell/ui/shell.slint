@@ -764,6 +764,152 @@ component PopChip inherits Rectangle {
     chip-area := TouchArea { clicked => { root.clicked(); } }
 }
 
+// The quick settings block at the top of the dots menu: the ad blocking switch, the theme
+// mode and the page zoom (34px rows) and a separator (13px), `MENU_QUICK_HEIGHT` in
+// src/panels.rs. A click here never closes the menu.
+component MenuQuickSettings inherits Rectangle {
+    in property <bool> blocking;
+    in property <int> mode;
+    in property <[string]> modes;
+    in property <string> zoom;
+    in property <bool> zoom-enabled;
+    callback toggle-blocking();
+    callback pick-mode(int);
+    // -1 smaller, 0 back to 100 %, 1 larger.
+    callback step-zoom(int);
+    height: 3 * 34px + 13px;
+
+    Rectangle {
+        y: 0px;
+        height: 34px;
+        border-radius: 10px;
+        background: blocking-area.has-hover ? Theme.accent-soft : transparent;
+        animate background { duration: Theme.hover-ms; easing: ease-out; }
+        PressShade { pressed: blocking-area.pressed; border-radius: 10px; }
+        Text {
+            text: "Ad blocking";
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+            x: 10px;
+            height: parent.height;
+        }
+        Rectangle {
+            x: parent.width - 10px - 38px;
+            y: (parent.height - 22px) / 2;
+            width: 38px;
+            height: 22px;
+            border-radius: 11px;
+            background: root.blocking ? #34c759 : Theme.text-secondary.with-alpha(0.35);
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: #ffffff;
+                y: 2px;
+                x: root.blocking ? 18px : 2px;
+                animate x { duration: Theme.toggle-ms; }
+            }
+        }
+        blocking-area := TouchArea { clicked => { root.toggle-blocking(); } }
+    }
+    Rectangle {
+        y: 34px;
+        height: 34px;
+        Text {
+            text: "Theme";
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+            x: 10px;
+            height: parent.height;
+        }
+        segments := Rectangle {
+            x: parent.width - 10px - self.width;
+            y: (parent.height - self.height) / 2;
+            width: 168px;
+            height: 26px;
+            border-radius: 13px;
+            background: Theme.accent-soft;
+            for label[i] in root.modes : Rectangle {
+                x: i * 56px;
+                width: 56px;
+                height: segments.height;
+                border-radius: 13px;
+                background: i == root.mode ? Theme.accent : transparent;
+                animate background { duration: Theme.hover-ms; easing: ease-out; }
+                PressShade { pressed: mode-area.pressed; border-radius: 13px; }
+                Text {
+                    text: label;
+                    color: i == root.mode ? Theme.accent-on : Theme.text;
+                    font-size: 12px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                mode-area := TouchArea { clicked => { root.pick-mode(i); } }
+            }
+        }
+    }
+    Rectangle {
+        y: 68px;
+        height: 34px;
+        Text {
+            text: "Zoom";
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+            x: 10px;
+            height: parent.height;
+        }
+        zoom-box := Rectangle {
+            x: parent.width - 10px - self.width;
+            y: (parent.height - self.height) / 2;
+            width: 120px;
+            height: 26px;
+            border-radius: 13px;
+            background: Theme.accent-soft;
+            opacity: root.zoom-enabled ? 1.0 : 0.4;
+            // "−", the percent (back to 100 %) and "+".
+            for part[i] in [
+                { label: "−", x: 0px, width: 32px, step: -1 },
+                { label: root.zoom, x: 32px, width: 56px, step: 0 },
+                { label: "+", x: 88px, width: 32px, step: 1 },
+            ] : Rectangle {
+                x: part.x;
+                width: part.width;
+                height: zoom-box.height;
+                border-radius: 13px;
+                background: zoom-area.has-hover && root.zoom-enabled ? Theme.accent-soft : transparent;
+                animate background { duration: Theme.hover-ms; easing: ease-out; }
+                PressShade { pressed: zoom-area.pressed; live: root.zoom-enabled; border-radius: 13px; }
+                Text {
+                    text: part.label;
+                    color: Theme.text;
+                    font-size: 12px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                zoom-area := TouchArea {
+                    enabled: root.zoom-enabled;
+                    clicked => { root.step-zoom(part.step); }
+                }
+            }
+        }
+    }
+    Rectangle {
+        x: 10px;
+        y: 102px + 6px;
+        width: parent.width - 20px;
+        height: 1px;
+        background: Theme.pop-border;
+    }
+}
+
 // The history (⌘Y, mode 0), the downloads (mode 1), the save prompt (mode 2,
 // "Save password for …?" after a login was submitted), the saved logins
 // (mode 3, the key button's list), the dots menu (mode 4) and the permission
@@ -805,6 +951,12 @@ export component PopWindow inherits Window {
     // top of the rows, to scroll it into view. Row and separator heights mirror
     // `layout::MENU_ROW` (34) and `layout::MENU_SEPARATOR` (13) in src/panels.rs.
     in property <[MenuRowItem]> menu-rows;
+    // The quick settings above the rows (`MenuQuickSettings`).
+    in property <bool> menu-blocking: true;
+    in property <int> menu-mode: 0;
+    in property <[string]> menu-modes;
+    in property <string> menu-zoom: "100 %";
+    in property <bool> menu-zoom-enabled: false;
     in property <int> menu-selected: -1;
     in property <length> menu-selected-y: 0px;
     in property <int> menu-status-units: 0;
@@ -895,6 +1047,11 @@ export component PopWindow inherits Window {
     callback menu-pick(int);
     callback menu-step(int);
     callback menu-enter();
+    // The dots menu's quick settings: the blocking switch, a theme mode segment (its index)
+    // and the zoom (-1 smaller, 0 back to 100 %, 1 larger).
+    callback quick-blocking();
+    callback quick-mode(int);
+    callback quick-zoom(int);
     // Group list: a click on a row (or Enter on the selected one), its ✕,
     // and ↑ (-1) / ↓ (1).
     callback groups-pick(int);
@@ -2301,6 +2458,16 @@ export component PopWindow inherits Window {
                 vertical-stretch: 1;
                 VerticalLayout {
                     alignment: start;
+                    MenuQuickSettings {
+                        blocking: root.menu-blocking;
+                        mode: root.menu-mode;
+                        modes: root.menu-modes;
+                        zoom: root.menu-zoom;
+                        zoom-enabled: root.menu-zoom-enabled;
+                        toggle-blocking => { root.quick-blocking(); }
+                        pick-mode(i) => { root.quick-mode(i); }
+                        step-zoom(step) => { root.quick-zoom(step); }
+                    }
                     for row[i] in root.menu-rows : Rectangle {
                         height: row.separator ? 13px : 34px;
                         border-radius: 10px;
@@ -2489,7 +2656,7 @@ export component ShellWindow inherits Window {
     callback new-window();
     callback new-private-window();
     callback close-window();
-    // ⌘, opens the settings window (the app has one); so does the dots menu's "Settings…" row.
+    // ⌘, opens the settings window (the app has one); so does the dots menu's "All settings…" row.
     callback show-settings();
     // Right-click on a group's tile, a drag of it by some px, a click on its
     // speaker-off badge, and the buttons of the tab menu.

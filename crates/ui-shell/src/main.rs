@@ -25,7 +25,7 @@
 //! The band background's slow drift (`appearance.band_motion`, "Animated background" in Settings → Appearance,
 //! applied to every window at once) is a Core Animation on the native blobs; it stops by itself while Reduce Motion
 //! or macOS Low Power Mode is on or the window is not visible (minimized, covered, on another Space; per window,
-//! from `NSWindow.occlusionState`), and starts again when they end (`chrome_native`). Shortcuts: Cmd+, settings window (also the dots menu's "Settings…"; one window for the app, app-wide, see below), Cmd+T new tab, Cmd+W close,
+//! from `NSWindow.occlusionState`), and starts again when they end (`chrome_native`). Shortcuts: Cmd+, settings window (also the dots menu's "All settings…"; one window for the app, app-wide, see below), Cmd+T new tab, Cmd+W close,
 //! Cmd+N new window, Cmd+Shift+N private window, Cmd+Shift+W close the window (the last one quits; the
 //! window you press it in is the one that acts), Cmd+L address field, Cmd+K Launchpad (like Cmd+T), Cmd+[ back, Cmd+] forward, Cmd+R reload, Cmd+F find in page (the
 //! find bar replaces the island; Enter / Cmd+G next, Shift+Enter / Shift+Cmd+G previous, Esc or ✕
@@ -77,7 +77,7 @@
 //! also a switch in Settings > Privacy) reaches every open window (`settings_changed`).
 //!
 //! The settings window (`settings_ui`, `settings_worker`, `ui/settings.slint`, rules in `settings_logic`) is its own
-//! normal window, one for the whole app: Cmd+, or the dots menu's "Settings…" opens it, a second time brings it
+//! normal window, one for the whole app: Cmd+, or the dots menu's "All settings…" opens it, a second time brings it
 //! forward; Esc does not close it, the red button does. It has a sidebar (General, Privacy, Site permissions,
 //! Passwords, Resource mode, Downloads, Appearance, Import, Default browser) that turns into a section picker
 //! below 640 px; smallest sizes: settings 480 x 400, browser window 480 x 360. It always works on the normal
@@ -87,7 +87,7 @@
 //!
 //! The right pill's dots button opens the menu in the same overlay window (`PopMode::Menu`), with the actions the app
 //! already has, in Chrome's order and each with its shortcut at the right end: New tab, New window, New private window |
-//! History, Downloads, Bookmarks, Privacy and blocking (the shield popover) | Find…, Print… | Settings…, "Import from
+//! History, Downloads, Bookmarks, Privacy and blocking (the shield popover) | Find…, Print… | All settings…, "Import from
 //! <Browser>" for each browser found on this Mac (Chrome, Edge, Brave, Arc, Vivaldi, Safari, Firefox: bookmarks and
 //! history), "Import passwords from CSV file…" (a native `NSOpenPanel`, `chrome_native::pick_csv_file`) and Developer
 //! tools | Quit Oxira (the same way as closing the last window: the session is saved and the core joined, see
@@ -99,7 +99,11 @@
 //! on the UI thread, and the result line shows in the menu; Safari without Full Disk Access shows the hint and a button
 //! that opens that settings pane. Private and protected windows show the import rows disabled ("Open a normal window to
 //! import"). There is no profile row: a profile is a launch option (`--profile-name`) and cannot be switched while
-//! running. The settings window opens on a given section too (`Command::ShowSettings(Some(..))`: the shield popover's
+//! running. Above the rows sits a quick settings block: the "Ad blocking" switch (`privacy.default`: off stores `off`,
+//! on stores `balanced`, also after `strict`), the theme mode (Auto / Light / Dark, `appearance.mode`) and the active
+//! tab's zoom (disabled without a tab). The two settings go through the settings worker like the Settings window's, so
+//! they apply live, also from private and protected windows. A click there keeps the menu open (and pins a hover-opened
+//! one); the keyboard selection skips the block. The settings window opens on a given section too (`Command::ShowSettings(Some(..))`: the shield popover's
 //! "Privacy settings…" opens Privacy).
 //!
 //! Saved logins use the same overlay window (two more panels). When a page reports a submitted
@@ -234,6 +238,8 @@ struct Env {
     appearance: Cell<Appearance>,
     /// The `newtab.show_sponsored` setting now (a new window starts with it).
     show_sponsored: Cell<bool>,
+    /// Whether the default blocking mode is on now (a new window starts with it).
+    blocking: Cell<bool>,
     system: Cell<SystemLook>,
     /// How many windows were opened so far (cascade offset, panel sequence base).
     opened: Cell<u64>,
@@ -282,6 +288,8 @@ struct Core {
     appearance: Appearance,
     /// The `newtab.show_sponsored` setting as stored when the core started.
     show_sponsored: bool,
+    /// Whether the default blocking mode was on when the core started.
+    blocking: bool,
     thread: std::thread::JoinHandle<()>,
 }
 
@@ -310,6 +318,16 @@ async fn read_show_sponsored(handle: &BrowserHandle) -> bool {
         .map(|s| s.value)
         .unwrap_or_default();
     ui_shell::launchpad::sponsored_on(&value)
+}
+
+/// Reads whether the default blocking mode is on (an unreadable one means on).
+async fn read_blocking(handle: &BrowserHandle) -> bool {
+    let value = handle
+        .get_setting(ui_shell::panels::MENU_BLOCKING_KEY)
+        .await
+        .map(|s| s.value)
+        .unwrap_or_default();
+    ui_shell::panels::quick_blocking_on(&value)
 }
 
 /// The in-app update loop (a task on the core runtime): every `POLL_INTERVAL` it reads
@@ -514,6 +532,7 @@ fn start_core(
                 }
                 let appearance = read_appearance(&handle).await;
                 let show_sponsored = read_show_sponsored(&handle).await;
+                let blocking = read_blocking(&handle).await;
                 let windows: Vec<(WindowId, bool)> = handle
                     .windows()
                     .await
@@ -577,7 +596,7 @@ fn start_core(
                     settings,
                     report.restored_tabs,
                     windows,
-                    (appearance, show_sponsored),
+                    (appearance, show_sponsored, blocking),
                 )));
                 // Serve the windows' commands until the UI sends quit on close.
                 if let Err(err) = bridge.wait().await {
@@ -594,7 +613,7 @@ fn start_core(
             settings,
             restored,
             windows,
-            (appearance, show_sponsored),
+            (appearance, show_sponsored, blocking),
         ))) => Ok(Core {
             sender,
             suggest,
@@ -604,6 +623,7 @@ fn start_core(
             windows,
             appearance,
             show_sponsored,
+            blocking,
             thread,
         }),
         Ok(Err(message)) => {
@@ -760,6 +780,7 @@ fn run_windows(
         settings: core.settings.clone(),
         appearance: Cell::new(core.appearance),
         show_sponsored: Cell::new(core.show_sponsored),
+        blocking: Cell::new(core.blocking),
         system: Cell::new(SystemLook::read()),
         opened: Cell::new(0),
         #[cfg(feature = "cef")]
@@ -871,7 +892,8 @@ fn appearance_changed(appearance: Appearance) {
 /// The settings worker sent a fresh snapshot (after any change, from the Settings window, the
 /// Launchpad's menu of any window or the first load): an `appearance.*` change repaints every window
 /// (also when the Settings window is not open), and every window's Launchpad follows
-/// `newtab.show_sponsored`.
+/// `newtab.show_sponsored`. The dots menus' quick settings follow the theme mode and the
+/// default blocking mode.
 fn settings_changed(snapshot: &settings_worker::Snapshot) {
     let Some(env) = env() else { return };
     let appearance = Appearance::from_values(
@@ -886,9 +908,13 @@ fn settings_changed(snapshot: &settings_worker::Snapshot) {
     let sponsored =
         ui_shell::launchpad::sponsored_on(snapshot.value(app_core::NEWTAB_SPONSORED_KEY));
     env.show_sponsored.set(sponsored);
+    let blocking =
+        ui_shell::panels::quick_blocking_on(snapshot.value(ui_shell::panels::MENU_BLOCKING_KEY));
+    env.blocking.set(blocking);
     let all: Vec<Rc<WindowUi>> = WINDOWS.with(|w| w.borrow().values().cloned().collect());
     for win in all {
         win.shell.set_show_sponsored(sponsored);
+        win.shell.set_quick_settings(appearance.mode, blocking);
     }
 }
 
@@ -1181,6 +1207,7 @@ fn open_window(window: WindowId, private: bool) -> Result<(), Box<dyn std::error
         });
     });
     shell.set_show_sponsored(env.show_sponsored.get());
+    shell.set_quick_settings(env.appearance.get().mode, env.blocking.get());
     let win = Rc::new(WindowUi {
         shell: shell.clone(),
         private,

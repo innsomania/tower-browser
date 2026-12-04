@@ -363,8 +363,9 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 
 ## SM: Settings and right-pill menus (opened 2026-11-20, user: "sag alandaki iconlar ... uzerine gelince asagir dogru acilir menu olsun bir tek gizli sekme tusu haric", "acilir menunun yeri degismesin", "setting sayfasida cok kotu . Settings sayfasi yerine acilir menu mu yapsak ve sag tarafa sabitlesek"; plan approved 2026-11-20; started 2026-12-04 "evet"; branch apec/settings-menus)
 - [x] SM1. Right-pill menus (downloads, shield, dots) open on hover, close after a short delay, all in one fixed place under the right pill; private-window button stays click-only (check: 7 checks + layout tests) — worker: heavy
-- [ ] SM2. Quick settings menu on hover: ad blocking, theme (light/dark), zoom, "All settings" (check: 7 checks + tests) — worker: focused
+- [x] SM2. Quick settings menu on hover: ad blocking, theme (light/dark), zoom, "All settings" (check: 7 checks + tests) — worker: focused
 - [ ] SM3. Settings move from the separate window to a full-height panel docked on the right, page stays visible; search box, sections, new look (check: 7 checks + screenshots) — worker: heavy
 - [ ] SM4. Try every setting one by one, list works / broken, fix the broken ones (check: list in PLAN.md + 7 checks) — worker: ui then focused
 - 2026-12-04: SM started (user: "evet"); branch apec/settings-menus from feat/d3d4 (main + 38c). Next: SM1.
 - 2026-12-04: SM1 done: shield, downloads and dots menus open on hover (120 ms), switch at once, close 300 ms after leaving button and menu; click/shortcut pins; shared frame 56/14/320. All 7 checks pass (engine-cef 104, workspace 827 tests). Next: SM2.
+- 2026-12-04: SM2 done: quick settings block on top of the dots menu (Ad blocking switch -> privacy.default off/balanced, theme Auto/Light/Dark -> appearance.mode, zoom -/%/+), "Settings…" renamed "All settings…"; a click there keeps the menu open. No new pill button (none existed). All 7 checks pass (104 + 831 tests). Next: SM3.

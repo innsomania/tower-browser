@@ -13,7 +13,7 @@ use crate::launchpad::{self, Expanded, Section as LpSection, Seen, WindowKind};
 use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
 use crate::settings_logic::Section;
 use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind, SearchAction};
-use crate::theme::{Palette, Rgba};
+use crate::theme::{ModeChoice, Palette, Rgba};
 use crate::update_notice::UpdateNotice;
 use crate::view_model::{
     Command, GroupListKind, GroupListRow, LoginOfferView, PermissionPromptView, TabId, TabView,
@@ -117,6 +117,11 @@ struct PopState {
     suppressed: Option<TabId>,
     /// The dots menu: the browsers found and the import status.
     menu: panels::ImportMenu,
+    /// What the dots menu's quick settings show: the default blocking mode is not `off`,
+    /// the theme mode and the active tab's zoom percent.
+    blocking: bool,
+    mode_choice: ModeChoice,
+    zoom: u16,
     /// The permission prompt shown, and the tab it belongs to.
     permission: Option<(TabId, PermissionPromptView)>,
     /// The request the user just answered (by its engine id): its prompt does
@@ -427,6 +432,33 @@ impl Pop {
         };
         if open {
             self.render(tabs);
+        }
+    }
+
+    /// The theme mode or the blocking setting changed: the dots menu's quick settings follow.
+    fn set_quick(&self, mode: ModeChoice, blocking: bool, tabs: &[TabView]) {
+        let open = {
+            let mut st = self.state.borrow_mut();
+            st.mode_choice = mode;
+            st.blocking = blocking;
+            st.mode == Some(PopMode::Menu)
+        };
+        if open {
+            self.render(tabs);
+        }
+    }
+
+    /// Keeps the active tab's zoom for the dots menu's quick zoom, also in an open menu.
+    fn sync_menu(&self, vm: &ViewModel) {
+        let zoom = vm.zoom_percent();
+        let changed = {
+            let mut st = self.state.borrow_mut();
+            let changed = st.zoom != zoom && st.mode == Some(PopMode::Menu);
+            st.zoom = zoom;
+            changed
+        };
+        if changed {
+            self.render(vm.tabs());
         }
     }
 
@@ -1000,9 +1032,14 @@ impl Pop {
                 window
                     .set_menu_selected(selected.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
                 #[allow(clippy::cast_possible_truncation)]
-                window.set_menu_selected_y(
-                    selected.map_or(0.0, |i| panels::menu_row_top(&menu_rows, i)) as f32,
+                window.set_menu_selected_y(panels::menu_selected_top(&menu_rows, selected) as f32);
+                window.set_menu_blocking(st.blocking);
+                window.set_menu_mode(
+                    i32::try_from(panels::quick_mode_index(st.mode_choice)).unwrap_or(0),
                 );
+                let (zoom, zoom_enabled) = panels::quick_zoom(st.zoom, st.has_tab);
+                window.set_menu_zoom(SharedString::from(zoom));
+                window.set_menu_zoom_enabled(zoom_enabled);
                 let rows: Vec<MenuRowItem> = menu_rows
                     .iter()
                     .map(|r| MenuRowItem {
@@ -1319,6 +1356,7 @@ impl Ctx {
         self.pop.sync_login_prompt(&self.vm.borrow());
         self.pop.sync_groups(&self.vm.borrow());
         self.pop.sync_search(&self.vm.borrow());
+        self.pop.sync_menu(&self.vm.borrow());
     }
 
     /// Enter or a click on a typed result row of the Launchpad (`index`, or the selected row for
@@ -1435,6 +1473,56 @@ impl Ctx {
             if on { "on" } else { "off" },
         );
         self.pop.set_sponsored(on, self.vm.borrow().tabs());
+    }
+
+    /// A click on a quick setting: the dots menu stays open, and one that hover opened is
+    /// kept open from now on (as any click in it). False when the menu is not open.
+    fn quick_click(&self) -> bool {
+        if self.pop.state.borrow().mode != Some(PopMode::Menu) {
+            return false;
+        }
+        self.pop.pin(PopMode::Menu, self.vm.borrow().tabs());
+        true
+    }
+
+    /// The quick "Ad blocking" switch.
+    fn quick_blocking(&self) {
+        if !self.quick_click() {
+            return;
+        }
+        let (mode, on) = {
+            let st = self.pop.state.borrow();
+            (st.mode_choice, !st.blocking)
+        };
+        self.blank
+            .write(panels::MENU_BLOCKING_KEY, panels::quick_blocking_value(on));
+        self.pop.set_quick(mode, on, self.vm.borrow().tabs());
+    }
+
+    /// A segment of the quick theme mode.
+    fn quick_mode(&self, index: i32) {
+        if !self.quick_click() {
+            return;
+        }
+        let Some((value, mode)) = panels::quick_mode_at(index) else {
+            return;
+        };
+        let blocking = self.pop.state.borrow().blocking;
+        self.blank.write(app_core::MODE_KEY, value);
+        self.pop.set_quick(mode, blocking, self.vm.borrow().tabs());
+    }
+
+    /// The quick zoom: "−" (-1), the percent (0, back to 100 %) and "+" (1).
+    fn quick_zoom(&self, step: i32) {
+        if !self.quick_click() {
+            return;
+        }
+        let action = match step {
+            -1 => ZoomAction::Out,
+            1 => ZoomAction::In,
+            _ => ZoomAction::Reset,
+        };
+        self.act(|m| m.zoom(action));
     }
 
     /// The dots menu's "Ayarlar…": closes the panel and opens the settings window (⌘,).
@@ -2052,6 +2140,12 @@ fn wire_pop(window: &PopWindow, ctx: &Ctx) {
     let c = ctx.clone();
     window.on_menu_enter(move || c.menu_enter());
     let c = ctx.clone();
+    window.on_quick_blocking(move || c.quick_blocking());
+    let c = ctx.clone();
+    window.on_quick_mode(move |index| c.quick_mode(index));
+    let c = ctx.clone();
+    window.on_quick_zoom(move |step| c.quick_zoom(step));
+    let c = ctx.clone();
     window.on_groups_pick(move |index| c.groups_pick(index));
     let c = ctx.clone();
     window.on_groups_close_row(move |index| c.groups_close_row(index));
@@ -2186,6 +2280,11 @@ impl Shell {
         pop_window.set_shield_modes(ModelRc::from(shield_modes.clone()));
         pop_window.set_login_rows(ModelRc::from(login_rows.clone()));
         pop_window.set_menu_rows(ModelRc::from(menu_rows.clone()));
+        let modes: Vec<SharedString> = crate::settings_logic::MODE_CHOICES
+            .iter()
+            .map(|(_, label)| SharedString::from(*label))
+            .collect();
+        pop_window.set_menu_modes(ModelRc::new(VecModel::from(modes)));
         pop_window.set_history_rows(ModelRc::from(history_rows.clone()));
         pop_window.set_download_rows(ModelRc::from(download_rows.clone()));
         let pop = Pop {
@@ -2206,6 +2305,9 @@ impl Shell {
                 permission: None,
                 answered_request: None,
                 menu: panels::ImportMenu::default(),
+                blocking: true,
+                mode_choice: ModeChoice::default(),
+                zoom: 100,
                 groups: None,
                 group_rows: Vec::new(),
                 shield: None,
@@ -2533,7 +2635,14 @@ impl Shell {
         self.pop.set_sponsored(on, self.vm.borrow().tabs());
     }
 
-    /// How the Launchpad's menu stores a setting (`write(key, value)`, called on the UI thread).
+    /// The theme mode and whether the default blocking mode is on, as stored now: the dots
+    /// menu's quick settings show them.
+    pub fn set_quick_settings(&self, mode: ModeChoice, blocking: bool) {
+        self.pop.set_quick(mode, blocking, self.vm.borrow().tabs());
+    }
+
+    /// How the Launchpad's menu and the dots menu's quick settings store a setting
+    /// (`write(key, value)`, called on the UI thread).
     pub fn set_settings_writer(&self, write: impl Fn(&str, &str) + 'static) {
         *self.blank.writer.borrow_mut() = Some(Rc::new(write));
     }
@@ -2873,6 +2982,7 @@ impl Shell {
         self.pop.sync_login_prompt(&self.vm.borrow());
         self.pop.sync_groups(&self.vm.borrow());
         self.pop.sync_search(&self.vm.borrow());
+        self.pop.sync_menu(&self.vm.borrow());
     }
 
     /// Tells the native host when the active page entered or left full screen.
