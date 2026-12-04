@@ -1062,7 +1062,8 @@ fn start_pop_host(shell: &Rc<Shell>, key: chrome_native::WindowKey, look: chrome
             println!("pop panel: not installed");
             return;
         }
-        shell.set_pop_host(move |state| chrome_native::pop_set(key, state));
+        shell.set_pop_pointer(move || chrome_native::pop_pointer(key));
+        shell.set_pop_host(move |state, keyboard| chrome_native::pop_set(key, state, keyboard));
     });
     // The timer's closure keeps itself alive until it stops.
 }

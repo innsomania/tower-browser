@@ -2548,6 +2548,9 @@ export component ShellWindow inherits Window {
     callback show-import-menu();
     // The right pill's shield: opens (or closes) the shield popover.
     callback show-shield();
+    // The pointer came onto (true) or left the right pill's shield (0), download (1) or
+    // dots (2) button: hover opens their menus (src/panels.rs `PillHover`).
+    callback pill-hover(int, bool);
     // ⌘K: toggles the Launchpad (src/panels.rs `PopMode::Launchpad`), like ⌘T.
     callback show-launchpad();
     // Esc while the history / downloads panel is open (and the main window has the keyboard).
@@ -3068,7 +3071,7 @@ export component ShellWindow inherits Window {
             }
         }
 
-        // Right pill: star (bookmark), shield (or zoom badge), private-window button, download arrow and dots menu. The star, the badge, the private-window button and the download button (it opens the downloads panel; a ring around it shows the progress of the live downloads) act; the dots button opens the dots menu (the actions of the app and the import from other browsers); the shield opens the shield popover (blocked counts, most blocked domains, this site's privacy mode; design rule 14: the icon itself never shows a number).
+        // Right pill: star (bookmark), shield (or zoom badge), private-window button, download arrow and dots menu. The star, the badge, the private-window button and the download button (it opens the downloads panel; a ring around it shows the progress of the live downloads) act; the dots button opens the dots menu (the actions of the app and the import from other browsers); the shield opens the shield popover (blocked counts, most blocked domains, this site's privacy mode; design rule 14: the icon itself never shows a number). The shield, download and dots menus also open on hover and all hang at one place under the pill (src/panels.rs `layout::PILL_MENU_*`); the other buttons are click-only.
         Rectangle {
             x: root.width - 176px;
             y: 10px;
@@ -3153,7 +3156,10 @@ export component ShellWindow inherits Window {
                         y: (parent.height - self.height) / 2;
                     }
                 }
-                shield-area := TouchArea { clicked => { root.show-shield(); } }
+                shield-area := TouchArea {
+                    clicked => { root.show-shield(); }
+                    changed has-hover => { root.pill-hover(0, self.has-hover); }
+                }
             }
             // Private window: same as Cmd+Shift+N. 28 px round hover area
             // around a 15 px icon (the icon's centre stays 81.5 px in).
@@ -3234,7 +3240,10 @@ export component ShellWindow inherits Window {
                         transform-rotation: Theme.reduce-motion ? 0deg : 360deg * Math.mod(animation-tick() / 1s, 1.0);
                     }
                 }
-                dl-area := TouchArea { clicked => { root.toggle-downloads(); } }
+                dl-area := TouchArea {
+                    clicked => { root.toggle-downloads(); }
+                    changed has-hover => { root.pill-hover(1, self.has-hover); }
+                }
             }
             Rectangle {
                 x: 129.5px;
@@ -3256,7 +3265,10 @@ export component ShellWindow inherits Window {
                         y: (parent.height - self.height) / 2;
                     }
                 }
-                dots-area := TouchArea { clicked => { root.show-import-menu(); } }
+                dots-area := TouchArea {
+                    clicked => { root.show-import-menu(); }
+                    changed has-hover => { root.pill-hover(2, self.has-hover); }
+                }
             }
         }
     }

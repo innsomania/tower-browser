@@ -58,7 +58,7 @@ const BAND_HEIGHT: f64 = 58.0;
 pub use imp::{
     Look, PanelEvents, PopEvents, WindowKey, add_page_view, apply, begin_window_drag,
     disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_install,
-    panel_set, pick_csv_file, pick_folder, pop_install, pop_set, reduce_motion,
+    panel_set, pick_csv_file, pick_folder, pop_install, pop_pointer, pop_set, reduce_motion,
     reduce_transparency, set_island, set_page_blank, set_page_fullscreen, system_is_dark,
     toggle_window_fullscreen, utc_offset_ms, window_is_fullscreen, zoom_window,
 };
@@ -1498,6 +1498,8 @@ mod imp {
         glass: Retained<NSVisualEffectView>,
         /// The panel showing and how many downloads it lists; `None` means hidden.
         shown: Cell<Option<(PopMode, usize)>>,
+        /// The shown panel was given the keyboard (a hover-opened menu is not).
+        keyboard: Cell<bool>,
         events: PopEvents,
     }
 
@@ -1546,12 +1548,13 @@ mod imp {
 
     /// Shows the history / downloads panel (`Some((panel, downloads listed))`)
     /// or hides it (`None`). Showing attaches the panel window as a child
-    /// above the main window and makes it the key window (the search field
-    /// takes the keyboard); hiding detaches it, orders it out and gives the
+    /// above the main window and, with `keyboard`, makes it the key window (the
+    /// search field takes the keyboard; without it, a menu opened by hover, the
+    /// main window keeps it until a later call asks for it); hiding detaches it, orders it out and gives the
     /// keyboard back to the main window. Called again with another size or
     /// panel it only moves and resizes. Does nothing off the main thread or
     /// for an unknown window.
-    pub fn pop_set(key: WindowKey, state: Option<(PopMode, usize)>) {
+    pub fn pop_set(key: WindowKey, state: Option<(PopMode, usize)>, keyboard: bool) {
         if MainThreadMarker::new().is_none() {
             return;
         }
@@ -1563,6 +1566,7 @@ mod imp {
             host.shown.set(state);
             match state {
                 None => {
+                    host.keyboard.set(false);
                     if before.is_some() {
                         let was_key = host.child.isKeyWindow();
                         host.parent.removeChildWindow(&host.child);
@@ -1584,12 +1588,45 @@ mod imp {
                         host.child.setAlphaValue(1.0);
                     }
                     pop_reposition(&host);
-                    if before.is_none() {
+                    if keyboard && !host.keyboard.replace(true) {
                         host.child.makeKeyAndOrderFront(None);
+                    } else if before.is_none() {
+                        host.child.orderFront(None);
                     }
                 }
             }
         });
+    }
+
+    /// Where the pointer is: over the shown panel, or in the window's top bar.
+    #[must_use]
+    pub fn pop_pointer(key: WindowKey) -> panels::PopPointer {
+        if MainThreadMarker::new().is_none() {
+            return panels::PopPointer::default();
+        }
+        let Some(host) = POP.with(|p| p.borrow().get(&key).map(|h| h.shared.clone())) else {
+            return panels::PopPointer::default();
+        };
+        let at = NSEvent::mouseLocation();
+        let inside = |r: NSRect| {
+            at.x >= r.origin.x
+                && at.x <= r.origin.x + r.size.width
+                && at.y >= r.origin.y
+                && at.y <= r.origin.y + r.size.height
+        };
+        let in_window = host.content.convertRect_toView(host.content.bounds(), None);
+        let screen = host.parent.convertRectToScreen(in_window);
+        let band = NSRect::new(
+            NSPoint::new(
+                screen.origin.x,
+                screen.origin.y + screen.size.height - BAND_HEIGHT,
+            ),
+            NSSize::new(screen.size.width, BAND_HEIGHT),
+        );
+        panels::PopPointer {
+            in_menu: host.shown.get().is_some() && inside(host.child.frame()),
+            in_band: inside(band),
+        }
     }
 
     /// Makes `view` (the content view of the panel's own, already shown
@@ -1645,6 +1682,7 @@ mod imp {
             child,
             glass: g.view.clone(),
             shown: Cell::new(None),
+            keyboard: Cell::new(false),
             events,
         });
 

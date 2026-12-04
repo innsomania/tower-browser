@@ -86,7 +86,11 @@ type FullscreenHost = Rc<dyn Fn(bool)>;
 
 /// What the native host of the history / downloads panel is told: the panel
 /// to show and how many downloads it lists (`None` hides it).
-type PopHost = Rc<dyn Fn(Option<(PopMode, usize)>)>;
+type PopHost = Rc<dyn Fn(Option<(PopMode, usize)>, bool)>;
+/// Where the pointer is ([`Shell::set_pop_pointer`]).
+type PointerProbe = Rc<dyn Fn() -> panels::PopPointer>;
+/// How often the right pill's hover delays are checked.
+const HOVER_TICK: std::time::Duration = std::time::Duration::from_millis(30);
 
 /// What the history / downloads panel shows, and what it asks the worker for.
 struct PopState {
@@ -126,6 +130,9 @@ struct PopState {
     /// The shield popover: the tab it shows and what the worker last said.
     /// Set while `mode` is [`PopMode::Shield`].
     shield: Option<ShieldState>,
+    /// The open panel is a right-pill menu opened by hover and not clicked since: it closes
+    /// when the pointer leaves, and it does not take the keyboard.
+    by_hover: bool,
     /// What the Launchpad's search field holds (empty while it is closed or untouched). The
     /// Launchpad's field uses the same text and rows.
     search_text: String,
@@ -184,6 +191,11 @@ struct Pop {
     /// Sends a request to the panel worker (the window is added by the caller).
     ask: Rc<dyn Fn(panels::Request)>,
     host: Rc<RefCell<Option<PopHost>>>,
+    /// The right pill's hover timing, whether its next tick is scheduled, and the
+    /// native pointer position.
+    hover: Rc<RefCell<panels::PillHover>>,
+    hover_scheduled: Rc<Cell<bool>>,
+    pointer: Rc<RefCell<Option<PointerProbe>>>,
     /// The local time zone's offset from UTC in ms.
     offset: Rc<Cell<fn() -> i64>>,
 }
@@ -197,8 +209,25 @@ impl Pop {
         self.state.borrow().mode.is_some()
     }
 
+    /// A click or shortcut on a menu that hover opened keeps it open: from now on it has the
+    /// keyboard and closes only when dismissed. False when `mode` is not such a menu.
+    fn pin(&self, mode: PopMode, tabs: &[TabView]) -> bool {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.mode != Some(mode) || !st.by_hover {
+                return false;
+            }
+            st.by_hover = false;
+        }
+        self.render(tabs);
+        true
+    }
+
     /// ⌘Y or ⌘⌥L / the download button: opens the panel, or closes it when it is the open one.
     fn toggle(&self, mode: PopMode, tabs: &[TabView]) {
+        if self.pin(mode, tabs) {
+            return;
+        }
         if self.state.borrow().mode == Some(mode) {
             self.close();
         } else {
@@ -207,11 +236,17 @@ impl Pop {
     }
 
     fn open(&self, mode: PopMode, tabs: &[TabView]) {
+        self.open_as(mode, tabs, false);
+    }
+
+    /// [`Pop::open`]; `by_hover` for a right-pill menu the pointer opened.
+    fn open_as(&self, mode: PopMode, tabs: &[TabView], by_hover: bool) {
         let was_open = self.is_open();
         let mut stop_shield = false;
         let first = {
             let mut st = self.state.borrow_mut();
             st.mode = Some(mode);
+            st.by_hover = by_hover;
             if mode != PopMode::Groups {
                 st.groups = None;
                 st.group_rows.clear();
@@ -412,12 +447,13 @@ impl Pop {
         if !was_open {
             return;
         }
+        self.hover.borrow_mut().closed();
         if let Some(window) = self.window.upgrade() {
             window.set_launchpad_in(false);
         }
         self.set_main_open(false);
         if let Some(host) = self.host.borrow().as_ref() {
-            host(None);
+            host(None, false);
         }
         (self.ask)(panels::Request::Visible(false));
     }
@@ -458,6 +494,9 @@ impl Pop {
     /// A click on the shield: opens the shield popover of `tab`, or closes it
     /// when it is the open panel. The data arrives with [`Pop::on_shield`].
     fn toggle_shield(&self, tab: TabId, tabs: &[TabView]) {
+        if self.pin(PopMode::Shield, tabs) {
+            return;
+        }
         if self.state.borrow().mode == Some(PopMode::Shield) {
             self.close();
             return;
@@ -983,9 +1022,10 @@ impl Pop {
                 set_model(&self.menu_rows, rows);
             }
         }
+        let keyboard = !st.by_hover;
         drop(st);
         if let Some(host) = self.host.borrow().as_ref() {
-            host(Some((mode, rows_for_host)));
+            host(Some((mode, rows_for_host)), keyboard);
         }
     }
 
@@ -1486,6 +1526,89 @@ impl Ctx {
         if let Some(tab) = vm.active_id() {
             self.pop.toggle_shield(tab, vm.tabs());
         }
+    }
+
+    /// The pointer came onto (`inside`) or left the right pill's button `which`
+    /// (0 shield, 1 downloads, 2 dots menu).
+    fn pill_hover(&self, which: i32, inside: bool) {
+        let mode = match which {
+            0 => PopMode::Shield,
+            1 => PopMode::Downloads,
+            2 => PopMode::Menu,
+            _ => return,
+        };
+        if inside {
+            self.pop.hover.borrow_mut().enter(mode);
+        } else {
+            self.pop.hover.borrow_mut().leave(mode);
+        }
+        self.pill_tick();
+    }
+
+    /// What is open, for the hover rules. A pill menu may replace the Launchpad (as a click
+    /// does) while nothing is typed in it; never another panel, never while the address
+    /// field is open.
+    fn pill_surface(&self) -> panels::PillSurface {
+        let editing = self.vm.borrow().is_editing();
+        let st = self.pop.state.borrow();
+        match st.mode {
+            Some(mode @ (PopMode::Downloads | PopMode::Menu | PopMode::Shield)) => {
+                panels::PillSurface::Menu {
+                    mode,
+                    by_hover: st.by_hover,
+                }
+            }
+            None if !editing => panels::PillSurface::Nothing,
+            Some(PopMode::Launchpad) if !editing && st.search_text.is_empty() => {
+                panels::PillSurface::Nothing
+            }
+            _ => panels::PillSurface::Other,
+        }
+    }
+
+    /// Runs the hover rules once and, while a delay is running, schedules the next run.
+    fn pill_tick(&self) {
+        let probe = self.pop.pointer.borrow().clone();
+        let pointer = probe.map_or_else(Default::default, |p| p());
+        let surface = self.pill_surface();
+        let step = self.pop.hover.borrow_mut().tick(now_ms(), pointer, surface);
+        match step {
+            panels::HoverStep::Stay => {}
+            panels::HoverStep::Open(mode) => self.pill_open(mode, surface),
+            panels::HoverStep::Close => self.pop.close(),
+        }
+        let waiting = self.pop.hover.borrow().waiting(self.pill_surface());
+        if waiting && !self.pop.hover_scheduled.replace(true) {
+            let ctx = self.clone();
+            slint::Timer::single_shot(HOVER_TICK, move || {
+                ctx.pop.hover_scheduled.set(false);
+                ctx.pill_tick();
+            });
+        }
+    }
+
+    /// Opens the pill menu `mode` for the pointer. A switch from a clicked menu stays
+    /// clicked: it does not start to close by itself.
+    fn pill_open(&self, mode: PopMode, from: panels::PillSurface) {
+        let by_hover = !matches!(
+            from,
+            panels::PillSurface::Menu {
+                by_hover: false,
+                ..
+            }
+        );
+        let vm = self.vm.borrow();
+        if mode == PopMode::Shield {
+            let Some(tab) = vm.active_id() else {
+                return;
+            };
+            self.pop.state.borrow_mut().shield = Some(ShieldState {
+                tab,
+                info: None,
+                changed: false,
+            });
+        }
+        self.pop.open_as(mode, vm.tabs(), by_hover);
     }
 
     /// A pick of segment `index` (0 Strict, 1 Balanced, 2 Off) of the shield's
@@ -2086,6 +2209,7 @@ impl Shell {
                 groups: None,
                 group_rows: Vec::new(),
                 shield: None,
+                by_hover: false,
                 search_text: String::new(),
                 launchpad: LaunchpadState {
                     data: launchpad::LaunchpadData::default(),
@@ -2094,6 +2218,9 @@ impl Shell {
                     sponsored: true,
                 },
             })),
+            hover: Rc::default(),
+            hover_scheduled: Rc::default(),
+            pointer: Rc::default(),
             history_rows,
             download_rows,
             login_rows,
@@ -2302,6 +2429,8 @@ impl Shell {
         window.on_show_import_menu(move || c.toggle_menu());
         let c = ctx.clone();
         window.on_show_shield(move || c.toggle_shield());
+        let c = ctx.clone();
+        window.on_pill_hover(move |which, inside| c.pill_hover(which, inside));
         wire_pop(&pop_window, &ctx);
         let c = ctx.clone();
         window.on_zoom_in(move || c.act(|m| m.zoom(ZoomAction::In)));
@@ -2434,10 +2563,16 @@ impl Shell {
     }
 
     /// The native host of the history / downloads panel: called with the panel
-    /// to show and the number of downloads it lists, or `None` to hide it.
-    pub fn set_pop_host(&self, host: impl Fn(Option<(PopMode, usize)>) + 'static) {
+    /// to show and the number of downloads it lists, or `None` to hide it, and
+    /// whether the panel takes the keyboard (not a menu opened by hover).
+    pub fn set_pop_host(&self, host: impl Fn(Option<(PopMode, usize)>, bool) + 'static) {
         *self.pop.host.borrow_mut() = Some(Rc::new(host));
         self.pop.render(self.vm.borrow().tabs());
+    }
+
+    /// Where the pointer is, for the right pill's hover menus.
+    pub fn set_pop_pointer(&self, probe: impl Fn() -> panels::PopPointer + 'static) {
+        *self.pop.pointer.borrow_mut() = Some(Rc::new(probe));
     }
 
     /// The native chooser of the password CSV file (the dots menu's "Import

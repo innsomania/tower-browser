@@ -125,6 +125,156 @@ pub enum PopMode {
     Launchpad,
 }
 
+// ------------------------------------------------- right pill: hover menus
+
+/// How long the pointer rests on a right-pill button before its menu opens.
+pub const HOVER_OPEN_MS: i64 = 120;
+/// How long a hover-opened menu stays after the pointer left its button and the menu.
+pub const HOVER_CLOSE_MS: i64 = 300;
+
+/// Where the pointer is, as the native host sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PopPointer {
+    /// Over the open panel (its own native window).
+    pub in_menu: bool,
+    /// In the main window's top bar. A button hover counts only then: the main
+    /// window may not hear that the pointer left it.
+    pub in_band: bool,
+}
+
+impl Default for PopPointer {
+    /// Without a native host the button hover is taken as it is.
+    fn default() -> Self {
+        Self {
+            in_menu: false,
+            in_band: true,
+        }
+    }
+}
+
+/// What is open, as the hover rules see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PillSurface {
+    /// Nothing (or a panel a pill menu may replace).
+    Nothing,
+    /// The downloads, dots menu or shield. `by_hover`: opened by hover and not
+    /// clicked since; only such a menu closes by itself.
+    Menu { mode: PopMode, by_hover: bool },
+    /// Anything else (another panel, the address field): hover does nothing.
+    Other,
+}
+
+/// What the host does after a [`PillHover::tick`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoverStep {
+    /// Nothing changes.
+    Stay,
+    /// Open this pill menu, or switch to it.
+    Open(PopMode),
+    /// Close the hover-opened menu.
+    Close,
+}
+
+/// Hover open / close timing of the right pill's menus. Pure: the host gives
+/// the time in ms and does what [`PillHover::tick`] returns.
+#[derive(Debug, Default)]
+pub struct PillHover {
+    /// The button under the pointer.
+    over: Option<PopMode>,
+    /// The pointer came onto `over` since the last tick.
+    entered: bool,
+    /// The button whose menu just closed under the pointer: no reopening until it leaves.
+    blocked: Option<PopMode>,
+    /// The menu about to open, and since when the pointer rests on its button.
+    intent: Option<(PopMode, i64)>,
+    /// Since when the pointer is away from a hover-opened menu and the buttons.
+    away_since: Option<i64>,
+}
+
+impl PillHover {
+    /// The pointer came onto the button of `mode`.
+    pub fn enter(&mut self, mode: PopMode) {
+        self.over = Some(mode);
+        self.entered = true;
+    }
+
+    /// The pointer left the button of `mode`.
+    pub fn leave(&mut self, mode: PopMode) {
+        if self.over == Some(mode) {
+            self.over = None;
+        }
+        if self.blocked == Some(mode) {
+            self.blocked = None;
+        }
+    }
+
+    /// The panel was closed (click, Esc, shortcut, action or hover).
+    pub fn closed(&mut self) {
+        self.blocked = self.over;
+        self.entered = false;
+        self.intent = None;
+        self.away_since = None;
+    }
+
+    /// Whether a delay is running, so the host must tick again although no
+    /// button hover changes.
+    #[must_use]
+    pub fn waiting(&self, surface: PillSurface) -> bool {
+        self.intent.is_some() || matches!(surface, PillSurface::Menu { by_hover: true, .. })
+    }
+
+    /// Applies the rules at time `now` (ms).
+    pub fn tick(&mut self, now: i64, pointer: PopPointer, surface: PillSurface) -> HoverStep {
+        let button = self.over.filter(|_| pointer.in_band);
+        let entered = std::mem::take(&mut self.entered);
+        match surface {
+            PillSurface::Other => {
+                self.intent = None;
+                self.away_since = None;
+                HoverStep::Stay
+            }
+            PillSurface::Nothing => {
+                self.away_since = None;
+                let Some(mode) = button.filter(|m| self.blocked != Some(*m)) else {
+                    self.intent = None;
+                    return HoverStep::Stay;
+                };
+                let since = match self.intent {
+                    Some((m, since)) if m == mode => since,
+                    _ => now,
+                };
+                if now - since >= HOVER_OPEN_MS {
+                    self.intent = None;
+                    HoverStep::Open(mode)
+                } else {
+                    self.intent = Some((mode, since));
+                    HoverStep::Stay
+                }
+            }
+            PillSurface::Menu { mode, by_hover } => {
+                self.intent = None;
+                // Only a pointer that just arrived switches: a shortcut that opens
+                // another menu is not undone by a pointer resting on a button.
+                if let Some(other) = button.filter(|m| entered && *m != mode) {
+                    self.away_since = None;
+                    return HoverStep::Open(other);
+                }
+                if !by_hover || button.is_some() || pointer.in_menu {
+                    self.away_since = None;
+                    return HoverStep::Stay;
+                }
+                let since = *self.away_since.get_or_insert(now);
+                if now - since >= HOVER_CLOSE_MS {
+                    self.away_since = None;
+                    HoverStep::Close
+                } else {
+                    HoverStep::Stay
+                }
+            }
+        }
+    }
+}
+
 /// The open group list: which list, and the row the keyboard selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupsPanel {
@@ -499,12 +649,13 @@ pub fn login_rows(entries: &[LoginEntry]) -> Vec<LoginRow> {
 pub mod layout {
     use super::PopMode;
 
-    /// Downloads panel width (`design/mockups/downloads.html`: 380).
-    pub const DOWNLOADS_WIDTH: f64 = 380.0;
-    /// Distance of the downloads panel from the window's top edge (mockup: 56).
-    pub const DOWNLOADS_TOP: f64 = 56.0;
-    /// Distance of the downloads panel from the window's right edge (mockup: 14).
-    pub const DOWNLOADS_RIGHT: f64 = 14.0;
+    /// Width of the three right-pill menus (downloads, dots menu, shield): one
+    /// standard place under the pill, so a menu never moves.
+    pub const PILL_MENU_WIDTH: f64 = 320.0;
+    /// Distance of the right-pill menus from the window's top edge.
+    pub const PILL_MENU_TOP: f64 = 56.0;
+    /// Distance of the right-pill menus from the window's right edge.
+    pub const PILL_MENU_RIGHT: f64 = 14.0;
     /// Downloads panel header height.
     pub const DOWNLOADS_HEADER: f64 = 46.0;
     /// Height of one download row.
@@ -536,12 +687,6 @@ pub mod layout {
     pub const LOGINS_EMPTY: f64 = 60.0;
     /// Padding under the list.
     pub const LOGINS_PAD_BOTTOM: f64 = 8.0;
-    /// Width of the dots menu.
-    pub const MENU_WIDTH: f64 = 320.0;
-    /// Distance of the dots menu from the window's top edge.
-    pub const MENU_TOP: f64 = 56.0;
-    /// Distance of the dots menu from the window's right edge.
-    pub const MENU_RIGHT: f64 = 14.0;
     /// Header of the dots menu.
     pub const MENU_HEADER: f64 = 46.0;
     /// Height of one menu row (and of one unit of the status block).
@@ -562,12 +707,6 @@ pub mod layout {
     pub const GROUPS_VISIBLE: usize = 8;
     /// Padding under the group list.
     pub const GROUPS_PAD_BOTTOM: f64 = 8.0;
-    /// Width of the shield popover.
-    pub const SHIELD_WIDTH: f64 = 320.0;
-    /// Distance of the shield popover from the window's top edge.
-    pub const SHIELD_TOP: f64 = 56.0;
-    /// Distance of the shield popover from the window's right edge.
-    pub const SHIELD_RIGHT: f64 = 14.0;
     /// Header (the site) of the shield popover.
     pub const SHIELD_HEADER: f64 = 46.0;
     /// The two count lines.
@@ -628,6 +767,18 @@ pub mod layout {
         pub height: f64,
     }
 
+    /// The frame of a right-pill menu `height` tall: right-aligned under the pill,
+    /// kept inside a narrow window.
+    fn pill_menu(win_w: f64, height: f64) -> Frame {
+        let width = PILL_MENU_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
+        Frame {
+            left: (win_w - PILL_MENU_RIGHT - width).max(0.0),
+            top: PILL_MENU_TOP,
+            width,
+            height,
+        }
+    }
+
     /// Where the panel `mode` goes in a window `win_w` x `win_h` wide, with
     /// `rows` downloads or logins listed (ignored for the history and the
     /// save prompt; for the dots menu it is the content height in px, see
@@ -638,40 +789,28 @@ pub mod layout {
     pub fn frame(mode: PopMode, rows: usize, win_w: f64, win_h: f64) -> Frame {
         match mode {
             PopMode::Downloads => {
-                let width = DOWNLOADS_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
                 let body = if rows == 0 {
                     DOWNLOADS_EMPTY
                 } else {
                     rows.min(DOWNLOADS_VISIBLE) as f64 * DOWNLOAD_ROW
                 };
-                Frame {
-                    left: (win_w - DOWNLOADS_RIGHT - width).max(0.0),
-                    top: DOWNLOADS_TOP,
-                    width,
-                    height: DOWNLOADS_HEADER + body + DOWNLOADS_PAD_BOTTOM,
-                }
+                pill_menu(win_w, DOWNLOADS_HEADER + body + DOWNLOADS_PAD_BOTTOM)
             }
             PopMode::Menu => {
-                let width = MENU_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
                 // `rows` is the content height in px. Never taller than the window leaves
                 // room for (the rows scroll then), but at least one row.
                 let room =
-                    (win_h - MENU_TOP - MARGIN).max(MENU_HEADER + MENU_ROW + MENU_PAD_BOTTOM);
-                Frame {
-                    left: (win_w - MENU_RIGHT - width).max(0.0),
-                    top: MENU_TOP,
-                    width,
-                    height: (MENU_HEADER + rows as f64 + MENU_PAD_BOTTOM).min(room),
-                }
+                    (win_h - PILL_MENU_TOP - MARGIN).max(MENU_HEADER + MENU_ROW + MENU_PAD_BOTTOM);
+                pill_menu(
+                    win_w,
+                    (MENU_HEADER + rows as f64 + MENU_PAD_BOTTOM).min(room),
+                )
             }
             PopMode::Shield => {
-                let width = SHIELD_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
                 let domains = rows.clamp(1, super::SHIELD_TOP_DOMAINS) as f64;
-                Frame {
-                    left: (win_w - SHIELD_RIGHT - width).max(0.0),
-                    top: SHIELD_TOP,
-                    width,
-                    height: SHIELD_HEADER
+                pill_menu(
+                    win_w,
+                    SHIELD_HEADER
                         + SHIELD_STATS
                         + SHIELD_SECTION
                         + domains * SHIELD_DOMAIN_ROW
@@ -679,7 +818,7 @@ pub mod layout {
                         + SHIELD_NOTE
                         + SHIELD_LINK
                         + SHIELD_PAD_BOTTOM,
-                }
+                )
             }
             PopMode::Groups => {
                 let width = GROUPS_WIDTH.min((win_w - 2.0 * MARGIN).max(0.0));
@@ -2543,11 +2682,118 @@ mod tests {
     }
 
     #[test]
+    fn right_pill_menus_share_top_right_edge_and_width() {
+        for (w, h) in [(1100.0, 760.0), (300.0, 400.0)] {
+            let downloads = layout::frame(PopMode::Downloads, 3, w, h);
+            for other in [
+                layout::frame(PopMode::Menu, 400, w, h),
+                layout::frame(PopMode::Shield, 2, w, h),
+            ] {
+                assert_eq!(other.top, downloads.top);
+                assert_eq!(other.width, downloads.width);
+                assert_eq!(other.left + other.width, downloads.left + downloads.width);
+            }
+        }
+    }
+
+    const AWAY: PopPointer = PopPointer {
+        in_menu: false,
+        in_band: true,
+    };
+
+    const fn hovered(mode: PopMode) -> PillSurface {
+        PillSurface::Menu {
+            mode,
+            by_hover: true,
+        }
+    }
+
+    #[test]
+    fn hover_opens_after_the_intent_delay() {
+        let mut h = PillHover::default();
+        h.enter(PopMode::Downloads);
+        assert_eq!(h.tick(0, AWAY, PillSurface::Nothing), HoverStep::Stay);
+        assert!(h.waiting(PillSurface::Nothing));
+        assert_eq!(h.tick(119, AWAY, PillSurface::Nothing), HoverStep::Stay);
+        assert_eq!(
+            h.tick(120, AWAY, PillSurface::Nothing),
+            HoverStep::Open(PopMode::Downloads)
+        );
+        // Leaving before the delay opens nothing.
+        h.enter(PopMode::Menu);
+        assert_eq!(h.tick(200, AWAY, PillSurface::Nothing), HoverStep::Stay);
+        h.leave(PopMode::Menu);
+        assert_eq!(h.tick(400, AWAY, PillSurface::Nothing), HoverStep::Stay);
+        assert!(!h.waiting(PillSurface::Nothing));
+        h.enter(PopMode::Menu);
+        assert_eq!(h.tick(500, AWAY, PillSurface::Other), HoverStep::Stay);
+        assert_eq!(h.tick(900, AWAY, PillSurface::Other), HoverStep::Stay);
+    }
+
+    #[test]
+    fn hover_switches_at_once_and_closes_after_leaving_button_and_menu() {
+        let mut h = PillHover::default();
+        h.enter(PopMode::Menu);
+        assert_eq!(
+            h.tick(0, AWAY, hovered(PopMode::Downloads)),
+            HoverStep::Open(PopMode::Menu)
+        );
+        h.leave(PopMode::Menu);
+        let in_menu = PopPointer {
+            in_menu: true,
+            in_band: false,
+        };
+        let menu = hovered(PopMode::Menu);
+        assert_eq!(h.tick(100, AWAY, menu), HoverStep::Stay);
+        // Down into the menu before the delay ran out: it stays.
+        assert_eq!(h.tick(300, in_menu, menu), HoverStep::Stay);
+        assert_eq!(h.tick(5000, in_menu, menu), HoverStep::Stay);
+        assert_eq!(h.tick(6000, AWAY, menu), HoverStep::Stay);
+        assert_eq!(h.tick(6299, AWAY, menu), HoverStep::Stay);
+        assert_eq!(h.tick(6300, AWAY, menu), HoverStep::Close);
+        // A button hover the window never took back does not count outside the top bar.
+        h.enter(PopMode::Menu);
+        let gone = PopPointer {
+            in_menu: false,
+            in_band: false,
+        };
+        assert_eq!(h.tick(7000, gone, menu), HoverStep::Stay);
+        assert_eq!(h.tick(7300, gone, menu), HoverStep::Close);
+    }
+
+    #[test]
+    fn a_clicked_menu_never_closes_by_hover_and_stays_closed_after_a_click() {
+        let mut h = PillHover::default();
+        let pinned = PillSurface::Menu {
+            mode: PopMode::Downloads,
+            by_hover: false,
+        };
+        assert_eq!(h.tick(0, AWAY, pinned), HoverStep::Stay);
+        assert_eq!(h.tick(10_000, AWAY, pinned), HoverStep::Stay);
+        assert!(!h.waiting(pinned));
+        // A pointer resting on another button does not take over a menu opened by shortcut.
+        h.enter(PopMode::Menu);
+        let _ = h.tick(10_001, AWAY, hovered(PopMode::Menu));
+        assert_eq!(h.tick(10_002, AWAY, pinned), HoverStep::Stay);
+        // Closed under the pointer: no reopening until it leaves the button.
+        h.closed();
+        assert_eq!(h.tick(11_000, AWAY, PillSurface::Nothing), HoverStep::Stay);
+        assert_eq!(h.tick(12_000, AWAY, PillSurface::Nothing), HoverStep::Stay);
+        h.leave(PopMode::Menu);
+        h.enter(PopMode::Menu);
+        assert_eq!(h.tick(13_000, AWAY, PillSurface::Nothing), HoverStep::Stay);
+        assert_eq!(
+            h.tick(13_120, AWAY, PillSurface::Nothing),
+            HoverStep::Open(PopMode::Menu)
+        );
+    }
+
+    #[test]
     fn panel_frames_follow_the_mockup() {
         use layout::*;
         let downloads = frame(PopMode::Downloads, 2, 1100.0, 760.0);
-        assert_eq!(downloads.width, 380.0);
-        assert_eq!(downloads.left, 1100.0 - 14.0 - 380.0);
+        assert_eq!(downloads.width, 320.0);
+        assert_eq!(downloads.left, 1100.0 - 14.0 - 320.0);
         assert_eq!(downloads.top, 56.0);
         assert_eq!(downloads.height, 46.0 + 2.0 * 58.0 + 8.0);
         assert_eq!(
@@ -3048,8 +3294,8 @@ mod tests {
             1100.0,
             900.0,
         );
-        assert!((idle.left + idle.width - (1100.0 - layout::MENU_RIGHT)).abs() < f64::EPSILON);
-        assert!((idle.top - layout::MENU_TOP).abs() < f64::EPSILON);
+        assert!((idle.left + idle.width - (1100.0 - layout::PILL_MENU_RIGHT)).abs() < f64::EPSILON);
+        assert!((idle.top - layout::PILL_MENU_TOP).abs() < f64::EPSILON);
         // 19 rows, 4 of them separators.
         let body = 15.0 * layout::MENU_ROW + 4.0 * layout::MENU_SEPARATOR;
         assert!(
@@ -3083,7 +3329,9 @@ mod tests {
         );
         // A 500 px window leaves room only for what is under the top offset and the margin.
         let capped = layout::frame(PopMode::Menu, want, 1100.0, 500.0);
-        assert!((capped.height - (500.0 - layout::MENU_TOP - layout::MARGIN)).abs() < f64::EPSILON);
+        assert!(
+            (capped.height - (500.0 - layout::PILL_MENU_TOP - layout::MARGIN)).abs() < f64::EPSILON
+        );
         assert!(capped.height < tall.height);
         // A tiny window still shows the header and one row.
         let tiny = layout::frame(PopMode::Menu, want, 1100.0, 100.0);
@@ -3325,8 +3573,8 @@ mod group_list_tests {
         assert_eq!(empty, one, "the empty line takes one row");
         assert!((five.height - one.height - 4.0 * layout::SHIELD_DOMAIN_ROW).abs() < 1e-9);
         assert_eq!(many, five, "at most five domains are listed");
-        assert!((one.left + one.width - (1100.0 - layout::SHIELD_RIGHT)).abs() < 1e-9);
-        assert_eq!(one.top, layout::SHIELD_TOP);
+        assert!((one.left + one.width - (1100.0 - layout::PILL_MENU_RIGHT)).abs() < 1e-9);
+        assert_eq!(one.top, layout::PILL_MENU_TOP);
         let narrow = layout::frame(PopMode::Shield, 3, 300.0, 400.0);
         assert!(narrow.left >= 0.0 && narrow.left + narrow.width <= 300.0);
     }
