@@ -164,7 +164,7 @@ async fn modes_persist_and_bad_values_do_not_break_startup() {
     handle.shutdown().await.unwrap();
 
     // Garbage in the settings is ignored.
-    let (storage, _) = core_storage::Storage::open(&dir.path().join("oxira.db")).unwrap();
+    let (storage, _) = core_storage::Storage::open(&dir.path().join("tower.db")).unwrap();
     storage.set_setting("privacy.default", "bogus").unwrap();
     storage
         .set_setting("privacy.sites", "x;=off;y.test=wat;ok.test=off;;z=")

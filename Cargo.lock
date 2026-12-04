@@ -1309,6 +1309,7 @@ dependencies = [
 name = "core-profiles"
 version = "0.1.0"
 dependencies = [
+ "engine-api",
  "thiserror 2.0.21",
 ]
 

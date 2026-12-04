@@ -96,7 +96,7 @@ async fn critical_pressure_discards_every_non_active_tab() {
             pinned: i == 2,
         })
         .collect();
-    let (mut storage, _) = core_storage::Storage::open(&dir.path().join("oxira.db")).unwrap();
+    let (mut storage, _) = core_storage::Storage::open(&dir.path().join("tower.db")).unwrap();
     storage
         .save_session(&core_tabs::SessionSnapshot {
             tabs,

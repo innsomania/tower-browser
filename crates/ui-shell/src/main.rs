@@ -178,7 +178,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, Timer, TimerMode};
 use ui_shell::CHROME_HEIGHT;
 use ui_shell::bridge::{Bridge, CommandSender, Event};
-use ui_shell::launch::{Options, USAGE};
+use ui_shell::launch::{Options, Selection, USAGE};
 use ui_shell::panels;
 use ui_shell::settings_logic;
 use ui_shell::settings_ui::{self, SettingsUi};
@@ -652,6 +652,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Data from before the product rename moves before the profile registry is opened.
+    if options.root.is_none() && options.selection != Selection::Private {
+        core_profiles::migrate_default_root();
+    }
     // The guard keeps a private profile alive until the end of main.
     let (data_dir, _private_guard) = match options.data_dir() {
         Ok(found) => found,

@@ -598,7 +598,7 @@ mod tests {
     fn values_persist_across_reopening_storage() {
         let dir = std::env::temp_dir().join(format!("tower-settings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("oxira.db");
+        let path = dir.join("tower.db");
         {
             let (s, _) = Storage::open(&path).unwrap();
             set(&s, "privacy.default", "strict").unwrap();
@@ -713,7 +713,7 @@ mod tests {
     fn newtab_values_persist_across_reopening_storage() {
         let dir = std::env::temp_dir().join(format!("tower-newtab-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("oxira.db");
+        let path = dir.join("tower.db");
         {
             let (s, _) = Storage::open(&path).unwrap();
             set(&s, "newtab.wallpaper", "deep-sea").unwrap();
@@ -753,7 +753,7 @@ mod tests {
     fn band_motion_persists_across_reopening_storage() {
         let dir = std::env::temp_dir().join(format!("tower-band-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("oxira.db");
+        let path = dir.join("tower.db");
         {
             let (s, _) = Storage::open(&path).unwrap();
             set(&s, "appearance.band_motion", "off").unwrap();

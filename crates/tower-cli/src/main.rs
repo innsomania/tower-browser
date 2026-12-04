@@ -18,7 +18,7 @@ options (before the command; at most one of the first three):\n  \
 --profile <dir>        use this data directory directly (no profile registry)\n  \
 --profile-name <name>  use the profile with this name (default: the default profile)\n  \
 --private              use a throw-away profile that writes nothing to the profiles folder\n  \
---profiles-root <dir>  profile registry folder (default: ~/Library/Application Support/Oxira)\n\
+--profiles-root <dir>  profile registry folder (default: ~/Library/Application Support/Tower)\n\
 commands:\n  demo              open three sites, print the tabs\n  \
 tabs              print the restored tabs\n  \
 open <input>      open a URL, domain or search words\n  \
@@ -579,6 +579,11 @@ async fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
+    if options.root.is_none()
+        && matches!(options.selection, Selection::Default | Selection::Named(_))
+    {
+        core_profiles::migrate_default_root();
+    }
     if let Command::Profiles(sub) = command {
         let result = registry_root(&options).and_then(|root| run_profiles(root, sub));
         return match result {

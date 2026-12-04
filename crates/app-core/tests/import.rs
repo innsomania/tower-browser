@@ -136,7 +136,7 @@ async fn importing_twice_adds_no_duplicates_and_keeps_the_folder_tree() {
     assert_eq!(a.last_visit, 1_704_067_260_000);
 
     handle.shutdown().await.unwrap();
-    let (storage, _) = core_storage::Storage::open(&dir.path().join("profile/oxira.db")).unwrap();
+    let (storage, _) = core_storage::Storage::open(&dir.path().join("profile/tower.db")).unwrap();
     let roots = storage.children(None).unwrap();
     let folder = roots
         .iter()
@@ -169,7 +169,7 @@ async fn nested_folders_are_created_below_the_import_folder() {
     let view = normal_view(&handle).await;
     handle.import(view, chrome(), all()).await.unwrap();
     handle.shutdown().await.unwrap();
-    let (storage, _) = core_storage::Storage::open(&dir.path().join("profile/oxira.db")).unwrap();
+    let (storage, _) = core_storage::Storage::open(&dir.path().join("profile/tower.db")).unwrap();
     let root = &storage.children(None).unwrap()[0];
     assert_eq!(root.title, "Imported from Chrome");
     let bar = &storage.children(Some(root.id)).unwrap()[0];
