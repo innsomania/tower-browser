@@ -245,16 +245,47 @@ component Field inherits Rectangle {
     }
 }
 
+// A group of rows: a hairline surface; the rows bring their own side padding, so a clickable row's
+// hover sits inset like a row of a pill menu.
 component Card inherits Rectangle {
     background: Theme.glass-solid;
-    border-radius: 14px;
+    border-radius: 12px;
     border-width: 1px;
     border-color: Theme.divider;
     VerticalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 4px;
-        padding-bottom: 4px;
+        padding: 4px;
+        @children
+    }
+}
+
+// The hairline above every row of a card but the first.
+component RowRule inherits Rectangle {
+    y: 0px;
+    height: 1px;
+    Rectangle {
+        x: 10px;
+        width: parent.width - 20px;
+        height: 1px;
+        background: Theme.divider;
+    }
+}
+
+// A small title above a card.
+component GroupTitle inherits Text {
+    color: Theme.text-secondary;
+    font-size: 12px;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+// A group title and its card, close together.
+component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 6px;
+    GroupTitle {
+        text: root.title;
+    }
+    Card {
         @children
     }
 }
@@ -280,32 +311,32 @@ component LineText inherits VerticalLayout {
     }
 }
 
-// A row of a card: the text on the left, the control(s) on the right.
+// A row of a card: the text on the left, one short control on the right.
 component Line inherits Rectangle {
     in property <string> title;
     in property <string> detail;
     // The first row of a card has no line above it.
     in property <bool> first: false;
-    min-height: 46px;
-    if !root.first : Rectangle {
-        y: 0px;
-        height: 1px;
-        background: Theme.divider;
-    }
+    min-height: 44px;
+    if !root.first : RowRule { }
     HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
         padding-top: 10px;
         padding-bottom: 10px;
         spacing: 12px;
         LineText {
             horizontal-stretch: 1;
-            min-width: 110px;
+            min-width: 100px;
             title: root.title;
             detail: root.detail;
         }
-        HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            @children
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                alignment: end;
+                @children
+            }
         }
     }
 }
@@ -315,15 +346,15 @@ component StackLine inherits Rectangle {
     in property <string> title;
     in property <string> detail;
     in property <bool> first: false;
-    if !root.first : Rectangle {
-        y: 0px;
-        height: 1px;
-        background: Theme.divider;
-    }
+    min-height: 44px;
+    if !root.first : RowRule { }
     VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
         padding-top: 10px;
         padding-bottom: 12px;
         spacing: 8px;
+        alignment: center;
         LineText {
             title: root.title;
             detail: root.detail;
@@ -337,15 +368,16 @@ component ChoiceCard inherits Rectangle {
     in property <ChoiceItem> item;
     in property <bool> preview: false;
     callback clicked();
-    min-height: root.preview ? 96px : 74px;
+    min-height: root.preview ? 96px : 44px;
     border-radius: 12px;
-    background: Theme.glass-solid;
+    background: card-area.has-hover ? Theme.glass-solid.mix(Theme.text, 0.96) : Theme.glass-solid;
+    animate background { duration: Theme.hover-ms; easing: ease-out; }
     border-width: root.item.on ? 2px : 1px;
     border-color: root.item.on ? Theme.accent : Theme.divider;
     animate border-color { duration: Theme.hover-ms; easing: ease-out; }
     PressShade { pressed: card-area.pressed; border-radius: 12px; }
     VerticalLayout {
-        padding: 10px;
+        padding: 12px;
         spacing: 4px;
         alignment: start;
         if root.preview : Rectangle {
@@ -373,7 +405,7 @@ component ChoiceCard inherits Rectangle {
             text: root.item.label;
             color: Theme.text;
             font-size: 13px;
-            font-weight: 600;
+            font-weight: 500;
             wrap: word-wrap;
         }
         if root.item.detail != "" : Text {
@@ -394,7 +426,7 @@ component ChoiceCards inherits Rectangle {
     height: cards-box.preferred-height;
     cards-box := VerticalLayout {
         if root.stacked : VerticalLayout {
-            spacing: 10px;
+            spacing: 8px;
             for c in root.choices : ChoiceCard {
                 item: c;
                 preview: root.preview;
@@ -402,7 +434,7 @@ component ChoiceCards inherits Rectangle {
             }
         }
         if !root.stacked : HorizontalLayout {
-            spacing: 10px;
+            spacing: 8px;
             for c in root.choices : ChoiceCard {
                 item: c;
                 preview: root.preview;
@@ -414,8 +446,9 @@ component ChoiceCards inherits Rectangle {
 
 component Heading inherits Text {
     color: Theme.text;
-    font-size: 20px;
+    font-size: 16px;
     font-weight: 600;
+    wrap: word-wrap;
 }
 
 component Note inherits Text {
@@ -642,16 +675,17 @@ export component SettingsWindow inherits Window {
                 background: Theme.divider;
             }
             content := ScrollView {
+                content-width: self.visible-width;
                 HorizontalLayout {
+                    width: content.visible-width;
                     padding-left: root.narrow ? 16px : 28px;
                     padding-right: root.narrow ? 16px : 28px;
-                    padding-top: 22px;
-                    padding-bottom: 28px;
-                    alignment: start;
+                    padding-top: 16px;
+                    padding-bottom: 24px;
                     VerticalLayout {
                         horizontal-stretch: 1;
                         max-width: 760px;
-                        spacing: 18px;
+                        spacing: 14px;
                         alignment: start;
 
                         if !root.searching : Heading { text: root.section-label; }
@@ -664,22 +698,22 @@ export component SettingsWindow inherits Window {
 
                         // ---- Search results
                         if root.searching : VerticalLayout {
-                            spacing: 18px;
+                            spacing: 14px;
                             if root.search-rows.length == 0 : Note { text: "No settings match"; }
                             if root.search-rows.length > 0 : Card {
                                 for row[i] in root.search-rows : Rectangle {
+                                    min-height: 44px;
+                                    border-radius: 8px;
                                     background: hit-area.has-hover ? Theme.accent-soft.with-alpha(0.4) : transparent;
                                     animate background { duration: Theme.hover-ms; easing: ease-out; }
                                     accessible-role: button;
                                     accessible-label: row.title + ", " + row.subtitle;
                                     accessible-action-default => { root.choose("hit", row.id); }
-                                    if i > 0 : Rectangle {
-                                        y: 0px;
-                                        height: 1px;
-                                        background: Theme.divider;
-                                    }
-                                    PressShade { pressed: hit-area.pressed; }
+                                    if i > 0 : RowRule { }
+                                    PressShade { pressed: hit-area.pressed; border-radius: 8px; }
                                     VerticalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
                                         padding-top: 10px;
                                         padding-bottom: 10px;
                                         LineText {
@@ -694,13 +728,15 @@ export component SettingsWindow inherits Window {
 
                         // ---- General
                         if root.shown == 0 : VerticalLayout {
-                            spacing: 18px;
+                            spacing: 14px;
                             Card {
                                 Line {
                                     first: true;
                                     title: "Search engine";
                                     detail: "The address bar and the Launchpad search use it.";
                                     Select {
+                                        min-width: 130px;
+                                        max-width: 130px;
                                         choices: root.engine-choices;
                                         label: root.engine-label;
                                         picked(id) => { root.choose("engine", id); }
@@ -709,21 +745,19 @@ export component SettingsWindow inherits Window {
                                 if root.engine-custom : StackLine {
                                     title: "Custom search engine";
                                     detail: "Use {} where the search text goes, for example https://example.com/search?q={}";
+                                    Field {
+                                        text <=> root.custom-name;
+                                        placeholder: "Name";
+                                        accepted => { root.apply-custom-engine(); }
+                                    }
+                                    Field {
+                                        mono: true;
+                                        text <=> root.custom-template;
+                                        placeholder: "https://example.com/search?q={}";
+                                        accepted => { root.apply-custom-engine(); }
+                                    }
                                     HorizontalLayout {
-                                        spacing: 8px;
-                                        Field {
-                                            width: 130px;
-                                            text <=> root.custom-name;
-                                            placeholder: "Name";
-                                            accepted => { root.apply-custom-engine(); }
-                                        }
-                                        Field {
-                                            horizontal-stretch: 1;
-                                            mono: true;
-                                            text <=> root.custom-template;
-                                            placeholder: "https://example.com/search?q={}";
-                                            accepted => { root.apply-custom-engine(); }
-                                        }
+                                        alignment: start;
                                         Btn { label: "Use"; strong: true; clicked => { root.apply-custom-engine(); } }
                                     }
                                 }
@@ -732,7 +766,10 @@ export component SettingsWindow inherits Window {
                                     detail: "Ask the search engine for suggestions while you type in the address bar.";
                                     Toggle { on: root.suggestions; toggled => { root.toggle-suggestions(); } }
                                 }
+                            }
+                            Card {
                                 Line {
+                                    first: true;
                                     title: "Check for updates automatically";
                                     detail: "Looks for a new signed version about once a day. Nothing about you is sent.";
                                     Toggle { on: root.update-auto-check; toggled => { root.toggle-update-auto-check(); } }
@@ -742,13 +779,16 @@ export component SettingsWindow inherits Window {
 
                         // ---- Privacy
                         if root.shown == 1 : VerticalLayout {
-                            spacing: 18px;
+                            spacing: 14px;
                             Card {
-                                Line {
+                                StackLine {
                                     first: true;
                                     title: "Default privacy mode";
                                     detail: "Strict also blocks third-party requests. Balanced blocks ads and trackers. Off blocks nothing.";
-                                    Seg { choices: root.privacy-choices; picked(id) => { root.choose("privacy", id); } }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Seg { choices: root.privacy-choices; picked(id) => { root.choose("privacy", id); } }
+                                    }
                                 }
                                 Line {
                                     title: "Sponsored shortcuts";
@@ -756,13 +796,8 @@ export component SettingsWindow inherits Window {
                                     Toggle { on: root.sponsored-shortcuts; toggled => { root.toggle-sponsored-shortcuts(); } }
                                 }
                             }
-                            Text {
-                                text: "Site exceptions";
-                                color: Theme.text;
-                                font-size: 15px;
-                                font-weight: 600;
-                            }
-                            Card {
+                            Group {
+                                title: "Site exceptions";
                                 if root.site-rows.length == 0 : Line {
                                     first: true;
                                     title: "No exceptions";
@@ -777,15 +812,17 @@ export component SettingsWindow inherits Window {
                                 StackLine {
                                     title: "Add a site";
                                     detail: "The mode applies to the site and its subdomains.";
+                                    Field {
+                                        text <=> root.new-site-host;
+                                        placeholder: "example.com";
+                                        accepted => { root.add-site(); }
+                                    }
                                     HorizontalLayout {
-                                        spacing: 8px;
-                                        Field {
-                                            horizontal-stretch: 1;
-                                            text <=> root.new-site-host;
-                                            placeholder: "example.com";
-                                            accepted => { root.add-site(); }
-                                        }
+                                        alignment: start;
                                         Seg { choices: root.site-mode-choices; picked(id) => { root.choose("newsite", id); } }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
                                         Btn { label: "Add"; strong: true; clicked => { root.add-site(); } }
                                     }
                                 }
@@ -794,52 +831,72 @@ export component SettingsWindow inherits Window {
 
                         // ---- Site permissions
                         if root.shown == 2 : VerticalLayout {
-                            spacing: 18px;
+                            spacing: 14px;
                             Note { text: "Sites you allowed or blocked to use the camera, the microphone, your location or notifications. Reset a decision and the site asks again."; }
                             Card {
                                 if root.permission-rows.length == 0 : Line {
                                     first: true;
                                     title: "No remembered decisions";
                                 }
-                                for row[i] in root.permission-rows : Line {
-                                    first: i == 0;
-                                    title: row.title;
-                                    detail: row.header ? "" : row.tag;
-                                    if row.header : Btn { label: "Reset all for this site"; clicked => { root.reset-permissions(row.id); } }
-                                    if !row.header : Btn { label: "Reset"; clicked => { root.reset-permission(row.id, row.id2); } }
+                                for row[i] in root.permission-rows : VerticalLayout {
+                                    if row.header : StackLine {
+                                        first: i == 0;
+                                        title: row.title;
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            Btn { label: "Reset all for this site"; clicked => { root.reset-permissions(row.id); } }
+                                        }
+                                    }
+                                    if !row.header : Line {
+                                        first: i == 0;
+                                        title: row.title;
+                                        detail: row.tag;
+                                        Btn { label: "Reset"; clicked => { root.reset-permission(row.id, row.id2); } }
+                                    }
                                 }
                             }
                         }
 
                         // ---- Passwords
                         if root.shown == 3 : VerticalLayout {
-                            spacing: 18px;
+                            spacing: 14px;
                             Note { text: "Saved logins. Passwords are never shown here."; }
                             Card {
                                 if root.login-rows.length == 0 : Line {
                                     first: true;
                                     title: "No saved passwords";
                                 }
-                                for row[i] in root.login-rows : Line {
-                                    first: i == 0;
-                                    title: row.title;
-                                    detail: row.subtitle;
-                                    if row.confirm : Text {
-                                        text: "Delete this login?";
-                                        color: Theme.text-secondary;
-                                        font-size: 12px;
-                                        vertical-alignment: center;
+                                for row[i] in root.login-rows : VerticalLayout {
+                                    if row.confirm : StackLine {
+                                        first: i == 0;
+                                        title: row.title;
+                                        detail: row.subtitle;
+                                        Text {
+                                            text: "Delete this login?";
+                                            color: Theme.text-secondary;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            spacing: 8px;
+                                            Btn { label: "Delete"; danger: true; clicked => { root.confirm-delete-login(row.id); } }
+                                            Btn { label: "Cancel"; clicked => { root.cancel-delete-login(); } }
+                                        }
                                     }
-                                    if row.confirm : Btn { label: "Delete"; danger: true; clicked => { root.confirm-delete-login(row.id); } }
-                                    if row.confirm : Btn { label: "Cancel"; clicked => { root.cancel-delete-login(); } }
-                                    if !row.confirm : Btn { label: "Delete"; danger: true; clicked => { root.ask-delete-login(row.id); } }
+                                    if !row.confirm : Line {
+                                        first: i == 0;
+                                        title: row.title;
+                                        detail: row.subtitle;
+                                        Btn { label: "Delete"; danger: true; clicked => { root.ask-delete-login(row.id); } }
+                                    }
                                 }
                             }
                         }
 
                         // ---- Resource mode
                         if root.shown == 4 : VerticalLayout {
-                            spacing: 18px;
+                            spacing: 14px;
                             Note { text: "How hard Oxira works to keep memory use down by freezing and discarding tabs you are not using."; }
                             ChoiceCards {
                                 choices: root.resource-choices;
@@ -851,12 +908,12 @@ export component SettingsWindow inherits Window {
                                     first: true;
                                     title: "Custom limits";
                                     detail: "Memory limit in MB and discard time can stay empty (no limit, never). Times are in seconds.";
+                                    Field { text <=> root.res-budget; placeholder: "Memory MB"; }
+                                    Field { text <=> root.res-freeze; placeholder: "Freeze s"; }
+                                    Field { text <=> root.res-discard; placeholder: "Discard s"; }
+                                    Field { text <=> root.res-grace; placeholder: "Grace s"; accepted => { root.apply-resource-custom(); } }
                                     HorizontalLayout {
-                                        spacing: 8px;
-                                        Field { horizontal-stretch: 1; text <=> root.res-budget; placeholder: "Memory MB"; }
-                                        Field { horizontal-stretch: 1; text <=> root.res-freeze; placeholder: "Freeze s"; }
-                                        Field { horizontal-stretch: 1; text <=> root.res-discard; placeholder: "Discard s"; }
-                                        Field { horizontal-stretch: 1; text <=> root.res-grace; placeholder: "Grace s"; accepted => { root.apply-resource-custom(); } }
+                                        alignment: start;
                                         Btn { label: "Use"; strong: true; clicked => { root.apply-resource-custom(); } }
                                     }
                                 }
@@ -865,7 +922,7 @@ export component SettingsWindow inherits Window {
 
                         // ---- Downloads
                         if root.shown == 5 : VerticalLayout {
-                            spacing: 18px;
+                            spacing: 14px;
                             Card {
                                 StackLine {
                                     first: true;
@@ -890,36 +947,38 @@ export component SettingsWindow inherits Window {
 
                         // ---- Appearance
                         if root.shown == 6 : VerticalLayout {
-                            spacing: 18px;
-                            Text {
-                                text: "Theme";
-                                color: Theme.text;
-                                font-size: 15px;
-                                font-weight: 600;
-                            }
-                            ChoiceCards {
-                                choices: root.theme-choices;
-                                stacked: root.narrow;
-                                preview: true;
-                                picked(id) => { root.choose("theme", id); }
+                            spacing: 14px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                GroupTitle { text: "Theme"; }
+                                ChoiceCards {
+                                    choices: root.theme-choices;
+                                    stacked: root.narrow;
+                                    preview: true;
+                                    picked(id) => { root.choose("theme", id); }
+                                }
                             }
                             Card {
-                                Line {
+                                StackLine {
                                     first: true;
                                     title: "Light or dark";
                                     detail: "Auto follows the system.";
-                                    Seg { choices: root.mode-choices; picked(id) => { root.choose("mode", id); } }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Seg { choices: root.mode-choices; picked(id) => { root.choose("mode", id); } }
+                                    }
                                 }
                                 StackLine {
                                     title: "Accent color";
                                     detail: "Used for the highlighted controls.";
+                                    // Eight swatches in 22 px steps fit the narrowest panel.
                                     HorizontalLayout {
-                                        spacing: 8px;
+                                        spacing: 6px;
                                         alignment: start;
                                         for c in root.accent-choices : Rectangle {
-                                            width: 26px;
-                                            height: 26px;
-                                            border-radius: 13px;
+                                            width: 22px;
+                                            height: 22px;
+                                            border-radius: 11px;
                                             background: c.color;
                                             border-width: c.on ? 3px : 1px;
                                             border-color: c.on ? Theme.text : Theme.divider;
@@ -930,6 +989,9 @@ export component SettingsWindow inherits Window {
                                             }
                                             sw-area := TouchArea { clicked => { root.choose("accent", c.id); } }
                                         }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
                                         Btn { label: "Theme default"; enabled: !root.accent-default; clicked => { root.reset-accent(); } }
                                     }
                                 }
@@ -943,7 +1005,7 @@ export component SettingsWindow inherits Window {
 
                         // ---- Import
                         if root.shown == 7 : VerticalLayout {
-                            spacing: 18px;
+                            spacing: 14px;
                             Note { text: "Bring bookmarks and history from another browser on this Mac, or passwords from a CSV file."; }
                             Card {
                                 for row[i] in root.import-rows : Line {
@@ -968,13 +1030,16 @@ export component SettingsWindow inherits Window {
 
                         // ---- Default browser
                         if root.shown == 8 : VerticalLayout {
-                            spacing: 18px;
+                            spacing: 14px;
                             Card {
-                                Line {
+                                StackLine {
                                     first: true;
                                     title: root.default-status;
                                     detail: root.default-note;
-                                    Btn { label: root.default-button; strong: true; enabled: root.default-can-set; clicked => { root.make-default(); } }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Btn { label: root.default-button; strong: true; enabled: root.default-can-set; clicked => { root.make-default(); } }
+                                    }
                                 }
                             }
                         }

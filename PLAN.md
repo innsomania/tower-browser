@@ -366,7 +366,7 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - [x] SM2. Quick settings menu on hover: ad blocking, theme (light/dark), zoom, "All settings" (check: 7 checks + tests) — worker: focused
 - [x] SM3a. Settings open in a full-height panel docked on the right (child window), current look kept; ⌘, toggles, ✕ and Esc close, one panel moves between windows (check: 7 checks + panel frame/toggle tests) — worker: heavy
 - [x] SM3b. Panel header: search box (case/accent-insensitive, "No settings match") and compact section picker (check: 7 checks + search filter tests) — worker: focused
-- [ ] SM3c. New look inside the panel: cards, label left / control right, Theme colors light/dark (check: 7 checks) — worker: focused
+- [x] SM3c. New look inside the panel: cards, label left / control right, Theme colors light/dark (check: 7 checks) — worker: focused
 - [ ] SM4. Try every setting one by one, list works / broken, fix the broken ones (check: list in PLAN.md + 7 checks) — worker: ui then focused
 - 2026-12-04: SM started (user: "evet"); branch apec/settings-menus from feat/d3d4 (main + 38c). Next: SM1.
 - 2026-12-04: SM1 done: shield, downloads and dots menus open on hover (120 ms), switch at once, close 300 ms after leaving button and menu; click/shortcut pins; shared frame 56/14/320. All 7 checks pass (engine-cef 104, workspace 827 tests). Next: SM2.
@@ -376,3 +376,4 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - 2026-12-04: User chose to split SM3 into three (SM3a panel, SM3b search, SM3c look). Next: SM3a.
 - 2026-12-04: SM3a done: settings in a right-docked child panel below the band (420 px, narrows to keep 320 px of page, min 320), Cmd+, toggles, ✕/Esc close, one panel moves between windows, 200 ms slide (instant with Reduce Motion); old window look kept for now. All 7 checks pass (104 + 834 tests). Next: SM3b.
 - 2026-12-04: SM3b done: fixed header (title, ✕, "Search settings" field, full-width section picker); Rust search index with case/accent/Turkish folding, results with section name, "No settings match", Esc clears then closes; user-data rows not indexed (index kept in sync with settings.slint by hand). All 7 checks pass (104 + 839 tests). Next: SM3c.
+- 2026-12-04: SM3c done: settings.slint restyled for the 320-420 px panel (16 px headings, 12 px radius cards with divider hairline, rows >= 44 px, 16 px gutters, choice cards stacked; wide controls moved under their label). No label, help text, callback or accessible label changed (string diff empty). All 7 checks pass (104 + 839 tests). Next: SM4.
