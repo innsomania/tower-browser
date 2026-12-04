@@ -318,7 +318,7 @@ async fn run(
             item = input.recv() => match item {
                 Some(Input::Command(window, command)) => {
                     if let Err(err) = execute(&handle, window, command).await {
-                        eprintln!("oxira: {err}");
+                        eprintln!("tower: {err}");
                     }
                     // Requests are answered in order, so this reflects the command.
                     if let Ok(tabs) = handle.tabs().await {

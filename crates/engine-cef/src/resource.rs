@@ -151,11 +151,11 @@ impl Slots {
     }
 }
 
-/// Prints `what` to stderr when `OXIRA_CEF_DEBUG` is set (resource
+/// Prints `what` to stderr when `TOWER_CEF_DEBUG` is set (resource
 /// diagnostics for runs without a debugger; silent otherwise).
 pub(crate) fn diag(what: impl FnOnce() -> String) {
-    if std::env::var_os("OXIRA_CEF_DEBUG").is_some() {
-        eprintln!("oxira-cef: {}", what());
+    if std::env::var_os("TOWER_CEF_DEBUG").is_some() {
+        eprintln!("tower-cef: {}", what());
     }
 }
 

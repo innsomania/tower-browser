@@ -64,9 +64,8 @@ use core_update::{
 
 pub use cli::{Cli, CliError, USAGE, parse_args};
 
-/// Name of the app bundle inside the destination. The product will be
-/// renamed later; this is the only place that holds the name.
-pub const APP_BUNDLE_NAME: &str = "Oxira.app";
+/// Name of the app bundle inside the destination (from [`engine_api::brand`]).
+pub const APP_BUNDLE_NAME: &str = engine_api::brand::APP_BUNDLE_NAME;
 
 /// Name of the engine framework that goes into `Contents/Frameworks`.
 pub const ENGINE_FRAMEWORK_NAME: &str = "Chromium Embedded Framework.framework";

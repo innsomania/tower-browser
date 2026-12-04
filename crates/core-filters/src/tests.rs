@@ -137,7 +137,7 @@ impl TempDir {
     fn new() -> Self {
         static N: AtomicU64 = AtomicU64::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
-        Self(std::env::temp_dir().join(format!("oxira-filters-{}-{n}", std::process::id())))
+        Self(std::env::temp_dir().join(format!("tower-filters-{}-{n}", std::process::id())))
     }
 }
 
@@ -520,7 +520,7 @@ async fn request_headers_carry_no_user_data() {
         assert!(!s.path.contains('?'));
         assert_eq!(
             s.headers.get("user-agent").map(String::as_str),
-            Some("Oxira-FilterUpdater")
+            Some("Tower-FilterUpdater")
         );
         for h in ["cookie", "referer", "authorization", "origin"] {
             assert!(!s.headers.contains_key(h), "{h} must not be sent");
@@ -652,10 +652,10 @@ fn danger_match_rule() {
 #[test]
 fn danger_test_host_is_always_dangerous() {
     let empty = DangerList::empty();
-    assert!(bad(&empty, "http://dangerous.oxira.test/"));
-    assert!(bad(&empty, "https://www.dangerous.oxira.test/x"));
-    assert!(!bad(&empty, "https://oxira.test/"));
-    assert!(!bad(&empty, "https://other.dangerous.oxira.test/"));
+    assert!(bad(&empty, "http://dangerous.tower.test/"));
+    assert!(bad(&empty, "https://www.dangerous.tower.test/x"));
+    assert!(!bad(&empty, "https://tower.test/"));
+    assert!(!bad(&empty, "https://other.dangerous.tower.test/"));
 }
 
 #[test]

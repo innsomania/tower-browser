@@ -62,7 +62,7 @@ pub fn run_helper() -> i32 {
     let dir = match location::cef_dir(Role::Helper) {
         Ok(dir) => dir,
         Err(err) => {
-            eprintln!("oxira helper: {err}");
+            eprintln!("tower helper: {err}");
             return 1;
         }
     };
@@ -72,12 +72,12 @@ pub fn run_helper() -> i32 {
     let _sandbox = match start_sandbox(&args) {
         Ok(sandbox) => sandbox,
         Err(err) => {
-            eprintln!("oxira helper: {err}");
+            eprintln!("tower helper: {err}");
             return 1;
         }
     };
     if let Err(err) = load_framework(&dir) {
-        eprintln!("oxira helper: {err}");
+        eprintln!("tower helper: {err}");
         return 1;
     }
     let code = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
@@ -229,10 +229,10 @@ mod tests {
 
     #[test]
     fn sandbox_lib_is_in_the_framework_next_to_the_helper_bundle() {
-        let exe = Path::new("/A/Oxira.app/Contents/Frameworks/Oxira Helper.app/Contents/MacOS/h");
+        let exe = Path::new("/A/Tower.app/Contents/Frameworks/Tower Helper.app/Contents/MacOS/h");
         assert_eq!(
             sandbox_lib_path(exe),
-            Path::new("/A/Oxira.app/Contents/Frameworks/Oxira Helper.app/Contents/MacOS").join(
+            Path::new("/A/Tower.app/Contents/Frameworks/Tower Helper.app/Contents/MacOS").join(
                 "../../../Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
             )
         );

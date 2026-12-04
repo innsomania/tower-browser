@@ -159,14 +159,14 @@ pub fn spawn_worker(
                 Request::Set { key, value } => match handle.set_setting(&key, &value).await {
                     Ok(_) => None,
                     Err(err) => {
-                        eprintln!("oxira: setting {key} was not changed");
+                        eprintln!("tower: setting {key} was not changed");
                         Some(err.to_string())
                     }
                 },
                 Request::Reset(key) => match handle.reset_setting(&key).await {
                     Ok(_) => None,
                     Err(err) => {
-                        eprintln!("oxira: setting {key} was not reset");
+                        eprintln!("tower: setting {key} was not reset");
                         Some(err.to_string())
                     }
                 },
@@ -174,7 +174,7 @@ pub fn spawn_worker(
                     match handle.reset_site_permission(&origin, kind).await {
                         Ok(()) => None,
                         Err(err) => {
-                            eprintln!("oxira: a site permission was not reset");
+                            eprintln!("tower: a site permission was not reset");
                             Some(err.to_string())
                         }
                     }
@@ -183,7 +183,7 @@ pub fn spawn_worker(
                     match handle.reset_site_permissions(&origin).await {
                         Ok(()) => None,
                         Err(err) => {
-                            eprintln!("oxira: site permissions were not reset");
+                            eprintln!("tower: site permissions were not reset");
                             Some(err.to_string())
                         }
                     }
@@ -191,7 +191,7 @@ pub fn spawn_worker(
                 Request::DeleteLogin(id) => match handle.delete_login(id).await {
                     Ok(()) => None,
                     Err(err) => {
-                        eprintln!("oxira: a saved login was not deleted");
+                        eprintln!("tower: a saved login was not deleted");
                         Some(err.to_string())
                     }
                 },

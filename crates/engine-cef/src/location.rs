@@ -1,19 +1,19 @@
 //! Where the Chromium Embedded Framework lives at run time.
 //!
 //! This is the one place that decides it. Resolution order:
-//! 1. the folder named by the `OXIRA_CEF_DIR` environment variable (a folder
+//! 1. the folder named by the `TOWER_CEF_DIR` environment variable (a folder
 //!    that directly contains `Chromium Embedded Framework.framework`), if set;
 //! 2. the copy inside the app bundle (`Contents/Frameworks` next to the main
 //!    program; three folders above a helper program).
 //!
 //! The helper programs inherit the environment of the main program, so both
 //! agree. A later installer that downloads CEF from a server only has to put
-//! it into a folder and point `OXIRA_CEF_DIR` at it (or place it in the bundle).
+//! it into a folder and point `TOWER_CEF_DIR` at it (or place it in the bundle).
 
 use std::path::{Path, PathBuf};
 
 /// Environment variable that overrides the CEF folder.
-pub const CEF_DIR_ENV: &str = "OXIRA_CEF_DIR";
+pub const CEF_DIR_ENV: &str = "TOWER_CEF_DIR";
 
 /// File name of the framework folder.
 pub const FRAMEWORK_DIR_NAME: &str = "Chromium Embedded Framework.framework";
@@ -25,9 +25,9 @@ pub const FRAMEWORK_BINARY: &str =
 /// Which program asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// The main browser program (`Oxira.app/Contents/MacOS/Oxira`).
+    /// The main browser program (`Tower.app/Contents/MacOS/Tower`).
     Browser,
-    /// A helper program inside `Oxira.app/Contents/Frameworks/<name>.app`.
+    /// A helper program inside `Tower.app/Contents/Frameworks/<name>.app`.
     Helper,
 }
 
@@ -83,16 +83,16 @@ mod tests {
     use super::*;
 
     fn fake_bundle(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("oxira-loc-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("tower-loc-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("Oxira.app/Contents/MacOS")).unwrap();
+        std::fs::create_dir_all(root.join("Tower.app/Contents/MacOS")).unwrap();
         std::fs::create_dir_all(
-            root.join("Oxira.app/Contents/Frameworks")
+            root.join("Tower.app/Contents/Frameworks")
                 .join(FRAMEWORK_DIR_NAME),
         )
         .unwrap();
         std::fs::create_dir_all(
-            root.join("Oxira.app/Contents/Frameworks/Oxira Helper.app/Contents/MacOS"),
+            root.join("Tower.app/Contents/Frameworks/Tower Helper.app/Contents/MacOS"),
         )
         .unwrap();
         root
@@ -102,12 +102,12 @@ mod tests {
     fn browser_and_helper_find_the_bundled_framework() {
         let root = fake_bundle("bundle");
         let frameworks = root
-            .join("Oxira.app/Contents/Frameworks")
+            .join("Tower.app/Contents/Frameworks")
             .canonicalize()
             .unwrap();
-        let main = root.join("Oxira.app/Contents/MacOS/Oxira");
+        let main = root.join("Tower.app/Contents/MacOS/Tower");
         let helper =
-            root.join("Oxira.app/Contents/Frameworks/Oxira Helper.app/Contents/MacOS/Oxira Helper");
+            root.join("Tower.app/Contents/Frameworks/Tower Helper.app/Contents/MacOS/Tower Helper");
         assert_eq!(resolve(None, &main, Role::Browser).unwrap(), frameworks);
         assert_eq!(resolve(None, &helper, Role::Helper).unwrap(), frameworks);
         let _ = std::fs::remove_dir_all(root);
@@ -116,8 +116,8 @@ mod tests {
     #[test]
     fn configured_folder_wins_and_must_hold_the_framework() {
         let root = fake_bundle("env");
-        let frameworks = root.join("Oxira.app/Contents/Frameworks");
-        let exe = Path::new("/nowhere/Oxira");
+        let frameworks = root.join("Tower.app/Contents/Frameworks");
+        let exe = Path::new("/nowhere/Tower");
         assert!(resolve(Some(frameworks.clone()), exe, Role::Browser).is_ok());
         let empty = root.join("empty");
         std::fs::create_dir_all(&empty).unwrap();

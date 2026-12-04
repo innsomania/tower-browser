@@ -403,11 +403,11 @@ fn initial_privacy(storage: &Storage) -> (PrivacyMode, BTreeMap<String, PrivacyM
     let default = match storage.get_setting(DEFAULT_KEY) {
         Ok(None) => PrivacyMode::Balanced,
         Ok(Some(value)) => value.parse().unwrap_or_else(|err| {
-            eprintln!("oxira: invalid stored privacy default `{value}` ({err}); using balanced");
+            eprintln!("tower: invalid stored privacy default `{value}` ({err}); using balanced");
             PrivacyMode::Balanced
         }),
         Err(err) => {
-            eprintln!("oxira: reading privacy default failed: {err}");
+            eprintln!("tower: reading privacy default failed: {err}");
             PrivacyMode::Balanced
         }
     };
@@ -415,7 +415,7 @@ fn initial_privacy(storage: &Storage) -> (PrivacyMode, BTreeMap<String, PrivacyM
         Ok(None) => BTreeMap::new(),
         Ok(Some(value)) => privacy::parse_sites(&value),
         Err(err) => {
-            eprintln!("oxira: reading privacy sites failed: {err}");
+            eprintln!("tower: reading privacy sites failed: {err}");
             BTreeMap::new()
         }
     };
@@ -428,7 +428,7 @@ fn initial_zoom(storage: &Storage) -> SiteZoom {
         Ok(Some(value)) => SiteZoom::parse(&value),
         Ok(None) => SiteZoom::default(),
         Err(err) => {
-            eprintln!("oxira: reading zoom levels failed: {err}");
+            eprintln!("tower: reading zoom levels failed: {err}");
             SiteZoom::default()
         }
     }
@@ -439,11 +439,11 @@ fn initial_mode(storage: &Storage) -> ResourceMode {
     match storage.get_setting(RESOURCE_KEY) {
         Ok(None) => ResourceMode::Balanced,
         Ok(Some(value)) => value.parse().unwrap_or_else(|err| {
-            eprintln!("oxira: invalid stored resource mode `{value}` ({err}); using balanced");
+            eprintln!("tower: invalid stored resource mode `{value}` ({err}); using balanced");
             ResourceMode::Balanced
         }),
         Err(err) => {
-            eprintln!("oxira: reading resource mode setting failed: {err}");
+            eprintln!("tower: reading resource mode setting failed: {err}");
             ResourceMode::Balanced
         }
     }
@@ -471,17 +471,17 @@ fn initial_search(config: &BrowserConfig, storage: &Storage) -> SearchChoice {
         if choice.validate().is_ok() {
             return choice;
         }
-        eprintln!("oxira: invalid search_template in config; using default");
+        eprintln!("tower: invalid search_template in config; using default");
         return SearchChoice::default();
     }
     match storage.get_setting(SEARCH_KEY) {
         Ok(None) => SearchChoice::default(),
         Ok(Some(value)) => SearchChoice::from_setting(&value).unwrap_or_else(|| {
-            eprintln!("oxira: invalid stored search engine `{value}`; using default");
+            eprintln!("tower: invalid stored search engine `{value}`; using default");
             SearchChoice::default()
         }),
         Err(err) => {
-            eprintln!("oxira: reading search engine setting failed: {err}");
+            eprintln!("tower: reading search engine setting failed: {err}");
             SearchChoice::default()
         }
     }
@@ -780,7 +780,7 @@ impl Actor {
         for (view, exists) in stale {
             self.fullscreen.remove(&view);
             if exists && let Err(err) = self.exec(vec![EngineCommand::ExitFullscreen { view }]) {
-                eprintln!("oxira: leaving full screen failed: {err}");
+                eprintln!("tower: leaving full screen failed: {err}");
             }
         }
     }
@@ -827,7 +827,7 @@ impl Actor {
                 }
                 None => {
                     if let Err(err) = result {
-                        eprintln!("oxira: filter update failed: {err}");
+                        eprintln!("tower: filter update failed: {err}");
                     }
                 }
             }
@@ -866,7 +866,7 @@ impl Actor {
                 } => {
                     self.drain_events();
                     if let Err(err) = self.request_report() {
-                        eprintln!("oxira: requesting memory report failed: {err}");
+                        eprintln!("tower: requesting memory report failed: {err}");
                     }
                 }
                 request = self.requests.recv() => match request {
@@ -1193,7 +1193,7 @@ impl Actor {
             view,
             percent: wanted,
         }]) {
-            eprintln!("oxira: setting the zoom failed: {err}");
+            eprintln!("tower: setting the zoom failed: {err}");
         }
     }
 
@@ -1202,7 +1202,7 @@ impl Actor {
         if self.muted.contains(&view)
             && let Err(err) = self.exec(vec![EngineCommand::SetMuted { view, muted: true }])
         {
-            eprintln!("oxira: muting the tab failed: {err}");
+            eprintln!("tower: muting the tab failed: {err}");
         }
     }
 
@@ -1256,11 +1256,11 @@ impl Actor {
             match result {
                 Ok(cmds) => {
                     if let Err(err) = self.exec(cmds) {
-                        eprintln!("oxira: applying {action:?} failed in the engine: {err}");
+                        eprintln!("tower: applying {action:?} failed in the engine: {err}");
                     }
                     self.applied.push(action);
                 }
-                Err(err) => eprintln!("oxira: skipping {action:?}: {err}"),
+                Err(err) => eprintln!("tower: skipping {action:?}: {err}"),
             }
         }
     }
@@ -1298,7 +1298,7 @@ impl Actor {
     /// Used where no caller can receive the error (events, handle drop).
     fn log_save(&mut self) {
         if let Err(err) = self.save() {
-            eprintln!("oxira: saving session failed: {err}");
+            eprintln!("tower: saving session failed: {err}");
         }
     }
 
@@ -1993,7 +1993,7 @@ impl Actor {
                 if let Some(url) = settled
                     && let Err(err) = self.storage.update_title(&url, title)
                 {
-                    eprintln!("oxira: updating history title failed: {err}");
+                    eprintln!("tower: updating history title failed: {err}");
                 }
             }
             // A failed load changes the tab's address and title.
@@ -2041,7 +2041,7 @@ impl Actor {
                 if matches!(url.scheme(), "http" | "https")
                     && let Err(err) = self.new_protected_window(url.clone())
                 {
-                    eprintln!("oxira: opening a protected window failed: {err}");
+                    eprintln!("tower: opening a protected window failed: {err}");
                 }
             }
             EngineEvent::SearchRequested { opener, text } => {
@@ -2068,7 +2068,7 @@ impl Actor {
         let (id, cmds) = strip.open(url, false);
         self.touch(id);
         if let Err(err) = self.exec(cmds) {
-            eprintln!("oxira: opening {what} failed: {err}");
+            eprintln!("tower: opening {what} failed: {err}");
         }
         self.log_save();
     }
@@ -2086,7 +2086,7 @@ impl Actor {
         }
         let at = (self.config.clock)();
         if let Err(err) = self.storage.record_visit(url, title, at) {
-            eprintln!("oxira: recording history failed: {err}");
+            eprintln!("tower: recording history failed: {err}");
         }
     }
 }

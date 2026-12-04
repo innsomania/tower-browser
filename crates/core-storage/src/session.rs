@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn a_session_saved_before_windows_loads_as_one_window() {
-        let dir = std::env::temp_dir().join(format!("oxira-v3-session-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tower-v3-session-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("o.db");
         let _ = std::fs::remove_file(&db);

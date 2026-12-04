@@ -1195,7 +1195,7 @@ impl Pop {
         if let Some(args) = info.path.as_deref().and_then(panels::reveal_args)
             && let Err(err) = panels::run_open(&args)
         {
-            eprintln!("oxira: show in Finder failed: {err}");
+            eprintln!("tower: show in Finder failed: {err}");
         }
     }
 
@@ -1210,7 +1210,7 @@ impl Pop {
         if let Some(args) = info.path.as_deref().and_then(panels::open_or_reveal_args)
             && let Err(err) = panels::run_open(&args)
         {
-            eprintln!("oxira: opening a download failed: {err}");
+            eprintln!("tower: opening a download failed: {err}");
         }
     }
 }
@@ -2040,7 +2040,7 @@ impl Ctx {
     /// The "Open System Settings" button: shows the Full Disk Access pane.
     fn open_full_disk_settings(&self) {
         if let Err(err) = panels::run_open(&panels::settings_args()) {
-            eprintln!("oxira: cannot open System Settings: {err}");
+            eprintln!("tower: cannot open System Settings: {err}");
         }
     }
 
@@ -2344,6 +2344,7 @@ impl Shell {
         on_panels: impl Fn(panels::Request) + 'static,
     ) -> Result<Self, slint::PlatformError> {
         let window = ShellWindow::new()?;
+        window.set_product_name(engine_api::brand::PRODUCT_NAME.into());
         let panel_window = SuggestWindow::new()?;
         let pop_window = PopWindow::new()?;
         let history_rows = Rc::new(VecModel::<HistoryRowItem>::default());

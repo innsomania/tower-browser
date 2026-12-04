@@ -312,7 +312,7 @@ async fn progress_writes_are_throttled_to_one_per_second() {
     .await;
     env.handle.start_download(&u(DL)).await.unwrap();
     let stored = || {
-        let (s, _) = core_storage::Storage::open(&profile.path().join("oxira.db")).unwrap();
+        let (s, _) = core_storage::Storage::open(&profile.path().join("tower.db")).unwrap();
         s.list_downloads(1).unwrap()[0].received_bytes
     };
     for _ in 0..4 {

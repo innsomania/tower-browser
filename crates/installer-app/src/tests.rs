@@ -57,7 +57,7 @@ fn done_means_finished() {
 fn success_is_finished() {
     let report = InstallReport {
         version: Version::new(2, 0, 0),
-        app_path: PathBuf::from("/x/Oxira.app"),
+        app_path: PathBuf::from("/x/Tower.app"),
         replaced_existing: false,
     };
     assert_eq!(

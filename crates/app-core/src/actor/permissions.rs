@@ -74,7 +74,7 @@ impl Actor {
         match self.storage.site_permission(origin, kind.name()) {
             Ok(decision) => decision,
             Err(err) => {
-                eprintln!("oxira: reading site permissions failed: {err}");
+                eprintln!("tower: reading site permissions failed: {err}");
                 None
             }
         }
@@ -82,7 +82,7 @@ impl Actor {
 
     fn resolve_permission(&self, request_id: u64, allow: bool) {
         if let Err(err) = self.exec(vec![EngineCommand::ResolvePermission { request_id, allow }]) {
-            eprintln!("oxira: answering a permission request failed: {err}");
+            eprintln!("tower: answering a permission request failed: {err}");
         }
     }
 

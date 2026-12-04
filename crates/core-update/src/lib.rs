@@ -46,8 +46,10 @@ pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 const MAX_URL_BYTES: usize = 2048;
 
-/// First line of every manifest.
-pub const HEADER: &str = "oxira-update 1";
+/// First line of every manifest written now.
+pub const HEADER: &str = "tower-update 1";
+/// First line of manifests from before the product rename; still accepted.
+pub const LEGACY_HEADER: &str = "oxira-update 1";
 
 /// Everything that can go wrong while checking an update.
 #[derive(Debug, thiserror::Error)]
@@ -267,7 +269,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, UpdateError> {
         .strip_suffix('\n')
         .ok_or(UpdateError::Invalid("missing final newline"))?;
     let mut lines = body.split('\n');
-    if lines.next() != Some(HEADER) {
+    if !matches!(lines.next(), Some(HEADER | LEGACY_HEADER)) {
         return Err(UpdateError::Invalid("bad header"));
     }
 
@@ -389,7 +391,7 @@ mod tests {
 
     fn good() -> String {
         format!(
-            "oxira-update 1\nchannel stable\nversion 1.4.2\nmin_version 1.0.0\n\
+            "tower-update 1\nchannel stable\nversion 1.4.2\nmin_version 1.0.0\n\
              file app https://updates.example.invalid/1.4.2/app.zip 123456789 {SHA_A}\n\
              file engine https://updates.example.invalid/cef/156.2.0/cef.zip 234567890 {SHA_A}\n"
         )
@@ -422,12 +424,21 @@ mod tests {
     #[test]
     fn minimal_manifest_and_beta() {
         let text = format!(
-            "oxira-update 1\nchannel beta\nversion 0.0.1\nfile app https://h/x 1 {SHA_A}\n"
+            "tower-update 1\nchannel beta\nversion 0.0.1\nfile app https://h/x 1 {SHA_A}\n"
         );
         let m = verify(&text).unwrap();
         assert_eq!(m.channel, Channel::Beta);
         assert_eq!(m.min_version, None);
         assert!(m.file(FileKind::Engine).is_none());
+    }
+
+    #[test]
+    fn current_and_legacy_headers_are_accepted() {
+        assert!(good().starts_with("tower-update 1\n"));
+        let current = verify(&good()).unwrap();
+        let legacy = good().replacen("tower-update 1", "oxira-update 1", 1);
+        assert_eq!(verify(&legacy).unwrap(), current);
+        invalid(&legacy.replacen("oxira-update 1", "oxira-update 2", 1));
     }
 
     #[test]
@@ -524,7 +535,7 @@ mod tests {
     fn reject_rules() {
         let g = good();
         // header
-        invalid(&g.replace("oxira-update 1", "oxira-update 2"));
+        invalid(&g.replace("tower-update 1", "tower-update 2"));
         invalid(&format!("\n{g}"));
         // unknown / duplicate / missing keys
         invalid(&format!("{g}extra yes\n"));
@@ -534,7 +545,7 @@ mod tests {
         invalid(&g.replace("channel stable\n", ""));
         invalid(&g.replace("version 1.4.2\n", ""));
         invalid(&g.replace("channel stable", "channel nightly"));
-        invalid("oxira-update 1\nchannel stable\nversion 1.0.0\n");
+        invalid("tower-update 1\nchannel stable\nversion 1.0.0\n");
         // trailing junk, blank lines, no final newline, CR
         invalid(&format!("{g}\n"));
         invalid(&format!("{g}junk"));
@@ -547,7 +558,7 @@ mod tests {
     #[test]
     fn reject_bad_files() {
         let line = |url: &str, size: &str, sha: &str| {
-            format!("oxira-update 1\nchannel stable\nversion 1.0.0\nfile app {url} {size} {sha}\n")
+            format!("tower-update 1\nchannel stable\nversion 1.0.0\nfile app {url} {size} {sha}\n")
         };
         assert!(verify(&line("https://h/x", "10", SHA_A)).is_ok());
         invalid(&line("http://h/x", "10", SHA_A));
@@ -581,7 +592,7 @@ mod tests {
 
     #[test]
     fn manifest_needs_a_file() {
-        invalid("oxira-update 1\nchannel stable\nversion 1.0.0\n");
+        invalid("tower-update 1\nchannel stable\nversion 1.0.0\n");
     }
 
     #[test]
@@ -693,7 +704,7 @@ mod tests {
         }
 
         #[test]
-        fn random_text_never_panics_parser(text in "(oxira-update 1\n)?[ -~\n]{0,300}") {
+        fn random_text_never_panics_parser(text in "(tower-update 1\n)?[ -~\n]{0,300}") {
             let _ = parse_manifest(text.as_bytes());
         }
     }

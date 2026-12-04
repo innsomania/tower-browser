@@ -12,7 +12,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        Self(std::env::temp_dir().join(format!("oxira-cli-{}-{n}", std::process::id())))
+        Self(std::env::temp_dir().join(format!("tower-cli-{}-{n}", std::process::id())))
     }
 }
 
@@ -23,12 +23,12 @@ impl Drop for TempDir {
 }
 
 fn run(profile: &TempDir, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_oxira-cli"))
+    Command::new(env!("CARGO_BIN_EXE_tower-cli"))
         .arg("--profile")
         .arg(&profile.0)
         .args(args)
         .output()
-        .expect("run oxira-cli")
+        .expect("run tower-cli")
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn downloads_empty_profile_lists_nothing() {
 #[test]
 fn downloads_dir_round_trip_and_relative_exits_2() {
     let profile = TempDir::new();
-    let target = std::env::temp_dir().join(format!("oxira-cli-dl-{}", std::process::id()));
+    let target = std::env::temp_dir().join(format!("tower-cli-dl-{}", std::process::id()));
     let target_text = target.to_str().unwrap();
     let set = run(&profile, &["downloads-dir", target_text]);
     assert!(set.status.success());
@@ -281,13 +281,13 @@ fn download_usage_errors_exit_2_and_mock_start_fails() {
 // ---- profiles, private mode and settings ----
 
 fn run_root(root: &TempDir, extra: &[&str], args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_oxira-cli"))
+    Command::new(env!("CARGO_BIN_EXE_tower-cli"))
         .arg("--profiles-root")
         .arg(&root.0)
         .args(extra)
         .args(args)
         .output()
-        .expect("run oxira-cli")
+        .expect("run tower-cli")
 }
 
 fn out(o: &Output) -> String {
@@ -474,7 +474,7 @@ fn private_window_writes_nothing_to_disk() {
     );
     let before = snapshot(&root.0);
 
-    let o = Command::new(env!("CARGO_BIN_EXE_oxira-cli"))
+    let o = Command::new(env!("CARGO_BIN_EXE_tower-cli"))
         .env("TMPDIR", &tmp.0)
         .arg("--profiles-root")
         .arg(&root.0)
@@ -488,7 +488,7 @@ fn private_window_writes_nothing_to_disk() {
     assert!(snapshot(&tmp.0).is_empty(), "private temp dir left behind");
 
     // A private run never sees the history of a real profile and leaves none behind.
-    let o = Command::new(env!("CARGO_BIN_EXE_oxira-cli"))
+    let o = Command::new(env!("CARGO_BIN_EXE_tower-cli"))
         .env("TMPDIR", &tmp.0)
         .arg("--profiles-root")
         .arg(&root.0)

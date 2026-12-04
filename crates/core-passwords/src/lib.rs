@@ -22,12 +22,17 @@ mod keychain;
 #[cfg(target_os = "macos")]
 pub use keychain::KeychainKeyStore;
 
-/// Keychain service name of the password key. The product name lives here
-/// only, so a rename changes one line.
-pub const KEYCHAIN_SERVICE: &str = "Oxira Safe Storage";
+/// Keychain service name of the password key.
+pub const KEYCHAIN_SERVICE: &str = "Tower Safe Storage";
 
 /// Keychain account name of the password key.
-pub const KEYCHAIN_ACCOUNT: &str = "Oxira";
+pub const KEYCHAIN_ACCOUNT: &str = "Tower";
+
+/// Keychain service name from before the product rename; only read.
+pub const LEGACY_KEYCHAIN_SERVICE: &str = "Oxira Safe Storage";
+
+/// Keychain account name from before the product rename; only read.
+pub const LEGACY_KEYCHAIN_ACCOUNT: &str = "Oxira";
 
 /// Length of the key in bytes (AES-256).
 pub const KEY_LEN: usize = 32;
@@ -108,6 +113,50 @@ pub trait KeyStore: Send + Sync {
     /// # Errors
     /// [`PasswordError`] if the key cannot be read, created or stored.
     fn load_or_create_key(&self) -> Result<Key, PasswordError>;
+}
+
+/// The generic password items of a keychain.
+pub trait KeyItems {
+    /// The bytes of an item, `None` if there is no such item.
+    ///
+    /// # Errors
+    /// [`PasswordError::KeyStore`] if the keychain cannot be read.
+    fn read(&mut self, service: &str, account: &str) -> Result<Option<Vec<u8>>, PasswordError>;
+
+    /// Stores an item.
+    ///
+    /// # Errors
+    /// [`PasswordError::KeyStore`] if the keychain cannot be written.
+    fn write(&mut self, service: &str, account: &str, bytes: &[u8]) -> Result<(), PasswordError>;
+}
+
+/// Loads the password key from `items`: the current item; else the item from
+/// before the product rename, whose same bytes are stored under the current
+/// names (the old item is kept); else, only when neither exists, a new random
+/// key. Any read error stops here, so a new key never replaces an old one.
+///
+/// # Errors
+/// [`PasswordError::BadKey`] for a stored key of the wrong length (nothing is
+/// written); otherwise the errors of [`KeyItems`] and [`Key::generate`].
+pub fn load_or_create_key_in(items: &mut impl KeyItems) -> Result<Key, PasswordError> {
+    if let Some(bytes) = items.read(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)? {
+        return key_from_slice(&bytes);
+    }
+    let key = match items.read(LEGACY_KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_ACCOUNT)? {
+        Some(mut bytes) => {
+            let key = key_from_slice(&bytes);
+            bytes.zeroize();
+            key?
+        }
+        None => Key::generate()?,
+    };
+    items.write(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, key.as_bytes())?;
+    Ok(key)
+}
+
+fn key_from_slice(bytes: &[u8]) -> Result<Key, PasswordError> {
+    let bytes: [u8; KEY_LEN] = bytes.try_into().map_err(|_| PasswordError::BadKey)?;
+    Ok(Key::from_bytes(bytes))
 }
 
 /// A key kept only in memory: a fresh random key for the life of the value.
@@ -341,5 +390,116 @@ mod tests {
         assert!(!form_action_matches(o, "https://example.com:8443/login"));
         assert!(!form_action_matches(o, "javascript:void(0)"));
         assert!(!form_action_matches("nonsense", "/x"));
+    }
+
+    /// A keychain in memory.
+    #[derive(Default)]
+    struct FakeItems {
+        items: Vec<(String, String, Vec<u8>)>,
+        writes: usize,
+        fail_read_of: Option<&'static str>,
+    }
+
+    impl FakeItems {
+        fn with(service: &str, account: &str, bytes: &[u8]) -> Self {
+            Self {
+                items: vec![(service.to_owned(), account.to_owned(), bytes.to_vec())],
+                ..Self::default()
+            }
+        }
+
+        fn get(&self, service: &str, account: &str) -> Option<Vec<u8>> {
+            self.items
+                .iter()
+                .find(|(s, a, _)| s == service && a == account)
+                .map(|(_, _, b)| b.clone())
+        }
+    }
+
+    impl KeyItems for FakeItems {
+        fn read(&mut self, service: &str, account: &str) -> Result<Option<Vec<u8>>, PasswordError> {
+            if self.fail_read_of == Some(service) {
+                return Err(PasswordError::KeyStore("denied".to_owned()));
+            }
+            Ok(self.get(service, account))
+        }
+
+        fn write(
+            &mut self,
+            service: &str,
+            account: &str,
+            bytes: &[u8],
+        ) -> Result<(), PasswordError> {
+            self.writes += 1;
+            self.items
+                .push((service.to_owned(), account.to_owned(), bytes.to_vec()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn current_keychain_item_is_used() {
+        let mut items = FakeItems::with(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, &[7; KEY_LEN]);
+        items.items.push((
+            LEGACY_KEYCHAIN_SERVICE.to_owned(),
+            LEGACY_KEYCHAIN_ACCOUNT.to_owned(),
+            vec![9; KEY_LEN],
+        ));
+        let key = load_or_create_key_in(&mut items).unwrap();
+        assert_eq!(key.as_bytes(), &[7; KEY_LEN]);
+        assert_eq!(items.writes, 0);
+    }
+
+    #[test]
+    fn legacy_keychain_item_is_copied_and_kept() {
+        let old = [9; KEY_LEN];
+        let mut items = FakeItems::with(LEGACY_KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_ACCOUNT, &old);
+        let key = load_or_create_key_in(&mut items).unwrap();
+        assert_eq!(key.as_bytes(), &old);
+        let new = items.get(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap();
+        assert_eq!(new, old);
+        let kept = items.get(LEGACY_KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_ACCOUNT);
+        assert_eq!(kept.unwrap(), old);
+        load_or_create_key_in(&mut items).unwrap();
+        assert_eq!(items.writes, 1);
+    }
+
+    #[test]
+    fn key_is_generated_only_without_any_item() {
+        let mut items = FakeItems::default();
+        let key = load_or_create_key_in(&mut items).unwrap();
+        let stored = items.get(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap();
+        assert_eq!(stored, key.as_bytes());
+        assert_eq!(items.writes, 1);
+    }
+
+    #[test]
+    fn bad_length_key_writes_nothing() {
+        for (service, account) in [
+            (KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT),
+            (LEGACY_KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_ACCOUNT),
+        ] {
+            let mut items = FakeItems::with(service, account, b"short");
+            assert!(matches!(
+                load_or_create_key_in(&mut items),
+                Err(PasswordError::BadKey)
+            ));
+            assert_eq!(items.writes, 0);
+        }
+    }
+
+    #[test]
+    fn unreadable_item_never_gets_a_new_key() {
+        for service in [KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE] {
+            let mut items = FakeItems {
+                fail_read_of: Some(service),
+                ..FakeItems::default()
+            };
+            assert!(matches!(
+                load_or_create_key_in(&mut items),
+                Err(PasswordError::KeyStore(_))
+            ));
+            assert_eq!(items.writes, 0);
+        }
     }
 }

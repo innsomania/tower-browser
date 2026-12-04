@@ -9,7 +9,7 @@ use engine_api::{EngineEvent, ViewId};
 use crate::Inner;
 
 wrap_find_handler! {
-    pub struct OxiraFindHandler {
+    pub struct TowerFindHandler {
         view: ViewId,
         inner: Arc<Inner>,
         // Match count of the last search: a "next" or "previous" step reports

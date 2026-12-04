@@ -78,10 +78,10 @@ async fn built_in_test_host_is_blocked_without_any_list() {
     let dir = TempDir::new();
     let (handle, engine) = start_with(offline(dir.path().to_path_buf())).await;
     handle
-        .open_tab("http://dangerous.oxira.test/", true)
+        .open_tab("http://dangerous.tower.test/", true)
         .await
         .unwrap();
-    assert_eq!(refused(&engine), vec!["http://dangerous.oxira.test/"]);
+    assert_eq!(refused(&engine), vec!["http://dangerous.tower.test/"]);
 }
 
 #[tokio::test]
@@ -90,10 +90,10 @@ async fn private_windows_use_the_same_guard() {
     let (handle, engine) = start_with(offline(dir.path().to_path_buf())).await;
     let private = handle.new_window(true).await.unwrap();
     handle
-        .open_tab_in(private, "http://dangerous.oxira.test/", true)
+        .open_tab_in(private, "http://dangerous.tower.test/", true)
         .await
         .unwrap();
-    assert_eq!(refused(&engine), vec!["http://dangerous.oxira.test/"]);
+    assert_eq!(refused(&engine), vec!["http://dangerous.tower.test/"]);
 }
 
 async fn serve_list(body: &'static str) -> String {
@@ -163,8 +163,8 @@ async fn failed_download_without_cache_still_blocks_the_test_host() {
     let (handle, engine) = start_with(config).await;
     handle.update_filters(true).await.unwrap();
     handle
-        .open_tab("http://dangerous.oxira.test/", true)
+        .open_tab("http://dangerous.tower.test/", true)
         .await
         .unwrap();
-    assert_eq!(refused(&engine), vec!["http://dangerous.oxira.test/"]);
+    assert_eq!(refused(&engine), vec!["http://dangerous.tower.test/"]);
 }

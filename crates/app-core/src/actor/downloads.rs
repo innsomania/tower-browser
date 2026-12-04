@@ -54,9 +54,9 @@ impl Actor {
         }
         match self.storage.get_setting(DOWNLOADS_KEY) {
             Ok(Some(value)) if Path::new(&value).is_absolute() => return PathBuf::from(value),
-            Ok(Some(value)) => eprintln!("oxira: ignoring relative downloads.dir `{value}`"),
+            Ok(Some(value)) => eprintln!("tower: ignoring relative downloads.dir `{value}`"),
             Ok(None) => {}
-            Err(err) => eprintln!("oxira: reading downloads.dir failed: {err}"),
+            Err(err) => eprintln!("tower: reading downloads.dir failed: {err}"),
         }
         core_downloads::default_downloads_dir()
             .unwrap_or_else(|| self.config.profile_dir.join("downloads"))
@@ -172,7 +172,7 @@ impl Actor {
         if let Some(part) = part
             && let Err(err) = core_downloads::discard_part(Path::new(part))
         {
-            eprintln!("oxira: removing {part} failed: {err}");
+            eprintln!("tower: removing {part} failed: {err}");
         }
     }
 
@@ -227,7 +227,7 @@ impl Actor {
                 } else {
                     "private"
                 };
-                eprintln!("oxira: downloads are not available in a {kind} window: {url}");
+                eprintln!("tower: downloads are not available in a {kind} window: {url}");
                 self.send_cancel(*id);
             }
             EngineEvent::DownloadRequested {
@@ -302,7 +302,7 @@ impl Actor {
             Ok(row) => row,
             Err(err) => {
                 let _ = core_downloads::discard_part(&part);
-                eprintln!("oxira: recording download failed: {err}");
+                eprintln!("tower: recording download failed: {err}");
                 self.send_cancel(id);
                 return;
             }
@@ -364,13 +364,13 @@ impl Actor {
         };
         match self.storage.insert_download(&new) {
             Ok(row) => self.store_state(row, DownloadState::Failed, Some(why), None, None),
-            Err(err) => eprintln!("oxira: recording failed download failed: {err}"),
+            Err(err) => eprintln!("tower: recording failed download failed: {err}"),
         }
     }
 
     fn send_cancel(&self, id: DownloadId) {
         if let Err(err) = self.exec(vec![EngineCommand::CancelDownload { id }]) {
-            eprintln!("oxira: cancelling download failed: {err}");
+            eprintln!("tower: cancelling download failed: {err}");
         }
     }
 
@@ -386,7 +386,7 @@ impl Actor {
             self.storage
                 .set_download_state(row, state, error, final_path, finished_ms)
         {
-            eprintln!("oxira: storing download state failed: {err}");
+            eprintln!("tower: storing download state failed: {err}");
         }
     }
 
@@ -402,7 +402,7 @@ impl Actor {
             to_i64(live.received),
             live.total.map(to_i64),
         ) {
-            eprintln!("oxira: storing download progress failed: {err}");
+            eprintln!("tower: storing download progress failed: {err}");
         }
     }
 

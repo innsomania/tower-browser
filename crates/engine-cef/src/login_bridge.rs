@@ -9,7 +9,7 @@
 //!   random per-load nonce. The script watches for a visible password field
 //!   and for a submit (form `submit`, a click on a submit-like button, Enter
 //!   in a password field), and reports through `console.log` with the format
-//!   `__oxira_login__:<nonce>:<json>`.
+//!   `__tower_login__:<nonce>:<json>`.
 //! - **Reports.** `DisplayHandler::on_console_message` gets every console
 //!   message of every frame. A message with our prefix is parsed by
 //!   [`parse_message`] and ALWAYS swallowed (the handler returns true), so
@@ -45,7 +45,7 @@ use std::hash::{BuildHasher, Hasher};
 use engine_api::{Secret, Url};
 
 /// Start of every message of the bridge.
-pub(crate) const PREFIX: &str = "__oxira_login__:";
+pub(crate) const PREFIX: &str = "__tower_login__:";
 
 /// Longest bridge message accepted, in bytes; longer ones are ignored.
 pub(crate) const MAX_MESSAGE: usize = 4096;
@@ -225,8 +225,8 @@ const BRIDGE_JS: &str = r#"
   'use strict';
   if (window !== window.top) return;
   try {
-    if (document.__oxiraLogin) return;
-    Object.defineProperty(document, '__oxiraLogin', { value: true });
+    if (document.__towerLogin) return;
+    Object.defineProperty(document, '__towerLogin', { value: true });
   } catch (e) { return; }
   var log = console.log.bind(console);
   function send(o) {
@@ -358,7 +358,7 @@ mod tests {
 
     #[test]
     fn other_console_messages_are_not_ours() {
-        for text in ["hello", "", "__oxira_login_:x", "[oxira] __oxira_login__:"] {
+        for text in ["hello", "", "__tower_login_:x", "[tower] __tower_login__:"] {
             assert_eq!(parse_message(text, Some(NONCE)), Message::NotOurs, "{text}");
         }
     }

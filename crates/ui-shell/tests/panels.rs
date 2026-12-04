@@ -17,7 +17,7 @@ impl TempDir {
     fn new() -> Self {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("oxira-ui-panels-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tower-ui-panels-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }

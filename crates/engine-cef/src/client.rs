@@ -12,17 +12,17 @@ use cef::{
 use engine_api::ViewId;
 
 use crate::Inner;
-use crate::context_menu_handler::OxiraContextMenuHandler;
-use crate::display_handler::OxiraDisplayHandler;
-use crate::download_handler::OxiraDownloadHandler;
-use crate::find_handler::OxiraFindHandler;
-use crate::life_span_handler::OxiraLifeSpanHandler;
-use crate::load_handler::OxiraLoadHandler;
-use crate::protection::OxiraPermissionHandler;
-use crate::request_handler::OxiraRequestHandler;
+use crate::context_menu_handler::TowerContextMenuHandler;
+use crate::display_handler::TowerDisplayHandler;
+use crate::download_handler::TowerDownloadHandler;
+use crate::find_handler::TowerFindHandler;
+use crate::life_span_handler::TowerLifeSpanHandler;
+use crate::load_handler::TowerLoadHandler;
+use crate::protection::TowerPermissionHandler;
+use crate::request_handler::TowerRequestHandler;
 
 wrap_client! {
-    struct OxiraClientImpl {
+    struct TowerClientImpl {
         life_span: LifeSpanHandler,
         load: LoadHandler,
         display: DisplayHandler,
@@ -70,14 +70,14 @@ wrap_client! {
 
 /// A client for `view` whose handlers report to `inner`.
 pub fn new_client(view: ViewId, inner: &Arc<Inner>) -> Client {
-    OxiraClientImpl::new(
-        OxiraLifeSpanHandler::new(view, inner.clone()),
-        OxiraLoadHandler::new(view, inner.clone()),
-        OxiraDisplayHandler::new(view, inner.clone()),
-        OxiraDownloadHandler::new(view, inner.clone()),
-        OxiraRequestHandler::new(view, inner.clone()),
-        OxiraFindHandler::new(view, inner.clone(), Arc::default()),
-        OxiraContextMenuHandler::new(view, inner.clone(), Arc::default()),
-        OxiraPermissionHandler::new(view, inner.clone()),
+    TowerClientImpl::new(
+        TowerLifeSpanHandler::new(view, inner.clone()),
+        TowerLoadHandler::new(view, inner.clone()),
+        TowerDisplayHandler::new(view, inner.clone()),
+        TowerDownloadHandler::new(view, inner.clone()),
+        TowerRequestHandler::new(view, inner.clone()),
+        TowerFindHandler::new(view, inner.clone(), Arc::default()),
+        TowerContextMenuHandler::new(view, inner.clone(), Arc::default()),
+        TowerPermissionHandler::new(view, inner.clone()),
     )
 }

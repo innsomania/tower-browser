@@ -51,7 +51,7 @@ const fn item(
 }
 
 /// Selector of the Quit item; handled by [`Target`], not by AppKit.
-pub const QUIT_SELECTOR: &str = "oxiraQuit:";
+pub const QUIT_SELECTOR: &str = "towerQuit:";
 
 /// A menu: its title and its rows (`None` is a separator).
 pub struct Spec {
@@ -120,13 +120,13 @@ define_class!(
     /// Receives the Quit action and hands it to the callback given to [`install`].
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "OxiraMenuTarget"]
+    #[name = "TowerMenuTarget"]
     struct Target;
 
     unsafe impl NSObjectProtocol for Target {}
 
     impl Target {
-        #[unsafe(method(oxiraQuit:))]
+        #[unsafe(method(towerQuit:))]
         fn quit(&self, _sender: Option<&AnyObject>) {
             if let Some(callback) = QUIT.get() {
                 callback();
@@ -219,7 +219,7 @@ mod tests {
     use super::*;
 
     fn all() -> Vec<Item> {
-        specs("Oxira")
+        specs("Tower")
             .into_iter()
             .flat_map(|s| s.rows)
             .flatten()
@@ -228,22 +228,22 @@ mod tests {
 
     #[test]
     fn three_menus_in_order() {
-        let titles: Vec<String> = specs("Oxira").into_iter().map(|s| s.title).collect();
-        assert_eq!(titles, ["Oxira", "Edit", "Window"]);
+        let titles: Vec<String> = specs("Tower").into_iter().map(|s| s.title).collect();
+        assert_eq!(titles, ["Tower", "Edit", "Window"]);
     }
 
     #[test]
     fn app_name_is_used_in_titles() {
         let items = all();
-        assert!(items.iter().any(|i| i.title == "Quit Oxira"));
-        assert!(items.iter().any(|i| i.title == "Hide Oxira"));
-        assert!(items.iter().any(|i| i.title == "About Oxira"));
+        assert!(items.iter().any(|i| i.title == "Quit Tower"));
+        assert!(items.iter().any(|i| i.title == "Hide Tower"));
+        assert!(items.iter().any(|i| i.title == "About Tower"));
     }
 
     #[test]
     fn standard_shortcuts_are_present() {
         let find = |title: &str| all().into_iter().find(|i| i.title == title).unwrap();
-        assert_eq!(find("Hide Oxira").key, "h");
+        assert_eq!(find("Hide Tower").key, "h");
         assert_eq!(find("Hide Others").extra, Extra::Option);
         assert_eq!(find("Redo").extra, Extra::Shift);
         assert_eq!(find("Minimize").selector, "performMiniaturize:");

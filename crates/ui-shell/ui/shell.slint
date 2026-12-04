@@ -2594,7 +2594,9 @@ export component PopWindow inherits Window {
 }
 
 export component ShellWindow inherits Window {
-    title: "Oxira";
+    // Set from `engine_api::brand` by the Rust side.
+    in property <string> product-name;
+    title: root.product-name;
     preferred-width: 1100px;
     preferred-height: 760px;
     // Smallest browser window: 480 x 360 (mirrored by BROWSER_MIN_WIDTH / BROWSER_MIN_HEIGHT in

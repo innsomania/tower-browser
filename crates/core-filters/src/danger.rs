@@ -24,7 +24,7 @@ use url::Url;
 use crate::{FilterCache, FilterList, ListOutcome, valid_id};
 
 /// A host that is always reported dangerous (see the module docs).
-pub const TEST_DANGEROUS_HOST: &str = "dangerous.oxira.test";
+pub const TEST_DANGEROUS_HOST: &str = "dangerous.tower.test";
 
 /// A downloadable dangerous-site list (same shape as a filter list).
 pub type DangerSource = FilterList;

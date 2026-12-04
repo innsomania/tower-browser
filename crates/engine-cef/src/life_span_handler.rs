@@ -8,7 +8,7 @@ use engine_api::{EngineEvent, Url, ViewId};
 use crate::{Inner, lock};
 
 wrap_life_span_handler! {
-    pub struct OxiraLifeSpanHandler {
+    pub struct TowerLifeSpanHandler {
         view: ViewId,
         inner: Arc<Inner>,
     }
@@ -53,7 +53,7 @@ wrap_life_span_handler! {
             1
         }
 
-        /// Closing one tab must not close the Oxira window. Returning `false`
+        /// Closing one tab must not close the Tower window. Returning `false`
         /// would make CEF send `performClose:` to the browser's top-level
         /// parent window (the whole app). Returning `true` instead, and
         /// completing the close "by proceeding with window/view hierarchy

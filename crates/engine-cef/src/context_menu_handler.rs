@@ -58,7 +58,7 @@ fn edit_state(flags: u32) -> EditState {
 }
 
 wrap_context_menu_handler! {
-    pub struct OxiraContextMenuHandler {
+    pub struct TowerContextMenuHandler {
         view: ViewId,
         inner: Arc<Inner>,
         // The custom items of the menu that is open, by command id offset.
@@ -153,7 +153,7 @@ wrap_context_menu_handler! {
     }
 }
 
-impl OxiraContextMenuHandler {
+impl TowerContextMenuHandler {
     fn run(&self, action: &Action) {
         let view = self.view;
         match action {

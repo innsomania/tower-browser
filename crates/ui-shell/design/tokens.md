@@ -1,4 +1,4 @@
-# Oxira tasarım belirteçleri (D2)
+# Tower tasarım belirteçleri (D2)
 
 Kaynak: onaylı D1 mockup'ı (`.apex/tasks/D2/d1-approved.html`) ve `crates/ui-shell/design/mockups/*.html`. Bu dosyadaki her sayı mockup'ların CSS'indeki değerle aynıdır; her değer bir kez yazılır.
 

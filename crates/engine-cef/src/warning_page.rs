@@ -102,11 +102,12 @@ a:focus-visible{{outline:2px solid var(--fg);outline-offset:2px}}\
 </style></head><body><main>\
 <h1>Dangerous site blocked</h1>\
 <p class=\"host\">{host}</p>\
-<p class=\"why\">Oxira blocked this site because it is on a list of known phishing / harmful sites. \
+<p class=\"why\">{product} blocked this site because it is on a list of known phishing / harmful sites. \
 It may try to steal your passwords or other personal information.</p>\
 <a class=\"back\" href=\"about:blank\" onclick=\"if(history.length>1){{history.back();return false}}\">Go back</a>\
 <a class=\"go\" rel=\"noreferrer\" href=\"{href}\">Continue anyway</a>\
 </main></body></html>",
+        product = engine_api::brand::PRODUCT_NAME,
         host = escape(&host_of(blocked)),
         href = escape(blocked.as_str()),
     )

@@ -1202,6 +1202,7 @@ dependencies = [
 name = "core-downloads"
 version = "0.1.0"
 dependencies = [
+ "engine-api",
  "thiserror 2.0.21",
  "url",
  "xattr",
@@ -1308,6 +1309,7 @@ dependencies = [
 name = "core-profiles"
 version = "0.1.0"
 dependencies = [
+ "engine-api",
  "thiserror 2.0.21",
 ]
 
@@ -1347,6 +1349,7 @@ name = "core-update"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "engine-api",
  "proptest",
  "reqwest",
  "sha2",
@@ -3209,6 +3212,7 @@ version = "0.1.0"
 dependencies = [
  "core-update",
  "ed25519-dalek",
+ "engine-api",
  "plist",
  "reqwest",
  "sha2",
@@ -4304,16 +4308,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
-]
-
-[[package]]
-name = "oxira-cli"
-version = "0.1.0"
-dependencies = [
- "app-core",
- "core-profiles",
- "engine-mock",
- "tokio",
 ]
 
 [[package]]
@@ -6162,6 +6156,16 @@ dependencies = [
  "tokio",
  "tower-layer",
  "tower-service",
+]
+
+[[package]]
+name = "tower-cli"
+version = "0.1.0"
+dependencies = [
+ "app-core",
+ "core-profiles",
+ "engine-mock",
+ "tokio",
 ]
 
 [[package]]

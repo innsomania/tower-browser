@@ -117,24 +117,24 @@ pub async fn check_and_prepare(
     if let Err(err) = std::fs::remove_dir_all(&cache)
         && err.kind() != std::io::ErrorKind::NotFound
     {
-        eprintln!("oxira: update: cannot clear the cache: {err}");
+        eprintln!("tower: update: cannot clear the cache: {err}");
     }
     let result = installer::prepare(opts, &cache.join(PREPARED_DIR), &|_| {}).await;
     if let Err(err) = write_last_check(profile, now) {
-        eprintln!("oxira: update: cannot store the check time: {err}");
+        eprintln!("tower: update: cannot store the check time: {err}");
     }
     match result {
         Ok(prepared) => match prepared.validate() {
             Ok(()) => Some(prepared),
             Err(err) => {
-                eprintln!("oxira: update: prepared update refused: {err}");
+                eprintln!("tower: update: prepared update refused: {err}");
                 let _ = std::fs::remove_dir_all(&cache);
                 None
             }
         },
         Err(InstallError::NotNewer { .. }) => None,
         Err(err) => {
-            eprintln!("oxira: update check failed: {err}");
+            eprintln!("tower: update check failed: {err}");
             None
         }
     }
@@ -150,12 +150,12 @@ pub async fn spawn_check(
 ) -> Option<PreparedUpdate> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let spawned = std::thread::Builder::new()
-        .name("oxira-update".into())
+        .name("tower-update".into())
         .spawn(move || {
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|err| eprintln!("oxira: update: no runtime: {err}"))
+                .map_err(|err| eprintln!("tower: update: no runtime: {err}"))
                 .ok()
                 .and_then(|rt| {
                     rt.block_on(check_and_prepare(&profile, auto_check, false, now, &opts))
@@ -277,21 +277,21 @@ mod tests {
 
     #[test]
     fn running_bundle_rules() {
-        let exe = Path::new("/Applications/Oxira.app/Contents/MacOS/oxira");
+        let exe = Path::new("/Applications/Tower.app/Contents/MacOS/tower");
         assert_eq!(
             running_bundle(exe),
-            Some(PathBuf::from("/Applications/Oxira.app"))
+            Some(PathBuf::from("/Applications/Tower.app"))
         );
         assert_eq!(running_bundle(Path::new("/x/target/debug/ui-shell")), None);
         assert_eq!(
-            running_bundle(Path::new("/Applications/Other.app/Contents/MacOS/oxira")),
+            running_bundle(Path::new("/Applications/Other.app/Contents/MacOS/tower")),
             None
         );
         assert_eq!(
-            running_bundle(Path::new("/Applications/Oxira.app/Contents/Helpers/oxira")),
+            running_bundle(Path::new("/Applications/Tower.app/Contents/Helpers/tower")),
             None
         );
-        assert_eq!(running_bundle(Path::new("oxira")), None);
+        assert_eq!(running_bundle(Path::new("tower")), None);
     }
 
     #[test]
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(prepared.version, Version::new(2, 0, 0));
     }
 
-    /// A fake installed bundle `<dir>/Oxira.app` and a prepared update for it.
+    /// A fake installed bundle `<dir>/Tower.app` and a prepared update for it.
     async fn installed_and_prepared(t: &TempDir) -> (PathBuf, PreparedUpdate) {
         let dest = t.path().join("apps");
         let bundle = dest.join(APP_BUNDLE_NAME);
@@ -487,7 +487,7 @@ mod tests {
         let p = PreparedUpdate::new(
             Version::new(3, 0, 0),
             PathBuf::from("/nope"),
-            PathBuf::from("/nope/Oxira.app"),
+            PathBuf::from("/nope/Tower.app"),
         );
         set_pending(p);
         assert_eq!(pending_version(), Some(Version::new(3, 0, 0)));

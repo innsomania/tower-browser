@@ -17,7 +17,7 @@ impl TempDir {
     pub fn new() -> Self {
         static N: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "oxira-installer-test-{}-{}",
+            "tower-installer-test-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
@@ -80,7 +80,7 @@ pub async fn serve(version: &str, packages: Vec<Package>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut routes: HashMap<String, Vec<u8>> = HashMap::new();
-    let mut manifest = format!("oxira-update 1\nchannel stable\nversion {version}\n");
+    let mut manifest = format!("tower-update 1\nchannel stable\nversion {version}\n");
     for p in &packages {
         let hash: [u8; 32] = p
             .advertised

@@ -460,6 +460,8 @@ component Note inherits Text {
 }
 
 export component SettingsWindow inherits Window {
+    // Set from `engine_api::brand` by the Rust side.
+    in property <string> product-name;
     title: "";
     no-frame: true;
     // The glass under the panel is native; the native host also sizes the window
@@ -899,7 +901,7 @@ export component SettingsWindow inherits Window {
                         // ---- Resource mode
                         if root.shown == 4 : VerticalLayout {
                             spacing: 14px;
-                            Note { text: "How hard Oxira works to keep memory use down by freezing and discarding tabs you are not using."; }
+                            Note { text: "How hard " + root.product-name + " works to keep memory use down by freezing and discarding tabs you are not using."; }
                             ChoiceCards {
                                 choices: root.resource-choices;
                                 stacked: root.narrow;

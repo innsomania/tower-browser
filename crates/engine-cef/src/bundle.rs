@@ -1,29 +1,30 @@
-//! Builds the macOS app bundle CEF needs: `Oxira.app` with the framework in
+//! Builds the macOS app bundle CEF needs: `Tower.app` with the framework in
 //! `Contents/Frameworks` and the helper apps next to it (CEF's own
 //! `build_util`). The framework is copied from the folder named by
 //! [`location::CEF_DIR_ENV`](crate::location::CEF_DIR_ENV) when set, else from `CEF_PATH`.
-//! The app icon comes from `resources/mac/Oxira.icns`.
+//! The app icon comes from `resources/mac/Tower.icns`.
 //!
 //! The main app's `Info.plist` also gets the location usage texts (CEF's
 //! bundler sets the camera and microphone ones only); without them macOS
 //! refuses location to the app, so a site's location permission could never work.
 //! It also gets `CFBundleURLTypes` for the `http` and `https` schemes (one entry, role
-//! Viewer): without it macOS does not list Oxira as a browser, so it could neither be made the
+//! Viewer): without it macOS does not list Tower as a browser, so it could neither be made the
 //! default browser nor open links clicked in other apps. The step is idempotent.
 //! `CFBundleDocumentTypes` (HTML files) is not added.
 
 use std::path::{Path, PathBuf};
 
 use cef::build_util::mac::{BundleInfo, bundle};
+use engine_api::brand;
 
 /// Name of the app and of its main program.
-pub const APP_NAME: &str = "Oxira";
+pub const APP_NAME: &str = brand::PRODUCT_NAME;
 
 /// File name of the helper program inside `stage`.
-pub const HELPER_FILE: &str = "oxira-helper";
+pub const HELPER_FILE: &str = "tower-helper";
 
-/// Creates `<out>/Oxira.app`. `stage` must hold the main program as `Oxira`
-/// and the helper program as `oxira-helper`.
+/// Creates `<out>/Tower.app`. `stage` must hold the main program as `Tower`
+/// and the helper program as `tower-helper`.
 ///
 /// # Errors
 /// A message when a file is missing or the bundle cannot be written.
@@ -40,7 +41,7 @@ pub fn build(stage: &Path, out: &Path) -> Result<PathBuf, String> {
     }
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let version = semver::Version::new(0, 1, 0);
-    let info = BundleInfo::new(APP_NAME, "app.oxira.browser", APP_NAME, "English", version);
+    let info = BundleInfo::new(APP_NAME, brand::BUNDLE_ID, APP_NAME, "English", version);
     let resources = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
     let app =
         bundle(out, stage, APP_NAME, HELPER_FILE, resources, info).map_err(|e| e.to_string())?;
@@ -51,7 +52,10 @@ pub fn build(stage: &Path, out: &Path) -> Result<PathBuf, String> {
 }
 
 /// The text macOS shows when the app asks for the location.
-const LOCATION_TEXT: &str = "Oxira uses your location only when a website you allow asks for it.";
+const LOCATION_TEXT: &str = concat!(
+    engine_api::product_name!(),
+    " uses your location only when a website you allow asks for it."
+);
 
 /// Adds `NSLocationWhenInUseUsageDescription` and `NSLocationUsageDescription`
 /// to the `Info.plist` at `path`, keeping every other key (and a location text
@@ -82,7 +86,7 @@ pub fn add_location_usage(path: &Path) -> Result<(), String> {
 /// The `CFBundleURLName` of the entry [`add_url_types`] writes.
 const URL_NAME: &str = "Web site URL";
 
-/// The schemes Oxira opens as a browser.
+/// The schemes Tower opens as a browser.
 const URL_SCHEMES: [&str; 2] = ["http", "https"];
 
 /// Adds `CFBundleURLTypes` with one entry (`CFBundleURLName` "Web site URL",
@@ -147,7 +151,7 @@ mod tests {
 
     fn temp_plist(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("oxira-bundle-test-{}-{name}", std::process::id()));
+            std::env::temp_dir().join(format!("tower-bundle-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("Info.plist")
     }
@@ -156,7 +160,7 @@ mod tests {
     fn the_location_keys_are_added_and_the_others_kept() {
         let path = temp_plist("add");
         let mut dict = plist::Dictionary::new();
-        dict.insert("CFBundleName".into(), plist::Value::String("Oxira".into()));
+        dict.insert("CFBundleName".into(), plist::Value::String("Tower".into()));
         dict.insert(
             "NSCameraUsageDescription".into(),
             plist::Value::String("camera text".into()),
@@ -177,7 +181,7 @@ mod tests {
         }
         assert_eq!(
             dict.get("CFBundleName").and_then(|v| v.as_string()),
-            Some("Oxira")
+            Some("Tower")
         );
         assert_eq!(
             dict.get("NSCameraUsageDescription")
@@ -211,14 +215,14 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_an_error() {
-        assert!(add_location_usage(Path::new("/nonexistent/oxira/Info.plist")).is_err());
+        assert!(add_location_usage(Path::new("/nonexistent/tower/Info.plist")).is_err());
     }
 
     #[test]
     fn the_url_types_list_http_and_https_and_keep_the_other_keys() {
         let path = temp_plist("urltypes");
         let mut dict = plist::Dictionary::new();
-        dict.insert("CFBundleName".into(), plist::Value::String("Oxira".into()));
+        dict.insert("CFBundleName".into(), plist::Value::String("Tower".into()));
         plist::Value::Dictionary(dict).to_file_xml(&path).unwrap();
         add_location_usage(&path).unwrap();
         add_url_types(&path).unwrap();
@@ -247,7 +251,7 @@ mod tests {
         assert_eq!(schemes, ["http", "https"]);
         assert_eq!(
             dict.get("CFBundleName").and_then(|v| v.as_string()),
-            Some("Oxira")
+            Some("Tower")
         );
         assert!(dict.contains_key("NSLocationUsageDescription"));
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
@@ -259,7 +263,7 @@ mod tests {
         let mut other = plist::Dictionary::new();
         other.insert(
             "CFBundleURLSchemes".into(),
-            plist::Value::Array(vec![plist::Value::String("oxira".into())]),
+            plist::Value::Array(vec![plist::Value::String("tower".into())]),
         );
         let mut dict = plist::Dictionary::new();
         dict.insert(

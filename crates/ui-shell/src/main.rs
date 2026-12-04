@@ -1,6 +1,6 @@
 //! The browser window on app-core. By default the mock engine (no real pages);
 //! built with `--features cef` it uses the real CEF engine and shows pages in
-//! the window's page area (`scripts/run-cef.sh`). Profile flags as in `oxira-cli`: `--profile-name`,
+//! the window's page area (`scripts/run-cef.sh`). Profile flags as in `tower-cli`: `--profile-name`,
 //! `--private`, `--profiles-root`. `--wake-tabs` (test option) activates every
 //! restored tab once, about 1 s apart, then the tab that was active. `--mock-keychain` (test
 //! option, CEF build) gives the engine Chromium's mock keychain: no real keychain access and no
@@ -86,7 +86,7 @@
 //! Downloads, Appearance, Import, Default browser; the component's sidebar needs 640 px); smallest browser window:
 //! 480 x 360. It always works on the normal
 //! profile, also when opened from a private or protected window, stores every change at once, and reads and
-//! writes only on the core thread. "Make Oxira the default browser" asks macOS (its own dialog); an unbundled
+//! writes only on the core thread. "Make Tower the default browser" asks macOS (its own dialog); an unbundled
 //! development run shows the button disabled.
 //!
 //! The right pill's dots button opens the menu in the same overlay window (`PopMode::Menu`), with the actions the app
@@ -94,7 +94,7 @@
 //! History, Downloads, Bookmarks, Privacy and blocking (the shield popover) | Find…, Print… | All settings…, "Import from
 //! <Browser>" for each browser found on this Mac (Chrome, Edge, Brave, Arc, Vivaldi, Safari, Firefox: bookmarks and
 //! history), "Import passwords from CSV file…" (a native `NSOpenPanel`, `chrome_native::pick_csv_file`) and Developer
-//! tools | Quit Oxira (the same way as closing the last window: the session is saved and the core joined, see
+//! tools | Quit Tower (the same way as closing the last window: the session is saved and the core joined, see
 //! `quit_app`). A pick closes the menu first, then runs the action (a panel replaces the menu: one panel at a time).
 //! Rows the window or tab cannot do are dimmed and inert, by the rule their shortcut has (`panels::menu_rows`: Find,
 //! Print, Privacy and Developer tools need a tab, Developer tools not in a protected window, the imports not in a
@@ -152,7 +152,7 @@
 //! thread looks hourly whether the `update.auto_check` setting is on and a daily check is due; the check runs
 //! on its own thread (`updater::spawn_check`), downloads a newer signed version into
 //! `<profile>/update-cache`, and then every window shows the "Restart to update" notice (a window opened
-//! later shows it too). "Restart" installs it on a worker thread over the running `Oxira.app` (rollback on
+//! later shows it too). "Restart" installs it on a worker thread over the running `Tower.app` (rollback on
 //! failure), then quits the normal way (session saved); after the core and the engine have stopped, `main`
 //! starts the new app with `/usr/bin/open -n`. An unbundled development run only logs and hides the notice.
 //! The server address and the trusted keys are still placeholders, so a real check fails (logged, never
@@ -178,7 +178,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, Timer, TimerMode};
 use ui_shell::CHROME_HEIGHT;
 use ui_shell::bridge::{Bridge, CommandSender, Event};
-use ui_shell::launch::{Options, USAGE};
+use ui_shell::launch::{Options, Selection, USAGE};
 use ui_shell::panels;
 use ui_shell::settings_logic;
 use ui_shell::settings_ui::{self, SettingsUi};
@@ -386,15 +386,15 @@ static RELAUNCH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None)
 /// engine has stopped. Without a bundle (development run) or a prepared update it only logs.
 fn restart_update() {
     let Some(bundle) = updater::current_bundle() else {
-        eprintln!("oxira: update: not running from an app bundle; nothing installed");
+        eprintln!("tower: update: not running from an app bundle; nothing installed");
         return;
     };
     let Some(prepared) = updater::take_pending() else {
-        eprintln!("oxira: update: nothing is prepared");
+        eprintln!("tower: update: nothing is prepared");
         return;
     };
     let spawned = std::thread::Builder::new()
-        .name("oxira-update-apply".into())
+        .name("tower-update-apply".into())
         .spawn(move || {
             let relaunch = |bundle: &std::path::Path| {
                 if let Ok(mut slot) = RELAUNCH.lock() {
@@ -405,11 +405,11 @@ fn restart_update() {
                 updater::RestartOutcome::Relaunched => {
                     let _ = slint::invoke_from_event_loop(quit_app);
                 }
-                other => eprintln!("oxira: update not installed: {other:?}"),
+                other => eprintln!("tower: update not installed: {other:?}"),
             }
         });
     if let Err(err) = spawned {
-        eprintln!("oxira: update: cannot start the install: {err}");
+        eprintln!("tower: update: cannot start the install: {err}");
     }
 }
 
@@ -501,7 +501,7 @@ fn start_core(
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let update_dir = data_dir.clone();
     let thread = std::thread::Builder::new()
-        .name("oxira-core".into())
+        .name("tower-core".into())
         .spawn(move || {
             runtime.block_on(async move {
                 let mut config = BrowserConfig::new(data_dir).with_key_store(key_store);
@@ -526,7 +526,7 @@ fn start_core(
                     // First smoke run on this profile: leave something to restore.
                     for url in ["https://example.com/", "https://rust-lang.org/"] {
                         if let Err(err) = handle.open_tab(url, true).await {
-                            eprintln!("oxira: {err}");
+                            eprintln!("tower: {err}");
                         }
                     }
                 }
@@ -609,7 +609,7 @@ fn start_core(
                 )));
                 // Serve the windows' commands until the UI sends quit on close.
                 if let Err(err) = bridge.wait().await {
-                    eprintln!("oxira: saving session failed: {err}");
+                    eprintln!("tower: saving session failed: {err}");
                 }
             });
         })
@@ -648,15 +648,19 @@ fn main() -> ExitCode {
     let options = match Options::parse(&args) {
         Ok(options) => options,
         Err(message) => {
-            eprintln!("oxira: {message}\n{USAGE}");
+            eprintln!("tower: {message}\n{USAGE}");
             return ExitCode::from(2);
         }
     };
+    // Data from before the product rename moves before the profile registry is opened.
+    if options.root.is_none() && options.selection != Selection::Private {
+        core_profiles::migrate_default_root();
+    }
     // The guard keeps a private profile alive until the end of main.
     let (data_dir, _private_guard) = match options.data_dir() {
         Ok(found) => found,
         Err(message) => {
-            eprintln!("oxira: {message}");
+            eprintln!("tower: {message}");
             return ExitCode::from(2);
         }
     };
@@ -666,12 +670,12 @@ fn main() -> ExitCode {
     if let Some(bundle) = relaunch
         && let Err(err) = updater::launch_new_instance(&bundle)
     {
-        eprintln!("oxira: update installed, but the new app did not start: {err}");
+        eprintln!("tower: update installed, but the new app did not start: {err}");
     }
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("oxira: {err}");
+            eprintln!("tower: {err}");
             ExitCode::FAILURE
         }
     }
@@ -989,7 +993,7 @@ fn open_settings(window: WindowId, section: Option<settings_logic::Section>, tog
             let ui = match SettingsUi::new(hooks, env.appearance.get()) {
                 Ok(ui) => ui,
                 Err(err) => {
-                    eprintln!("oxira: opening the settings panel failed: {err}");
+                    eprintln!("tower: opening the settings panel failed: {err}");
                     return;
                 }
             };
@@ -1006,7 +1010,7 @@ fn open_settings(window: WindowId, section: Option<settings_logic::Section>, tog
             .set_position(slint::PhysicalPosition::new(-30_000, -30_000));
     }
     if let Err(err) = ui.open(section) {
-        eprintln!("oxira: showing the settings panel failed: {err}");
+        eprintln!("tower: showing the settings panel failed: {err}");
         SETTINGS_IN.with(|s| s.set(None));
         return;
     }
@@ -1288,7 +1292,7 @@ fn on_event(event: Event) {
     match event {
         Event::WindowOpened { window, private } => {
             if let Err(err) = open_window(window, private) {
-                eprintln!("oxira: opening a window failed: {err}");
+                eprintln!("tower: opening a window failed: {err}");
             }
         }
         Event::Updates { window, updates } => {
@@ -1559,7 +1563,7 @@ fn wire_fullscreen(shell: &Rc<Shell>, key: chrome_native::WindowKey) {
     );
 }
 
-/// "Quit Oxira" in the dots menu: ends the app the way closing the last window does. Every window
+/// "Quit Tower" in the dots menu: ends the app the way closing the last window does. Every window
 /// is marked as closing and hidden (with its panels, the settings panel included), then the event loop
 /// stops; `run_with_core` then quits and joins the core, which saves the session, exactly as after
 /// the last window's red button. No `CloseWindow` goes to the core, so no window leaves the saved

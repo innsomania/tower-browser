@@ -7,7 +7,7 @@
 //! warning (cache directory `danger`, see [`danger::default_danger_sources`]).
 //! Both use the same client and cache code, so the rules below hold for both.
 //! Requests carry no user data: no cookies, no referer, no query parameters, a
-//! fixed `User-Agent` of `Oxira-FilterUpdater` (no version, OS or ID). Only
+//! fixed `User-Agent` of `Tower-FilterUpdater` (no version, OS or ID). Only
 //! `GET` is used, with the `If-None-Match` / `If-Modified-Since` headers when a
 //! cached copy exists. Nothing is logged or sent anywhere else.
 //!
@@ -46,7 +46,7 @@ pub use danger::{
 };
 
 /// Fixed `User-Agent` sent with every request.
-const USER_AGENT: &str = "Oxira-FilterUpdater";
+const USER_AGENT: &str = concat!(engine_api::product_name!(), "-FilterUpdater");
 /// A list fetched less than this long ago is not fetched again unless forced.
 const UPDATE_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 /// Hard cap on a downloaded list body.

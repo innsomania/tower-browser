@@ -70,7 +70,7 @@ wrap_cookie_access_filter! {
 // without asking; any other view hands camera, microphone, location and
 // notification requests to the app and denies everything else.
 wrap_permission_handler! {
-    pub struct OxiraPermissionHandler {
+    pub struct TowerPermissionHandler {
         view: ViewId,
         inner: Arc<Inner>,
     }

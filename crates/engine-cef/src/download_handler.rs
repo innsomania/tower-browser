@@ -199,7 +199,7 @@ fn string_of(s: &cef::CefStringUserfree) -> String {
 }
 
 wrap_download_handler! {
-    pub struct OxiraDownloadHandler {
+    pub struct TowerDownloadHandler {
         view: ViewId,
         inner: Arc<Inner>,
     }
@@ -293,7 +293,7 @@ wrap_download_handler! {
     }
 }
 
-impl OxiraDownloadHandler {
+impl TowerDownloadHandler {
     /// Emits `DownloadRequested` for a new entry.
     fn announce(&self, id: u64, item: &DownloadItem, suggested: Option<&CefString>) {
         let url = Url::parse(&string_of(&item.url()))

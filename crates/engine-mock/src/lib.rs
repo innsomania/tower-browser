@@ -1164,7 +1164,7 @@ mod tests {
             static N: AtomicU64 = AtomicU64::new(0);
             let n = N.fetch_add(1, Ordering::Relaxed);
             let dir =
-                std::env::temp_dir().join(format!("oxira-mock-dl-{}-{n}", std::process::id()));
+                std::env::temp_dir().join(format!("tower-mock-dl-{}-{n}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }

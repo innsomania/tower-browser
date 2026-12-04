@@ -1,4 +1,4 @@
-//! Async actor that owns the Oxira core: tab manager, storage and the engine.
+//! Async actor that owns the Tower core: tab manager, storage and the engine.
 //!
 //! [`Browser::start`] spawns one task that alone owns the [`TabManager`], the
 //! [`Storage`] and the engine. Callers talk to it through the cloneable
@@ -81,6 +81,7 @@ mod actor;
 mod history;
 mod input;
 mod privacy;
+mod profile_db;
 mod search;
 mod settings;
 mod suggest;
@@ -194,7 +195,7 @@ pub enum AppError {
 /// Startup configuration.
 #[derive(Clone)]
 pub struct BrowserConfig {
-    /// Directory holding the profile (`oxira.db` lives here).
+    /// Directory holding the profile (`tower.db` lives here).
     pub profile_dir: PathBuf,
     /// URL of the tab opened when there is no saved session.
     pub home_url: Url,
@@ -222,7 +223,7 @@ pub struct BrowserConfig {
     pub filter_resources: FilterList,
     /// Dangerous-site lists kept up to date in `<profile>/danger` (default: the open
     /// Phishing.Database list). Refreshed together with the filter lists; empty
-    /// means only the built-in test site (`dangerous.oxira.test`) is blocked.
+    /// means only the built-in test site (`dangerous.tower.test`) is blocked.
     pub danger_sources: Vec<DangerSource>,
     /// Start one background `update_filters(false)` after startup (default `true`; the
     /// 24 h skip in the filter cache keeps it cheap). Startup itself never waits for the
@@ -564,7 +565,11 @@ impl Browser {
         config: BrowserConfig,
         engine_factory: impl FnOnce(Arc<dyn EventSink>) -> Arc<dyn BrowserEngine>,
     ) -> Result<(BrowserHandle, StartReport), AppError> {
-        let (storage, open) = core_storage::Storage::open(&config.profile_dir.join("oxira.db"))?;
+        // A database from before the product rename gets its new name first. On
+        // failure nothing is opened, so no empty database can take its place.
+        let database =
+            profile_db::prepare(&config.profile_dir).map_err(core_storage::StorageError::Io)?;
+        let (storage, open) = core_storage::Storage::open(&database)?;
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let engine = engine_factory(Arc::new(ChannelSink { tx: ev_tx }));
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
