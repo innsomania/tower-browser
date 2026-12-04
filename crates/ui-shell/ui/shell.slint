@@ -858,10 +858,15 @@ export component PopWindow inherits Window {
     in property <bool> launchpad-sponsored: true;
     in property <string> launchpad-placeholder;
     in-out property <bool> launchpad-menu-open: false;
-    property <float> launchpad-t: root.mode == 9 ? 1.0 : 0.0;
+    // Set by the host a moment AFTER the native window is shown (and cleared on close), so the
+    // fade/scale always starts from 0 on a rendered frame, on every open, not only the first.
+    in property <bool> launchpad-in: false;
+    property <float> launchpad-t: (root.mode == 9 && root.launchpad-in) ? 1.0 : 0.0;
     animate launchpad-t {
-        duration: Theme.search-ms;
-        easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+        duration: Theme.launchpad-ms;
+        // A softer ease-out than the other panels: the strong curve finished 86 % of the move in
+        // the first 70 ms, which reads as no animation.
+        easing: cubic-bezier(0.22, 0.61, 0.36, 1);
     }
     in-out property <string> query;
     // 0 nothing, 1 choosing the range, 2 asking to confirm it.

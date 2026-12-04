@@ -28,6 +28,9 @@ slint::include_modules!();
 /// further right.
 pub const PRIVATE_MARKER_SPACE: f64 = 76.0;
 
+/// How long after the native show the Launchpad's fade/scale-in is started.
+const LAUNCHPAD_IN_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// The Launchpad's search sequence numbers start this far above the window's base
 /// (see [`Panel::with_seq_base`]): the address field's panel counts up from the
 /// base and never gets near it, so the worker's answers are never taken by the
@@ -250,6 +253,7 @@ impl Pop {
         self.reset_search();
         if let Some(window) = self.window.upgrade() {
             window.set_query(SharedString::default());
+            window.set_launchpad_in(false);
             window.set_clear_step(0);
             window.set_search_query(SharedString::default());
         }
@@ -273,6 +277,16 @@ impl Pop {
             }
         }
         self.set_main_open(true);
+        if mode == PopMode::Launchpad {
+            // The pop window is shown natively inside `render` above, so the fade/scale-in
+            // starts one tick later, from 0 (the flag is cleared at the start of `open` and on `close`).
+            let weak = self.window.clone();
+            slint::Timer::single_shot(LAUNCHPAD_IN_DELAY, move || {
+                if let Some(window) = weak.upgrade() {
+                    window.set_launchpad_in(true);
+                }
+            });
+        }
     }
 
     /// Forgets the Launchpad's search text and rows; answers for the old text are dropped.
@@ -397,6 +411,9 @@ impl Pop {
         };
         if !was_open {
             return;
+        }
+        if let Some(window) = self.window.upgrade() {
+            window.set_launchpad_in(false);
         }
         self.set_main_open(false);
         if let Some(host) = self.host.borrow().as_ref() {
