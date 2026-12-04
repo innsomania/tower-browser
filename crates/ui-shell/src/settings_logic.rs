@@ -121,6 +121,175 @@ pub fn section_to_show(current: i32, requested: Option<Section>) -> i32 {
     i32::try_from(section.index()).unwrap_or(0)
 }
 
+// -------------------------------------------------------- settings search
+
+/// One setting row the panel's search can find (also what a search hit is).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchEntry {
+    /// The section that shows the row.
+    pub section: Section,
+    /// The row's title.
+    pub label: &'static str,
+    /// The row's description (empty when it has none).
+    pub help: &'static str,
+}
+
+const fn entry(section: Section, label: &'static str, help: &'static str) -> SearchEntry {
+    SearchEntry {
+        section,
+        label,
+        help,
+    }
+}
+
+const fn resource_entry(i: usize) -> SearchEntry {
+    entry(
+        Section::Resources,
+        RESOURCE_CHOICES[i].title,
+        RESOURCE_CHOICES[i].detail,
+    )
+}
+
+/// Every setting row, in [`SECTIONS`] order and then row order. It must list the same labels as
+/// the section bodies in `ui/settings.slint`: change both together. Rows built from user data
+/// (site exceptions, remembered decisions, saved logins, browsers to import from) are not listed.
+pub const SEARCH_INDEX: &[SearchEntry] = &[
+    entry(
+        Section::General,
+        "Search engine",
+        "The address bar and the Launchpad search use it.",
+    ),
+    entry(
+        Section::General,
+        "Custom search engine",
+        "Use {} where the search text goes, for example https://example.com/search?q={}",
+    ),
+    entry(
+        Section::General,
+        "Search suggestions",
+        "Ask the search engine for suggestions while you type in the address bar.",
+    ),
+    entry(
+        Section::General,
+        "Check for updates automatically",
+        "Looks for a new signed version about once a day. Nothing about you is sent.",
+    ),
+    entry(
+        Section::Privacy,
+        "Default privacy mode",
+        "Strict also blocks third-party requests. Balanced blocks ads and trackers. Off blocks nothing.",
+    ),
+    entry(
+        Section::Privacy,
+        "Sponsored shortcuts",
+        "A few tiles labelled Sponsored at the end of the new tab panel's shortcuts. Nothing is tracked or sent; never shown in private or protected windows.",
+    ),
+    entry(Section::Privacy, "Site exceptions", ""),
+    entry(
+        Section::Privacy,
+        "Add a site",
+        "The mode applies to the site and its subdomains.",
+    ),
+    entry(
+        Section::SitePermissions,
+        "Site permissions",
+        "Sites you allowed or blocked to use the camera, the microphone, your location or notifications. Reset a decision and the site asks again.",
+    ),
+    entry(
+        Section::Passwords,
+        "Saved logins",
+        "Passwords are never shown here.",
+    ),
+    resource_entry(0),
+    resource_entry(1),
+    resource_entry(2),
+    resource_entry(3),
+    entry(
+        Section::Resources,
+        "Custom limits",
+        "Memory limit in MB and discard time can stay empty (no limit, never). Times are in seconds.",
+    ),
+    entry(Section::Downloads, "Downloads folder", ""),
+    entry(Section::Appearance, "Theme", ""),
+    entry(
+        Section::Appearance,
+        "Light or dark",
+        "Auto follows the system.",
+    ),
+    entry(
+        Section::Appearance,
+        "Accent color",
+        "Used for the highlighted controls.",
+    ),
+    entry(
+        Section::Appearance,
+        "Animated background",
+        "The top bar's light blobs drift slowly. It stops by itself with Reduce Motion, Low Power Mode and while the window is hidden.",
+    ),
+    entry(
+        Section::Import,
+        "Import",
+        "Bring bookmarks and history from another browser on this Mac, or passwords from a CSV file.",
+    ),
+    entry(
+        Section::Import,
+        crate::panels::MENU_CSV_LABEL,
+        "Passwords from a CSV file exported by another browser",
+    ),
+    entry(Section::DefaultBrowser, "Default browser", ""),
+];
+
+/// `text` lowercased with Latin and Turkish accents removed (ı, İ and I all become i).
+fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| match c {
+            'İ' => 'i'.to_lowercase(),
+            other => other.to_lowercase(),
+        })
+        // Combining marks of decomposed text.
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+            'ç' | 'ć' | 'č' => 'c',
+            'ď' | 'đ' => 'd',
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => 'e',
+            'ğ' => 'g',
+            'ì' | 'í' | 'î' | 'ï' | 'ī' | 'į' | 'ı' => 'i',
+            'ł' => 'l',
+            'ñ' | 'ń' | 'ň' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' => 'o',
+            'ř' => 'r',
+            'ś' | 'ş' | 'š' => 's',
+            'ţ' | 'ť' => 't',
+            'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' | 'ų' => 'u',
+            'ý' | 'ÿ' => 'y',
+            'ź' | 'ż' | 'ž' => 'z',
+            other => other,
+        })
+        .collect()
+}
+
+/// Whether `query` searches at all (it is more than spaces).
+#[must_use]
+pub fn is_search(query: &str) -> bool {
+    !query.trim().is_empty()
+}
+
+/// The rows of [`SEARCH_INDEX`] whose label or description contains `query`, ignoring case,
+/// accents and surrounding spaces; nothing for a query that is not a search ([`is_search`]).
+#[must_use]
+pub fn search_settings(query: &str) -> Vec<SearchEntry> {
+    if !is_search(query) {
+        return Vec::new();
+    }
+    let needle = fold(query.trim());
+    SEARCH_INDEX
+        .iter()
+        .filter(|e| fold(e.label).contains(&needle) || fold(e.help).contains(&needle))
+        .copied()
+        .collect()
+}
+
 // ----------------------------------------------------------------- search
 
 /// The id of the "Custom…" entry in the search engine list.
@@ -580,6 +749,65 @@ pub fn default_browser_result(result: &Result<(), String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn labels(query: &str) -> Vec<&'static str> {
+        search_settings(query).iter().map(|h| h.label).collect()
+    }
+
+    #[test]
+    fn settings_search_matches_labels_and_help_across_sections() {
+        let hits = search_settings("  search ");
+        assert_eq!(hits[0].label, "Search engine");
+        assert!(hits.iter().any(|h| h.label == "Search suggestions"));
+        let hits = search_settings("passwords");
+        let sections: Vec<Section> = hits.iter().map(|h| h.section).collect();
+        assert!(sections.contains(&Section::Passwords));
+        assert!(sections.contains(&Section::Import));
+        // Hits keep the section order.
+        assert!(sections.windows(2).all(|w| w[0].index() <= w[1].index()));
+    }
+
+    #[test]
+    fn settings_search_ignores_case_and_accents() {
+        assert_eq!(fold("GIZLILIK"), fold("gizlilik"));
+        assert_eq!(fold("GİZLİLİK"), "gizlilik");
+        assert_eq!(fold("gızlılık"), "gizlilik");
+        assert_eq!(fold("İndir"), "indir");
+        assert_eq!(fold("Şğüöçé e\u{301}"), "sguoce e");
+        assert_eq!(labels("ACCENT"), labels("accent"));
+        assert_eq!(labels("áccént"), labels("accent"));
+        assert!(labels("THÈME").contains(&"Theme"));
+        assert!(labels("DOWNLOADS FOLDER").contains(&"Downloads folder"));
+    }
+
+    #[test]
+    fn settings_search_of_nothing_is_no_search() {
+        for query in ["", "   ", "\t"] {
+            assert!(!is_search(query));
+            assert!(search_settings(query).is_empty());
+        }
+    }
+
+    #[test]
+    fn settings_search_without_a_hit_is_empty() {
+        assert!(is_search("zzzz"));
+        assert!(search_settings("zzzz").is_empty());
+    }
+
+    #[test]
+    fn settings_search_index_covers_every_section_in_order() {
+        for section in SECTIONS {
+            assert!(
+                SEARCH_INDEX.iter().any(|e| e.section == section),
+                "{section:?}"
+            );
+        }
+        assert!(
+            SEARCH_INDEX
+                .windows(2)
+                .all(|w| w[0].section.index() <= w[1].section.index())
+        );
+    }
 
     fn rule(host: &str, mode: &str) -> SiteRule {
         SiteRule {

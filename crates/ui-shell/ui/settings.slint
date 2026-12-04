@@ -1,7 +1,7 @@
 // The settings panel, docked on the right of a browser window (native host: `settings_install` in
 // src/chrome_native.rs). Design (design/mockups/settings.html, D2): a sidebar with the sections on
 // the left and cards on the right (rows of "label + description, control"). Below 640 px the sidebar turns
-// into one section picker on top (the rule is `layout_for` in src/settings_logic.rs). The window
+// into one section picker in the header (the rule is `layout_for` in src/settings_logic.rs). The window
 // holds no logic: src/settings_ui.rs fills the properties from the core's answers and turns the
 // callbacks into requests. Colors and motion come from `Theme` (set from src/theme.rs); with
 // Reduce Motion nothing animates.
@@ -200,6 +200,7 @@ component Field inherits Rectangle {
     in property <string> placeholder;
     in property <bool> mono: false;
     callback accepted();
+    callback edited();
     height: 30px;
     min-width: 90px;
     border-radius: 8px;
@@ -227,6 +228,7 @@ component Field inherits Rectangle {
         font-family: root.mono ? "Menlo" : "";
         selection-background-color: Theme.accent-ring;
         accepted => { root.accepted(); }
+        edited => { root.edited(); }
     }
     if root.text == "" : Text {
         text: root.placeholder;
@@ -432,7 +434,7 @@ export component SettingsWindow inherits Window {
     preferred-height: 600px;
     forward-focus: keys;
 
-    // The ✕ button, Esc and ⌘, close the panel.
+    // The ✕ button, Esc and ⌘, close the panel (with text in the search field, Esc clears it first).
     callback close-requested();
     public function take-keyboard() {
         keys.focus();
@@ -442,6 +444,17 @@ export component SettingsWindow inherits Window {
     in property <[ChoiceItem]> section-choices;
     in property <string> section-label;
     in-out property <int> section: 0;
+    // The search field. While `searching` (set from Rust), `search-rows` replace the section:
+    // `id` is the section's index, `title` the setting, `subtitle` the section's name.
+    in-out property <string> search;
+    in property <bool> searching;
+    in property <[RowItem]> search-rows;
+    callback search-edited();
+    public function scroll-to-top() {
+        content.content-y = 0px;
+    }
+    // The section whose body is shown; none while searching.
+    property <int> shown: root.searching ? -1 : root.section;
     // The text of the last failed change, shown above the cards.
     in property <string> error;
 
@@ -488,7 +501,7 @@ export component SettingsWindow inherits Window {
     in property <bool> default-can-set;
     in property <string> default-button;
 
-    // `choose(group, id)`: "section", "engine", "privacy", "newsite", "resource", "theme",
+    // `choose(group, id)`: "section", "hit" (a search result), "engine", "privacy", "newsite", "resource", "theme",
     // "mode" or "accent".
     callback choose(string, string);
     callback toggle-suggestions();
@@ -520,6 +533,11 @@ export component SettingsWindow inherits Window {
         width: root.width;
         height: root.height;
         key-pressed(event) => {
+            if (event.text == Key.Escape && root.search != "") {
+                root.search = "";
+                root.search-edited();
+                return accept;
+            }
             if (event.text == Key.Escape || (event.modifiers.meta && event.text == ",")) {
                 root.close-requested();
                 return accept;
@@ -581,24 +599,49 @@ export component SettingsWindow inherits Window {
             x: root.side-width;
             width: parent.width - root.side-width;
             height: parent.height;
-            if root.narrow : Rectangle {
-                height: 52px;
-                Select {
+            // The header stays put while the content scrolls; the ✕ button lies over its first row.
+            Rectangle {
+                height: 48px;
+                Text {
+                    text: "Settings";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
                     x: 16px;
-                    y: 11px;
-                    // Leaves room for the ✕ button.
+                    y: 12px;
                     width: parent.width - 68px;
+                    height: 28px;
+                }
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 8px;
+                Field {
+                    horizontal-stretch: 1;
+                    text <=> root.search;
+                    placeholder: "Search settings";
+                    edited => { root.search-edited(); }
+                }
+            }
+            if root.narrow : HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 10px;
+                Select {
+                    horizontal-stretch: 1;
                     choices: root.section-choices;
                     label: root.section-label;
                     picked(id) => { root.choose("section", id); }
                 }
-                Rectangle {
-                    y: parent.height - 1px;
-                    height: 1px;
-                    background: Theme.divider;
-                }
             }
-            ScrollView {
+            Rectangle {
+                height: 1px;
+                background: Theme.divider;
+            }
+            content := ScrollView {
                 HorizontalLayout {
                     padding-left: root.narrow ? 16px : 28px;
                     padding-right: root.narrow ? 16px : 28px;
@@ -611,7 +654,7 @@ export component SettingsWindow inherits Window {
                         spacing: 18px;
                         alignment: start;
 
-                        Heading { text: root.section-label; }
+                        if !root.searching : Heading { text: root.section-label; }
                         if root.error != "" : Text {
                             text: root.error;
                             color: #ff6b61;
@@ -619,8 +662,38 @@ export component SettingsWindow inherits Window {
                             wrap: word-wrap;
                         }
 
+                        // ---- Search results
+                        if root.searching : VerticalLayout {
+                            spacing: 18px;
+                            if root.search-rows.length == 0 : Note { text: "No settings match"; }
+                            if root.search-rows.length > 0 : Card {
+                                for row[i] in root.search-rows : Rectangle {
+                                    background: hit-area.has-hover ? Theme.accent-soft.with-alpha(0.4) : transparent;
+                                    animate background { duration: Theme.hover-ms; easing: ease-out; }
+                                    accessible-role: button;
+                                    accessible-label: row.title + ", " + row.subtitle;
+                                    accessible-action-default => { root.choose("hit", row.id); }
+                                    if i > 0 : Rectangle {
+                                        y: 0px;
+                                        height: 1px;
+                                        background: Theme.divider;
+                                    }
+                                    PressShade { pressed: hit-area.pressed; }
+                                    VerticalLayout {
+                                        padding-top: 10px;
+                                        padding-bottom: 10px;
+                                        LineText {
+                                            title: row.title;
+                                            detail: row.subtitle;
+                                        }
+                                    }
+                                    hit-area := TouchArea { clicked => { root.choose("hit", row.id); } }
+                                }
+                            }
+                        }
+
                         // ---- General
-                        if root.section == 0 : VerticalLayout {
+                        if root.shown == 0 : VerticalLayout {
                             spacing: 18px;
                             Card {
                                 Line {
@@ -668,7 +741,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ---- Privacy
-                        if root.section == 1 : VerticalLayout {
+                        if root.shown == 1 : VerticalLayout {
                             spacing: 18px;
                             Card {
                                 Line {
@@ -720,7 +793,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ---- Site permissions
-                        if root.section == 2 : VerticalLayout {
+                        if root.shown == 2 : VerticalLayout {
                             spacing: 18px;
                             Note { text: "Sites you allowed or blocked to use the camera, the microphone, your location or notifications. Reset a decision and the site asks again."; }
                             Card {
@@ -739,7 +812,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ---- Passwords
-                        if root.section == 3 : VerticalLayout {
+                        if root.shown == 3 : VerticalLayout {
                             spacing: 18px;
                             Note { text: "Saved logins. Passwords are never shown here."; }
                             Card {
@@ -765,7 +838,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ---- Resource mode
-                        if root.section == 4 : VerticalLayout {
+                        if root.shown == 4 : VerticalLayout {
                             spacing: 18px;
                             Note { text: "How hard Oxira works to keep memory use down by freezing and discarding tabs you are not using."; }
                             ChoiceCards {
@@ -791,7 +864,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ---- Downloads
-                        if root.section == 5 : VerticalLayout {
+                        if root.shown == 5 : VerticalLayout {
                             spacing: 18px;
                             Card {
                                 StackLine {
@@ -816,7 +889,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ---- Appearance
-                        if root.section == 6 : VerticalLayout {
+                        if root.shown == 6 : VerticalLayout {
                             spacing: 18px;
                             Text {
                                 text: "Theme";
@@ -869,7 +942,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ---- Import
-                        if root.section == 7 : VerticalLayout {
+                        if root.shown == 7 : VerticalLayout {
                             spacing: 18px;
                             Note { text: "Bring bookmarks and history from another browser on this Mac, or passwords from a CSV file."; }
                             Card {
@@ -894,7 +967,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ---- Default browser
-                        if root.section == 8 : VerticalLayout {
+                        if root.shown == 8 : VerticalLayout {
                             spacing: 18px;
                             Card {
                                 Line {

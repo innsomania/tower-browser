@@ -95,6 +95,7 @@ pub struct SettingsUi {
     hooks: Hooks,
     loaded: Cell<bool>,
     section_choices: Rc<VecModel<ChoiceItem>>,
+    search_rows: Rc<VecModel<RowItem>>,
     engine_choices: Rc<VecModel<ChoiceItem>>,
     privacy_choices: Rc<VecModel<ChoiceItem>>,
     site_rows: Rc<VecModel<RowItem>>,
@@ -151,6 +152,7 @@ impl SettingsUi {
             hooks,
             loaded: Cell::new(false),
             section_choices: new_model(),
+            search_rows: new_model(),
             engine_choices: new_model(),
             privacy_choices: new_model(),
             site_rows: new_model(),
@@ -165,6 +167,7 @@ impl SettingsUi {
         });
         let w = &ui.window;
         w.set_section_choices(ModelRc::from(ui.section_choices.clone()));
+        w.set_search_rows(ModelRc::from(ui.search_rows.clone()));
         w.set_engine_choices(ModelRc::from(ui.engine_choices.clone()));
         w.set_privacy_choices(ModelRc::from(ui.privacy_choices.clone()));
         w.set_site_rows(ModelRc::from(ui.site_rows.clone()));
@@ -184,13 +187,14 @@ impl SettingsUi {
     /// Shows the component's window (the application docks it), gives it the keyboard focus and
     /// reads everything fresh. With `section`
     /// the panel switches to that section (also when it is open already); with `None` it keeps
-    /// the one it shows ([`settings_logic::section_to_show`]).
+    /// the one it shows ([`settings_logic::section_to_show`]). The search starts empty.
     ///
     /// # Errors
     /// The platform's error when the window cannot be shown.
     pub fn open(&self, section: Option<Section>) -> Result<(), slint::PlatformError> {
         self.window
             .set_section(logic::section_to_show(self.window.get_section(), section));
+        self.window.set_search(SharedString::new());
         // Shown once: docked, the application alone puts the native window in and out.
         if !self.window.window().is_visible() {
             self.window.show()?;
@@ -310,6 +314,10 @@ impl SettingsUi {
             }};
         }
         on!(on_close_requested, |ui| (ui.hooks.close)());
+        on!(on_search_edited, |ui| {
+            ui.render_search();
+            ui.window.invoke_scroll_to_top();
+        });
         on!(on_choose, |ui, group, id| ui
             .choose(group.as_str(), id.as_str()));
         on!(on_toggle_band_motion, |ui| {
@@ -410,10 +418,16 @@ impl SettingsUi {
 
     fn choose(&self, group: &str, id: &str) {
         match group {
-            "section" => {
+            // The picker, the sidebar or a search result: the search ends on that section.
+            "section" | "hit" => {
                 let index = id.parse().unwrap_or(0);
+                let from_search = group == "hit" || logic::is_search(&self.window.get_search());
+                self.window.set_search(SharedString::new());
                 self.window.set_section(index);
                 self.render();
+                if from_search {
+                    self.window.invoke_scroll_to_top();
+                }
             }
             "engine" => {
                 if id == CUSTOM_ENGINE_ID {
@@ -537,7 +551,24 @@ impl SettingsUi {
 
     // --------------------------------------------------------------- render
 
+    /// Fills the result list from the search field.
+    fn render_search(&self) {
+        let query = self.window.get_search();
+        let rows = logic::search_settings(&query)
+            .iter()
+            .map(|hit| RowItem {
+                id: text(&hit.section.index().to_string()),
+                title: text(hit.label),
+                subtitle: text(hit.section.title()),
+                ..RowItem::default()
+            })
+            .collect();
+        set_model(&self.search_rows, rows);
+        self.window.set_searching(logic::is_search(&query));
+    }
+
     fn render(&self) {
+        self.render_search();
         let st = self.state.borrow();
         let snap = &st.snapshot;
         let w = &self.window;
