@@ -145,13 +145,14 @@ component Select inherits Rectangle {
         width: parent.width - 30px;
         height: parent.height;
     }
-    Text {
-        text: "⌄";
-        color: Theme.text-secondary;
-        font-size: 12px;
-        vertical-alignment: center;
+    Image {
+        source: @image-url("icons/chevron-down.svg");
+        colorize: Theme.text-secondary;
+        image-fit: contain;
         x: parent.width - 20px;
-        height: parent.height;
+        y: (parent.height - self.height) / 2;
+        width: 10px;
+        height: 10px;
     }
     PressShade { pressed: sel-area.pressed; border-radius: 8px; }
     sel-area := TouchArea { clicked => { sel-pop.show(); } }
@@ -317,9 +318,10 @@ component Line inherits Rectangle {
     in property <string> detail;
     // The first row of a card has no line above it.
     in property <bool> first: false;
-    min-height: 44px;
+    // An explicit min-height replaces the one the layout inside would give, so it must include it.
+    min-height: max(44px, line-box.preferred-height);
     if !root.first : RowRule { }
-    HorizontalLayout {
+    line-box := HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
         padding-top: 10px;
@@ -346,9 +348,9 @@ component StackLine inherits Rectangle {
     in property <string> title;
     in property <string> detail;
     in property <bool> first: false;
-    min-height: 44px;
+    min-height: max(44px, stack-box.preferred-height);
     if !root.first : RowRule { }
-    VerticalLayout {
+    stack-box := VerticalLayout {
         padding-left: 10px;
         padding-right: 10px;
         padding-top: 10px;
@@ -368,7 +370,7 @@ component ChoiceCard inherits Rectangle {
     in property <ChoiceItem> item;
     in property <bool> preview: false;
     callback clicked();
-    min-height: root.preview ? 96px : 44px;
+    min-height: max(root.preview ? 96px : 44px, choice-box.preferred-height);
     border-radius: 12px;
     background: card-area.has-hover ? Theme.glass-solid.mix(Theme.text, 0.96) : Theme.glass-solid;
     animate background { duration: Theme.hover-ms; easing: ease-out; }
@@ -376,7 +378,7 @@ component ChoiceCard inherits Rectangle {
     border-color: root.item.on ? Theme.accent : Theme.divider;
     animate border-color { duration: Theme.hover-ms; easing: ease-out; }
     PressShade { pressed: card-area.pressed; border-radius: 12px; }
-    VerticalLayout {
+    choice-box := VerticalLayout {
         padding: 12px;
         spacing: 4px;
         alignment: start;
@@ -702,7 +704,7 @@ export component SettingsWindow inherits Window {
                             if root.search-rows.length == 0 : Note { text: "No settings match"; }
                             if root.search-rows.length > 0 : Card {
                                 for row[i] in root.search-rows : Rectangle {
-                                    min-height: 44px;
+                                    min-height: max(44px, hit-box.preferred-height);
                                     border-radius: 8px;
                                     background: hit-area.has-hover ? Theme.accent-soft.with-alpha(0.4) : transparent;
                                     animate background { duration: Theme.hover-ms; easing: ease-out; }
@@ -711,7 +713,7 @@ export component SettingsWindow inherits Window {
                                     accessible-action-default => { root.choose("hit", row.id); }
                                     if i > 0 : RowRule { }
                                     PressShade { pressed: hit-area.pressed; border-radius: 8px; }
-                                    VerticalLayout {
+                                    hit-box := VerticalLayout {
                                         padding-left: 10px;
                                         padding-right: 10px;
                                         padding-top: 10px;
@@ -908,10 +910,26 @@ export component SettingsWindow inherits Window {
                                     first: true;
                                     title: "Custom limits";
                                     detail: "Memory limit in MB and discard time can stay empty (no limit, never). Times are in seconds.";
-                                    Field { text <=> root.res-budget; placeholder: "Memory MB"; }
-                                    Field { text <=> root.res-freeze; placeholder: "Freeze s"; }
-                                    Field { text <=> root.res-discard; placeholder: "Discard s"; }
-                                    Field { text <=> root.res-grace; placeholder: "Grace s"; accepted => { root.apply-resource-custom(); } }
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        Note { text: "Memory MB"; }
+                                        Field { text <=> root.res-budget; placeholder: "Memory MB"; accepted => { root.apply-resource-custom(); } }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        Note { text: "Freeze s"; }
+                                        Field { text <=> root.res-freeze; placeholder: "Freeze s"; accepted => { root.apply-resource-custom(); } }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        Note { text: "Discard s"; }
+                                        Field { text <=> root.res-discard; placeholder: "Discard s"; accepted => { root.apply-resource-custom(); } }
+                                    }
+                                    VerticalLayout {
+                                        spacing: 4px;
+                                        Note { text: "Grace s"; }
+                                        Field { text <=> root.res-grace; placeholder: "Grace s"; accepted => { root.apply-resource-custom(); } }
+                                    }
                                     HorizontalLayout {
                                         alignment: start;
                                         Btn { label: "Use"; strong: true; clicked => { root.apply-resource-custom(); } }
