@@ -247,7 +247,7 @@ Stack (checked 2026-11-01 at crates.io): slint 1.18.1 (Slint Royalty-free 2.0 li
 
 ## M6: Smoothness and history (remaining 37 work, moved to the end by the user on 2026-11-12: "geriye kalan 37 leri ayri bir faz ac ve en sona yerlestir")
 - [x] 37d. Measure stutter: GPU status, YouTube dropped frames, main-thread load (check: ui report with numbers) — worker: ui
-- [ ] 37e. Fix the measured cause of stutter (check: video plays without dropped-frame bursts, scroll smooth) — worker: heavy
+- [-] 37e. (skipped by the user 2026-12-04: "Videoyu kapat, geç") Fix the measured cause of stutter (check: video plays without dropped-frame bursts, scroll smooth) — worker: heavy
 - [x] 37f. Record history on LoadFinished (check: unit test + in-app) — worker: focused (done in task 41)
 
 ## R: Real-use fixes (opened 2026-11-16 after the user found the installed app unusable: "youtubede video yada baska birsey yurutmuyor", "google hesabina bile giremiyorum", "sekme kapatmak icin buton yok"; order proposed by the planner, user: "islemlerine devam et"). Runs before the rest of M7.
@@ -382,3 +382,4 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - 2026-12-04: Final review FAIL: hard-coded #34c759/#ffffff in the quick-settings Ad blocking switch (shell.slint). Fixed by focused worker: switch uses the settings Toggle colors (Theme.accent/divider, accent-on knob). Re-review APEC-REVIEW: PASS. All 7 checks pass (104 + 841 tests). Plan done; merged into main and pushed, local branch deleted. Remote branch delete blocked by a safety hook; left for the user.
 - 2026-12-04: Video stutter started on branch apec/video-stutter. 37d3 measure task (ui worker) on the current release build, which has the 0:18 freeze fix 56c0b66.
 - 2026-12-04: 37d done (37d3 report): stutter not proven. Watch page played 60 fps (VP9 1440p60/2160p60, AV1 at start); 4 gaps over 100 ms in 30 s, likely low-motion footage; 60 fps control page had none. Main thread 84-98% idle, windowed rendering (no OSR cap), no extra Chromium switches, no Freeze/Discard on the playing view (56c0b66 holds). Ranked guesses: heavy stream for this Intel Mac, quality switches at start, machine load on battery. 37e has no measured cause; waiting for the user's choice.
+- 2026-12-04: User chose to close the video work ("Videoyu kapat, geç"): 37e skipped, no code change. Branch merged into main. Next: AN2-AN6.
