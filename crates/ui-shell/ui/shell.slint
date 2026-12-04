@@ -801,12 +801,13 @@ component MenuQuickSettings inherits Rectangle {
             width: 38px;
             height: 22px;
             border-radius: 11px;
-            background: root.blocking ? #34c759 : Theme.text-secondary.with-alpha(0.35);
+            background: root.blocking ? Theme.accent : Theme.divider;
+            animate background { duration: Theme.hover-ms; easing: ease-out; }
             Rectangle {
                 width: 18px;
                 height: 18px;
                 border-radius: 9px;
-                background: #ffffff;
+                background: root.blocking ? Theme.accent-on : #ffffff;
                 y: 2px;
                 x: root.blocking ? 18px : 2px;
                 animate x { duration: Theme.toggle-ms; }
