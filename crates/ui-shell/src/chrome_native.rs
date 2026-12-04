@@ -57,11 +57,11 @@ const BAND_HEIGHT: f64 = 58.0;
 #[cfg(target_os = "macos")]
 pub use imp::{
     Look, PanelEvents, PopEvents, WindowKey, add_page_view, apply, begin_window_drag,
-    disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_install,
-    panel_set, pick_csv_file, pick_folder, pop_install, pop_pointer, pop_set, reduce_motion,
-    reduce_transparency, set_island, set_page_blank, set_page_fullscreen, settings_attach,
-    settings_detach, settings_install, settings_paint, system_is_dark, toggle_window_fullscreen,
-    utc_offset_ms, window_is_fullscreen, zoom_window,
+    disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_fade,
+    panel_install, panel_set, pick_csv_file, pick_folder, pop_fade, pop_install, pop_pointer,
+    pop_set, reduce_motion, reduce_transparency, set_island, set_page_blank, set_page_fullscreen,
+    settings_attach, settings_detach, settings_install, settings_paint, system_is_dark,
+    toggle_window_fullscreen, utc_offset_ms, window_is_fullscreen, zoom_window,
 };
 
 #[cfg(target_os = "macos")]
@@ -1231,6 +1231,63 @@ mod imp {
         });
     }
 
+    /// Sets a panel window's opacity, over `over` (zero: at once, ending a running fade).
+    fn window_alpha(child: &Retained<NSWindow>, alpha: f64, over: std::time::Duration) {
+        let child = child.clone();
+        let changes = RcBlock::new(move |context: NonNull<NSAnimationContext>| {
+            // SAFETY: AppKit passes the live current context for this call.
+            unsafe { context.as_ref() }.setDuration(over.as_secs_f64());
+            child.animator().setAlphaValue(alpha);
+        });
+        NSAnimationContext::runAnimationGroup_completionHandler(&changes, None);
+    }
+
+    /// Fades the suggestion panel's window while it shows rows (glass and content together).
+    pub fn panel_fade(key: WindowKey, fade: panels::PopFade) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let Some(host) = PANEL.with(|p| p.borrow().get(&key).map(|h| h.shared.clone())) else {
+            return;
+        };
+        if host.rows.get() == 0 {
+            return;
+        }
+        match fade {
+            panels::PopFade::Clear => host.child.setAlphaValue(0.0),
+            panels::PopFade::In(over) => window_alpha(&host.child, 1.0, over),
+            panels::PopFade::Out(over) => window_alpha(&host.child, 0.0, over),
+        }
+    }
+
+    /// Fades the shown history / downloads panel's window. [`panels::PopFade::Out`] also
+    /// takes it out of use: no mouse, no keyboard, no "pointer in the menu"; the next
+    /// [`pop_set`] with a panel brings it back, and `None` hides it.
+    pub fn pop_fade(key: WindowKey, fade: panels::PopFade) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let Some(host) = POP.with(|p| p.borrow().get(&key).map(|h| h.shared.clone())) else {
+            return;
+        };
+        if host.shown.get().is_none() {
+            return;
+        }
+        match fade {
+            panels::PopFade::Clear => host.child.setAlphaValue(0.0),
+            panels::PopFade::In(over) => window_alpha(&host.child, 1.0, over),
+            panels::PopFade::Out(over) => {
+                host.closing.set(true);
+                host.keyboard.set(false);
+                host.child.setIgnoresMouseEvents(true);
+                if host.child.isKeyWindow() {
+                    host.parent.makeKeyWindow();
+                }
+                window_alpha(&host.child, 0.0, over);
+            }
+        }
+    }
+
     /// Whether the event monitor swallows `event` (a mouse event on a row of
     /// the panel); also reports clicks, hover and outside clicks.
     fn monitor(shared: &PanelShared, event: &NSEvent) -> bool {
@@ -1502,6 +1559,8 @@ mod imp {
         shown: Cell<Option<(PopMode, usize)>>,
         /// The shown panel was given the keyboard (a hover-opened menu is not).
         keyboard: Cell<bool>,
+        /// The panel is fading out ([`pop_fade`]): still on screen, no longer in use.
+        closing: Cell<bool>,
         events: PopEvents,
     }
 
@@ -1568,6 +1627,7 @@ mod imp {
             host.shown.set(state);
             match state {
                 None => {
+                    host.closing.set(false);
                     host.keyboard.set(false);
                     if before.is_some() {
                         let was_key = host.child.isKeyWindow();
@@ -1588,6 +1648,11 @@ mod imp {
                                 .addChildWindow_ordered(&host.child, NSWindowOrderingMode::Above)
                         };
                         host.child.setAlphaValue(1.0);
+                    }
+                    if host.closing.replace(false) {
+                        // Opened again while fading out.
+                        host.child.setIgnoresMouseEvents(false);
+                        window_alpha(&host.child, 1.0, std::time::Duration::ZERO);
                     }
                     pop_reposition(&host);
                     if keyboard && !host.keyboard.replace(true) {
@@ -1626,7 +1691,9 @@ mod imp {
             NSSize::new(screen.size.width, BAND_HEIGHT),
         );
         panels::PopPointer {
-            in_menu: host.shown.get().is_some() && inside(host.child.frame()),
+            in_menu: host.shown.get().is_some()
+                && !host.closing.get()
+                && inside(host.child.frame()),
             in_band: inside(band),
         }
     }
@@ -1685,6 +1752,7 @@ mod imp {
             glass: g.view.clone(),
             shown: Cell::new(None),
             keyboard: Cell::new(false),
+            closing: Cell::new(false),
             events,
         });
 
@@ -1722,6 +1790,7 @@ mod imp {
                 // SAFETY: AppKit passes a live event that stays valid for this call.
                 let ev = unsafe { event.as_ref() };
                 if shared.shown.get().is_some()
+                    && !shared.closing.get()
                     && let Some(mtm) = MainThreadMarker::new()
                     && ev.window(mtm).is_some_and(|w| w == shared.parent)
                 {

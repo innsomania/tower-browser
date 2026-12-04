@@ -333,12 +333,18 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 
 ## AN: Animations and behaviours (opened 2026-11-19, user: "diger bir eksik de animasyonlar davranislar"; picked: tabs, panels and menus, scrolling and gestures, page loading; feel like Arc; plan approved: "evet", including the engine-cef change for AN3)
 - [x] AN1. Tab open/close/reorder animations, spring feel (check: 7 checks) — worker: focused
-- [ ] AN2. Panels, menus, popovers, Launchpad open/close scale+fade (check: 7 checks) — worker: focused
+- [x] AN2. Panels, menus, popovers, Launchpad open/close scale+fade (check: 7 checks) — worker: focused
 - [ ] AN3. Thin page-load progress bar fed by CEF loading progress (check: 7 checks) — worker: heavy
 - [ ] AN4. Two-finger swipe back/forward with an arrow indicator (check: 7 checks) — worker: heavy
 - [ ] AN5. Pinch-to-zoom on the page, smooth scrolling check (check: 7 checks) — worker: focused
 - [x] AN2b. Every button and clickable in the shell: hover, press (scale ~0.94 + darken), release spring, focus ring, disabled look, one shared component; audit list of every clickable and its state (user: "buton davranislari animayonalri , yani hersey") (check: 7 checks + audit list) — worker: focused
 - [ ] AN6. Real-use check with screenshots, one release build, install (check: screenshots; user tries gestures) — worker: ui
+
+## TW: Rename to Tower Browser (opened 2026-12-04, user: "Projenin ismini degistirmek istiyorum adi Tower Browser olacak"; picked: visible name "Tower", full name "Tower Browser", id app.tower.browser, CLI tower-cli, old data migrates automatically without loss, GitHub repo renamed to tower-browser, project folder "Oxira Browser" stays; user 2026-12-04: "islemlere devam et ... githubdaki reposnun ismini degistir ve readme dosyasi da ekle"; branch apec/tower-rename; runs before AN3-AN6)
+- [ ] TW1. Rename the GitHub repo to tower-browser and update the git remote (check: `gh repo view` shows tower-browser, `git remote -v`) — planner
+- [ ] TW2. Product name in one place; rename every user-visible and code name (bundle Tower.app, id app.tower.browser, helper/bundle binaries, crate tower-cli, log prefixes, user agents, installer, updater header with the old header still accepted, quarantine string, docs, mockups, scripts); no data migration yet (check: 7 checks + `git grep -i oxira` lists only kept legacy names) — worker: heavy
+- [ ] TW3. First-launch migration without loss: Application Support/Oxira -> Tower, oxira.db -> tower.db (with -wal/-shm), Keychain "Oxira Safe Storage"/"Oxira" -> "Tower Safe Storage"/"Tower" (old item kept); idempotent, skipped while Oxira runs (check: unit tests with temp dirs and a fake key store + 7 checks) — worker: heavy
+- [ ] TW4. Root README.md for Tower Browser: what it is, features, build and run, project layout, license (check: links and commands match the repo) — worker: focused
 
 ## QA: Everyday-use sweep (opened 2026-11-19, user: "halen problemler var", asked which: "hersey"; plan approved: "Evet aq", including bringing the throwaway test window to the front, no clicks or keystrokes)
 - [x] QA1. Sweep 15 common sites with a throwaway profile: logs, window screenshots, blocked requests, errors (check: report with per-site state) — worker: ui
@@ -383,3 +389,6 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - 2026-12-04: Video stutter started on branch apec/video-stutter. 37d3 measure task (ui worker) on the current release build, which has the 0:18 freeze fix 56c0b66.
 - 2026-12-04: 37d done (37d3 report): stutter not proven. Watch page played 60 fps (VP9 1440p60/2160p60, AV1 at start); 4 gaps over 100 ms in 30 s, likely low-motion footage; 60 fps control page had none. Main thread 84-98% idle, windowed rendering (no OSR cap), no extra Chromium switches, no Freeze/Discard on the playing view (56c0b66 holds). Ranked guesses: heavy stream for this Intel Mac, quality switches at start, machine load on battery. 37e has no measured cause; waiting for the user's choice.
 - 2026-12-04: User chose to close the video work ("Videoyu kapat, geç"): 37e skipped, no code change. Branch merged into main. Next: AN2-AN6.
+- 2026-12-04: AN2 started on branch apec/animations (focused worker): pop panels (all modes) and the suggestion panel get open/close scale+fade; Launchpad and groups already animate, settings animates natively.
+- 2026-12-04: AN2 done: every pop panel mode and the suggestion panel open with scale+fade; pop panels close with fade+scale (pop-close-ms) and the native window alpha, re-open during close cancels the hide; suggestion panel closes at once. All 7 checks pass (engine-cef 104, workspace 846 tests). Visual check at AN6. AN2 merged into main so the rename starts from it; AN3 continues on a new apec/animations branch after TW.
+- 2026-12-04: TW opened (rename to Tower Browser), user said to continue and to rename the repo and add a README. Next: TW1.

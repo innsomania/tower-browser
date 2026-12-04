@@ -1162,6 +1162,7 @@ fn start_panel_host(
             return;
         }
         shell.set_panel_host(move |rows| chrome_native::panel_set(key, rows));
+        shell.set_panel_fader(move |fade| chrome_native::panel_fade(key, fade));
         if demo && let Some(text) = SUGGEST_TEXT.get() {
             // TEST option: open the field with this text a while later, when
             // the page and the tabs have loaded.
@@ -1222,6 +1223,7 @@ fn start_pop_host(shell: &Rc<Shell>, key: chrome_native::WindowKey, look: chrome
         }
         shell.set_pop_pointer(move || chrome_native::pop_pointer(key));
         shell.set_pop_host(move |state, keyboard| chrome_native::pop_set(key, state, keyboard));
+        shell.set_pop_fader(move |fade| chrome_native::pop_fade(key, fade));
     });
     // The timer's closure keeps itself alive until it stops.
 }

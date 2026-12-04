@@ -10,9 +10,11 @@ use app_core::ZoomAction;
 use engine_api::Favicon;
 
 use crate::launchpad::{self, Expanded, Section as LpSection, Seen, WindowKind};
-use crate::panels::{self, HistoryView, ItemKind, PopMode, Ring};
+use crate::panels::{self, HistoryView, ItemKind, PopFade, PopMode, PopMotion, PopOpen, Ring};
 use crate::settings_logic::Section;
-use crate::suggest::{Choice, Local, Panel, Reply, Request, Row, RowKind, SearchAction};
+use crate::suggest::{
+    Choice, Local, Panel, Reply, Request, Row, RowKind, RowsMotion, SearchAction,
+};
 use crate::theme::{ModeChoice, Palette, Rgba};
 use crate::update_notice::UpdateNotice;
 use crate::view_model::{
@@ -28,8 +30,8 @@ slint::include_modules!();
 /// further right.
 pub const PRIVATE_MARKER_SPACE: f64 = 76.0;
 
-/// How long after the native show the Launchpad's fade/scale-in is started.
-const LAUNCHPAD_IN_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+/// [`panels::POP_IN_DELAY_MS`] as a duration (the pop panels and the suggestion panel).
+const POP_IN_DELAY: std::time::Duration = std::time::Duration::from_millis(panels::POP_IN_DELAY_MS);
 
 /// The Launchpad's search sequence numbers start this far above the window's base
 /// (see [`Panel::with_seq_base`]): the address field's panel counts up from the
@@ -87,6 +89,20 @@ type FullscreenHost = Rc<dyn Fn(bool)>;
 /// What the native host of the history / downloads panel is told: the panel
 /// to show and how many downloads it lists (`None` hides it).
 type PopHost = Rc<dyn Fn(Option<(PopMode, usize)>, bool)>;
+/// Fades a panel's native window ([`Shell::set_pop_fader`], [`Shell::set_panel_fader`]).
+type Fader = Rc<dyn Fn(PopFade)>;
+
+fn fade(fader: &RefCell<Option<Fader>>, step: PopFade) {
+    let fader = fader.borrow().clone();
+    if let Some(fader) = fader {
+        fader(step);
+    }
+}
+
+/// A `Theme` duration token (milliseconds).
+fn token(ms: i64) -> std::time::Duration {
+    std::time::Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+}
 /// Where the pointer is ([`Shell::set_pop_pointer`]).
 type PointerProbe = Rc<dyn Fn() -> panels::PopPointer>;
 /// How often the right pill's hover delays are checked.
@@ -196,6 +212,8 @@ struct Pop {
     /// Sends a request to the panel worker (the window is added by the caller).
     ask: Rc<dyn Fn(panels::Request)>,
     host: Rc<RefCell<Option<PopHost>>>,
+    fader: Rc<RefCell<Option<Fader>>>,
+    motion: Rc<RefCell<PopMotion>>,
     /// The right pill's hover timing, whether its next tick is scheduled, and the
     /// native pointer position.
     hover: Rc<RefCell<panels::PillHover>>,
@@ -288,12 +306,12 @@ impl Pop {
                 _ => None,
             }
         };
+        let step = self.motion.borrow_mut().open(mode);
         // Any panel starts with a fresh search (nothing typed, no rows, answers
         // still on their way dropped).
         self.reset_search();
         if let Some(window) = self.window.upgrade() {
             window.set_query(SharedString::default());
-            window.set_launchpad_in(false);
             window.set_clear_step(0);
             window.set_search_query(SharedString::default());
         }
@@ -306,6 +324,7 @@ impl Pop {
         if !was_open {
             (self.ask)(panels::Request::Visible(true));
         }
+        self.apply_motion();
         self.render(tabs);
         if let Some(window) = self.window.upgrade() {
             if mode == PopMode::History && panels::history_available(self.state.borrow().private) {
@@ -317,16 +336,48 @@ impl Pop {
             }
         }
         self.set_main_open(true);
-        if mode == PopMode::Launchpad {
+        if let PopOpen::Replay {
+            ticket,
+            from_hidden,
+        } = step
+        {
+            // The group list and the Launchpad open as they always did: their window is
+            // not faded.
+            if from_hidden && !matches!(mode, PopMode::Groups | PopMode::Launchpad) {
+                fade(&self.fader, PopFade::Clear);
+            }
             // The pop window is shown natively inside `render` above, so the fade/scale-in
-            // starts one tick later, from 0 (the flag is cleared at the start of `open` and on `close`).
-            let weak = self.window.clone();
-            slint::Timer::single_shot(LAUNCHPAD_IN_DELAY, move || {
-                if let Some(window) = weak.upgrade() {
-                    window.set_launchpad_in(true);
+            // starts one tick later, from 0.
+            let pop = self.clone();
+            slint::Timer::single_shot(POP_IN_DELAY, move || {
+                if !pop.motion.borrow_mut().open_due(ticket) {
+                    return;
+                }
+                pop.apply_motion();
+                if let Some(window) = pop.window.upgrade() {
+                    let theme = window.global::<Theme>();
+                    let ms = match mode {
+                        PopMode::Launchpad => theme.get_launchpad_ms(),
+                        PopMode::Groups => theme.get_groups_ms(),
+                        _ => theme.get_pop_ms(),
+                    };
+                    fade(&pop.fader, PopFade::In(token(ms)));
                 }
             });
         }
+    }
+
+    /// Copies the open/close flags into the panel window.
+    fn apply_motion(&self) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let (is_in, closing) = {
+            let motion = self.motion.borrow();
+            (motion.is_in(), motion.is_closing())
+        };
+        window.set_pop_closing(closing);
+        window.set_pop_in(is_in);
     }
 
     /// Forgets the Launchpad's search text and rows; answers for the old text are dropped.
@@ -462,7 +513,9 @@ impl Pop {
         }
     }
 
-    /// Hides the panel (also when it is already closed: harmless).
+    /// Closes the panel (also when it is already closed: harmless). It counts as closed at
+    /// once; its window fades out and is hidden `Theme.pop-close-ms` later, unless a panel
+    /// opens before that.
     fn close(&self) {
         self.reset_search();
         let was_open = {
@@ -480,12 +533,23 @@ impl Pop {
             return;
         }
         self.hover.borrow_mut().closed();
-        if let Some(window) = self.window.upgrade() {
-            window.set_launchpad_in(false);
-        }
+        let ticket = self.motion.borrow_mut().close();
+        self.apply_motion();
         self.set_main_open(false);
-        if let Some(host) = self.host.borrow().as_ref() {
-            host(None, false);
+        if let (Some(ticket), Some(window)) = (ticket, self.window.upgrade()) {
+            let after = token(window.global::<Theme>().get_pop_close_ms());
+            fade(&self.fader, PopFade::Out(after));
+            let pop = self.clone();
+            slint::Timer::single_shot(after, move || {
+                if !pop.motion.borrow_mut().hide_due(ticket) {
+                    return;
+                }
+                let host = pop.host.borrow().clone();
+                if let Some(host) = host {
+                    host(None, false);
+                }
+                pop.apply_motion();
+            });
         }
         (self.ask)(panels::Request::Visible(false));
     }
@@ -1232,6 +1296,8 @@ struct Suggest {
     ask: Rc<dyn Fn(Request)>,
     /// Tells the native host how many rows show (0 hides the panel).
     host: Rc<RefCell<Option<PanelHost>>>,
+    fader: Rc<RefCell<Option<Fader>>>,
+    motion: Rc<RefCell<RowsMotion>>,
 }
 
 fn now_ms() -> i64 {
@@ -2089,8 +2155,25 @@ impl Suggest {
                 .unwrap_or(-1),
         );
         drop(panel);
+        let opening = self.motion.borrow_mut().rows(count);
+        if count == 0 {
+            window.set_panel_in(false);
+        }
         if let Some(host) = self.host.borrow().as_ref() {
             host(count);
+        }
+        if let Some(ticket) = opening {
+            fade(&self.fader, PopFade::Clear);
+            let (motion, fader, weak) = (self.motion.clone(), self.fader.clone(), window.as_weak());
+            slint::Timer::single_shot(POP_IN_DELAY, move || {
+                if let Some(window) = weak.upgrade()
+                    && motion.borrow().due(ticket)
+                {
+                    window.set_panel_in(true);
+                    let ms = window.global::<Theme>().get_search_ms();
+                    fade(&fader, PopFade::In(token(ms)));
+                }
+            });
         }
     }
 }
@@ -2340,6 +2423,8 @@ impl Shell {
             icons: Rc::new(RefCell::new(IconCache::default())),
             ask: Rc::new(on_panels),
             host: Rc::new(RefCell::new(None)),
+            fader: Rc::default(),
+            motion: Rc::default(),
             offset: Rc::new(Cell::new(|| 0)),
         };
         let panel = Rc::new(RefCell::new(Panel::with_seq_base(seq_base)));
@@ -2352,6 +2437,8 @@ impl Shell {
             icons: Rc::new(RefCell::new(IconCache::default())),
             ask: ask_suggest,
             host: Rc::new(RefCell::new(None)),
+            fader: Rc::default(),
+            motion: Rc::default(),
         };
         let vm = Rc::new(RefCell::new(ViewModel::new()));
         let tiles = Rc::new(VecModel::<TileItem>::default());
@@ -2669,6 +2756,16 @@ impl Shell {
     pub fn set_panel_host(&self, host: impl Fn(usize) + 'static) {
         *self.suggest.host.borrow_mut() = Some(Rc::new(host));
         self.suggest.render();
+    }
+
+    /// Sets what fades the history / downloads panel's native window.
+    pub fn set_pop_fader(&self, fader: impl Fn(PopFade) + 'static) {
+        *self.pop.fader.borrow_mut() = Some(Rc::new(fader));
+    }
+
+    /// Sets what fades the suggestion panel's native window.
+    pub fn set_panel_fader(&self, fader: impl Fn(PopFade) + 'static) {
+        *self.suggest.fader.borrow_mut() = Some(Rc::new(fader));
     }
 
     /// The native host of the history / downloads panel: called with the panel
