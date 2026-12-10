@@ -148,6 +148,11 @@ pub struct TabManager {
     /// reports one) and when the tab closes. Kept beside `tabs` so `Tab`
     /// stays as it was.
     favicons: HashMap<TabId, Favicon>,
+    /// Load progress (0 to 100) per tab; memory only, never stored. 0 when a
+    /// load starts, the engine's percent while it runs, 100 when it finishes;
+    /// a stopped or failed load keeps the value it had. Dropped when the tab
+    /// closes. Kept beside `tabs` so `Tab` stays as it was.
+    progress: HashMap<TabId, u8>,
     /// Tabs whose engine is showing its own error page (a `data:` page loaded
     /// after a failed load). Its address and title changes are not the tab's:
     /// the tab keeps the failed URL. Left at the next real navigation.
@@ -159,6 +164,12 @@ impl TabManager {
     #[must_use]
     pub fn favicon(&self, id: TabId) -> Option<&Favicon> {
         self.favicons.get(&id)
+    }
+
+    /// The load progress of a tab from 0 to 100 (0 for an unknown tab).
+    #[must_use]
+    pub fn progress(&self, id: TabId) -> u8 {
+        self.progress.get(&id).copied().unwrap_or(0)
     }
 
     /// Create an empty manager for window 0.
@@ -338,6 +349,7 @@ impl TabManager {
         let idx = self.index_of(id)?;
         let tab = self.tabs.remove(idx);
         self.favicons.remove(&id);
+        self.progress.remove(&id);
         self.error_pages.remove(&id);
         let mut cmds = Vec::new();
         if tab.view_created {
@@ -604,6 +616,7 @@ impl TabManager {
             EngineEvent::LoadStarted { view, .. }
             | EngineEvent::LoadFinished { view, .. }
             | EngineEvent::LoadFailed { view, .. }
+            | EngineEvent::LoadProgress { view, .. }
             | EngineEvent::UrlChanged { view, .. }
             | EngineEvent::TitleChanged { view, .. }
             | EngineEvent::FaviconChanged { view, .. }
@@ -627,10 +640,20 @@ impl TabManager {
         match event {
             EngineEvent::LoadStarted { .. } => {
                 tab.loading = true;
+                self.progress.insert(tab.id, 0);
                 tab.last_error = None;
                 self.error_pages.remove(&tab.id);
             }
-            EngineEvent::LoadFinished { .. } => tab.loading = false,
+            EngineEvent::LoadProgress { percent, .. } => {
+                // A late event of a load that already ended changes nothing.
+                if tab.loading {
+                    self.progress.insert(tab.id, (*percent).min(100));
+                }
+            }
+            EngineEvent::LoadFinished { .. } => {
+                tab.loading = false;
+                self.progress.insert(tab.id, 100);
+            }
             EngineEvent::LoadFailed { url, error, .. } => {
                 tab.loading = false;
                 tab.last_error = Some(error.clone());

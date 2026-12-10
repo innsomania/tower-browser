@@ -48,6 +48,17 @@ impl TowerDisplayHandler {
     }
 }
 
+/// The whole-number percent (0..=100) of CEF's progress (0.0..=1.0), or `None`
+/// when it equals the percent `last` sent for the view (no repeated events).
+/// A value that is not a number counts as 0; out-of-range values are clamped.
+fn next_percent(last: Option<u8>, progress: f64) -> Option<u8> {
+    let progress = if progress.is_nan() { 0.0 } else { progress };
+    // Clamped to 0..=100 first, so the cast cannot truncate or wrap.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let percent = (progress * 100.0).round().clamp(0.0, 100.0) as u8;
+    (last != Some(percent)).then_some(percent)
+}
+
 wrap_display_handler! {
     pub struct TowerDisplayHandler {
         view: ViewId,
@@ -132,6 +143,20 @@ wrap_display_handler! {
             1
         }
 
+        /// The load progress of the view changed (0.0 to 1.0); sent as a whole
+        /// percent, and only when that percent changed.
+        fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
+            let percent = {
+                let mut last = lock(&self.inner.load_percents);
+                let Some(percent) = next_percent(last.get(&self.view).copied(), progress) else {
+                    return;
+                };
+                last.insert(self.view, percent);
+                percent
+            };
+            self.inner.emit(EngineEvent::LoadProgress { view: self.view, percent });
+        }
+
         /// The page entered or left full screen.
         fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
             self.inner.emit(EngineEvent::FullscreenChanged {
@@ -167,5 +192,27 @@ wrap_display_handler! {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_percent;
+
+    #[test]
+    fn converts_to_whole_percent_and_clamps() {
+        assert_eq!(next_percent(None, 0.0), Some(0));
+        assert_eq!(next_percent(None, 0.404), Some(40));
+        assert_eq!(next_percent(None, 1.0), Some(100));
+        assert_eq!(next_percent(None, 1.7), Some(100));
+        assert_eq!(next_percent(None, -0.3), Some(0));
+        assert_eq!(next_percent(None, f64::NAN), Some(0));
+    }
+
+    #[test]
+    fn sends_only_when_the_percent_changes() {
+        assert_eq!(next_percent(Some(40), 0.401), None);
+        assert_eq!(next_percent(Some(40), 0.41), Some(41));
+        assert_eq!(next_percent(Some(100), 1.0), None);
     }
 }

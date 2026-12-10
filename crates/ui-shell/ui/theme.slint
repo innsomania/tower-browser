@@ -47,6 +47,10 @@ export global Theme {
     // fades out; instant with Reduce Motion (src/ui.rs then also drops closing tiles at once).
     out property <duration> spring-ms: self.reduce-motion ? 0ms : 220ms;
     out property <duration> close-ms: self.reduce-motion ? 0ms : 160ms;
+    // Page-load bar (top edge of the page): its width follows the progress with a short ease-out;
+    // after the load ends it fills up, then fades out. Both are instant with Reduce Motion.
+    out property <duration> load-ms: self.reduce-motion ? 0ms : 200ms;
+    out property <duration> load-fade-ms: self.reduce-motion ? 0ms : 250ms;
     // The spring easing itself, cubic-bezier(0.34, 1.56, 0.64, 1) (an overshoot), is written
     // inline where it is used (TileEntry): Slint cannot expose an easing property.
 }

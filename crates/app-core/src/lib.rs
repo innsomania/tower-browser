@@ -352,6 +352,9 @@ pub struct TabInfo {
     pub pinned: bool,
     /// Whether a load is in progress.
     pub loading: bool,
+    /// Load progress from 0 to 100 (memory only): 0 when a load starts, 100
+    /// when it finishes; a stopped or failed load keeps its last value.
+    pub progress: u8,
     /// Whether the tab can go back in its history.
     pub can_go_back: bool,
     /// Whether the tab can go forward in its history.

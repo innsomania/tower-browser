@@ -24,6 +24,8 @@ pub struct TabView {
     pub title: String,
     pub url: String,
     pub loading: bool,
+    /// Load progress from 0 to 100 (see `app_core::TabInfo::progress`).
+    pub progress: u8,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     /// The page's own icon, once the engine has reported one for this site.
@@ -132,6 +134,7 @@ impl TabView {
             title: "New tab".into(),
             url: String::new(),
             loading: false,
+            progress: 0,
             can_go_back: false,
             can_go_forward: false,
             favicon: None,
@@ -417,7 +420,7 @@ pub enum Update {
         activate: bool,
     },
     TabClosed(TabId),
-    /// Title, url, loading flag or history flags changed.
+    /// Title, url, loading flag, load progress or history flags changed.
     TabChanged(TabView),
     TabActivated(TabId),
     /// The tabs are in another order now (a drag, a pin, a reopened tab);
@@ -1164,6 +1167,18 @@ impl ViewModel {
         self.active_tab().is_some_and(|t| t.loading)
     }
 
+    /// The active tab's load progress from 0 to 100 (0 without an active tab).
+    pub fn load_progress(&self) -> u8 {
+        self.active_tab().map_or(0, |t| t.progress)
+    }
+
+    /// Whether the page-load bar may show: the active tab has a page (not a
+    /// blank tab) and is not in full screen.
+    pub fn load_bar_on(&self) -> bool {
+        self.active_tab()
+            .is_some_and(|t| !t.url.is_empty() && !t.fullscreen)
+    }
+
     /// Stops the active tab's load; does nothing when it is not loading.
     pub fn stop(&mut self) -> Vec<Command> {
         match self.active_tab() {
@@ -1495,6 +1510,47 @@ mod tests {
         assert!(vm.reload().is_empty());
         open(&mut vm, 4, "", true);
         assert_eq!(vm.reload(), vec![Command::Reload(4)]);
+    }
+
+    #[test]
+    fn load_progress_follows_the_active_tab() {
+        let mut vm = ViewModel::new();
+        assert_eq!(vm.load_progress(), 0);
+        assert!(!vm.load_bar_on());
+        open(&mut vm, 4, "https://a.test/", true);
+        let mut a = tab(4, "https://a.test/");
+        a.loading = true;
+        a.progress = 40;
+        vm.apply(Update::TabChanged(a));
+        assert_eq!(vm.load_progress(), 40);
+        assert!(vm.load_bar_on());
+        // Another tab loading in the background does not touch the bar.
+        let mut b = tab(5, "https://b.test/");
+        b.loading = true;
+        b.progress = 90;
+        vm.apply(Update::TabOpened {
+            tab: b,
+            activate: false,
+        });
+        assert_eq!(vm.load_progress(), 40);
+        // Switching shows that tab's progress at once.
+        vm.apply(Update::TabActivated(5));
+        assert_eq!(vm.load_progress(), 90);
+        vm.apply(Update::TabActivated(4));
+        assert_eq!(vm.load_progress(), 40);
+    }
+
+    #[test]
+    fn load_bar_is_off_for_blank_and_full_screen_tabs() {
+        let mut vm = ViewModel::new();
+        open(&mut vm, 4, "", true);
+        assert!(!vm.load_bar_on());
+        let mut t = tab(4, "https://a.test/");
+        vm.apply(Update::TabChanged(t.clone()));
+        assert!(vm.load_bar_on());
+        t.fullscreen = true;
+        vm.apply(Update::TabChanged(t));
+        assert!(!vm.load_bar_on());
     }
 
     #[test]

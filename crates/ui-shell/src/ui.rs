@@ -3326,6 +3326,16 @@ fn render(
     ui.set_can_back(vm.can_go_back());
     ui.set_can_forward(vm.can_go_forward());
     ui.set_loading(vm.is_loading());
+    // A tab switch shows the new tab's bar at once: no animation from the old value.
+    let load_tab = vm
+        .active_id()
+        .map_or(-1, |id| i32::try_from(id).unwrap_or(i32::MAX));
+    if ui.get_load_tab() != load_tab {
+        ui.set_load_snap(true);
+        ui.set_load_tab(load_tab);
+    }
+    ui.set_load_bar_on(vm.load_bar_on());
+    ui.set_load_progress(f32::from(vm.load_progress()) / 100.0);
     ui.set_finding(vm.is_finding());
     ui.set_find_status(SharedString::from(vm.find_status()));
     if ui.get_find_text().as_str() != vm.find_text() {

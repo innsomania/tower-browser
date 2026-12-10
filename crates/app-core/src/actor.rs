@@ -1920,6 +1920,7 @@ impl Actor {
                 lifecycle: t.lifecycle,
                 pinned: t.pinned,
                 loading: t.loading,
+                progress: w.tabs.progress(t.id),
                 can_go_back: t.can_go_back,
                 can_go_forward: t.can_go_forward,
                 blocked: self.privacy.blocked_for(t.id.view()),
