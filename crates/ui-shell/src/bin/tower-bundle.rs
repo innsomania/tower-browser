@@ -1,4 +1,4 @@
-//! Builds `Tower.app` from a staging folder: `tower-bundle <stage> <out>`.
+//! Builds `Tower Browser.app` from a staging folder: `tower-bundle <stage> <out>`.
 //! Used by `scripts/run-cef.sh`.
 
 fn main() {

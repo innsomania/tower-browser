@@ -46,7 +46,7 @@ pub use danger::{
 };
 
 /// Fixed `User-Agent` sent with every request.
-const USER_AGENT: &str = concat!(engine_api::product_name!(), "-FilterUpdater");
+const USER_AGENT: &str = "Tower-FilterUpdater";
 /// A list fetched less than this long ago is not fetched again unless forced.
 const UPDATE_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 /// Hard cap on a downloaded list body.

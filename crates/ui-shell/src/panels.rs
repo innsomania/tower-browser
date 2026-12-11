@@ -1845,7 +1845,7 @@ impl MenuRow {
 /// 4. All settings… (always), "Import from <Browser>" for each detected source in the given order
 ///    and the CSV row (off in a private or protected window), Developer tools (needs a tab; off
 ///    in a protected window).
-/// 5. Quit Tower (always).
+/// 5. Quit Tower Browser (always).
 ///
 /// Separators sit between these groups. `has_tab` is whether the window has an active tab.
 #[must_use]
@@ -3222,7 +3222,7 @@ mod tests {
                 "Import passwords from CSV file…",
                 "Developer tools",
                 "",
-                "Quit Tower"
+                "Quit Tower Browser"
             ]
         );
         let actions: Vec<&MenuAction> = rows.iter().map(|r| &r.action).collect();
@@ -3599,7 +3599,7 @@ mod tests {
         };
         assert_eq!(
             menu.status_text(false),
-            "Tower needs Full Disk Access to read Safari data. System Settings → Privacy & Security → Full Disk Access."
+            "Tower Browser needs Full Disk Access to read Safari data. System Settings → Privacy & Security → Full Disk Access."
         );
         assert!(menu.shows_settings_button(false));
         assert!(!ImportMenu::default().shows_settings_button(false));

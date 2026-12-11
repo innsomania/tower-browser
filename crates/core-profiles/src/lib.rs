@@ -36,10 +36,9 @@ const DEFAULT_NAME: &str = "Default";
 const PRIVATE_PREFIX: &str = "tower-private-";
 /// Prefix used before the product rename; only cleaned up, never created.
 const LEGACY_PRIVATE_PREFIX: &str = "oxira-private-";
-/// Name of the data folder before the product rename; only moved away, never created.
-const LEGACY_DATA_DIR: &str = "Oxira";
-/// Process name of the app before the product rename (bundle id `app.oxira.browser`).
-const LEGACY_PROCESS_NAME: &str = "Oxira";
+/// Former app names, newest first. Each is both the data folder name (only moved
+/// away, never created) and the process name of that app.
+const LEGACY_NAMES: [&str; 2] = ["Tower", "Oxira"];
 
 /// Errors from profile operations.
 #[derive(Debug, Error)]
@@ -413,7 +412,7 @@ impl ProfileRegistry {
     }
 }
 
-/// The default app data directory: `$HOME/Library/Application Support/Tower`
+/// The default app data directory: `$HOME/Library/Application Support/Tower Browser`
 /// on macOS. Returns `None` elsewhere or when `HOME` is unset or empty.
 /// The directory is never created here.
 #[must_use]
@@ -478,35 +477,59 @@ pub fn migrate_legacy_root(
     }
 }
 
-/// Moves the data folder from before the product rename to [`default_root`]
-/// (see [`migrate_legacy_root`]) and logs the outcome to stderr. Call it at
-/// startup, before the profile registry under the default root is opened.
+/// Moves the data folder of the first former name in [`LEGACY_NAMES`] that has
+/// one in `support` to `new`, by the rules of [`migrate_legacy_root`]. Returns
+/// that name and the outcome, or `None` when there was nothing to do. A folder
+/// that cannot move (old app running, error) ends the search, so an older
+/// folder never takes the place of a newer one.
+fn migrate_first_legacy_root(
+    new: &Path,
+    support: &Path,
+    mut old_app_running: impl FnMut(&str) -> bool,
+) -> Option<(&'static str, Migration)> {
+    for name in LEGACY_NAMES {
+        let old = support.join(name);
+        match migrate_legacy_root(new, &old, || old_app_running(name)) {
+            Migration::NothingToDo => {}
+            done => return Some((name, done)),
+        }
+    }
+    None
+}
+
+/// Moves the data folder from before a product rename to [`default_root`]
+/// (see [`migrate_legacy_root`]; "Tower" is tried before "Oxira") and logs the
+/// outcome to stderr. Call it at startup, before the profile registry under the
+/// default root is opened.
 pub fn migrate_default_root() {
     let Some(dir) = application_support() else {
         return;
     };
     let new = dir.join(brand::PRODUCT_NAME);
-    let old = dir.join(LEGACY_DATA_DIR);
-    match migrate_legacy_root(&new, &old, legacy_app_running) {
-        Migration::Moved => eprintln!("tower: moved old Oxira data to {}", new.display()),
+    let Some((name, done)) = migrate_first_legacy_root(&new, &dir, legacy_app_running) else {
+        return;
+    };
+    let old = dir.join(name);
+    match done {
+        Migration::Moved => eprintln!("tower: moved old {name} data to {}", new.display()),
         Migration::NothingToDo => {}
         Migration::OldAppRunning => eprintln!(
-            "tower: old Oxira data not moved: Oxira is running or could not be checked ({})",
+            "tower: old {name} data not moved: {name} is running or could not be checked ({})",
             old.display()
         ),
         Migration::Failed(e) => eprintln!(
-            "tower: old Oxira data not moved from {}: {e}",
+            "tower: old {name} data not moved from {}: {e}",
             old.display()
         ),
     }
 }
 
-/// Whether the app from before the product rename is running. Any doubt counts
+/// Whether the app with the former name `name` is running. Any doubt counts
 /// as running.
-fn legacy_app_running() -> bool {
+fn legacy_app_running(name: &str) -> bool {
     // `-a`: also match when the old app is an ancestor (it started this one).
     let status = Command::new("/usr/bin/pgrep")
-        .args(["-a", "-x", LEGACY_PROCESS_NAME])
+        .args(["-a", "-x", name])
         .output()
         .map(|out| out.status.code());
     // pgrep exits with 1 only when nothing matched.
@@ -913,5 +936,55 @@ mod tests {
         let done = migrate_legacy_root(&new, &old, || false);
         assert!(matches!(done, Migration::Failed(_)), "{done:?}");
         assert!(old.is_dir());
+    }
+
+    #[test]
+    fn the_tower_folder_moves_before_the_oxira_folder() {
+        let t = TestDir::new();
+        let new = t.0.join("Tower Browser");
+        for name in ["Tower", "Oxira"] {
+            fs::create_dir_all(t.0.join(name)).unwrap();
+            fs::write(t.0.join(name).join(REGISTRY_FILE), name).unwrap();
+        }
+        let done = migrate_first_legacy_root(&new, &t.0, |_| false);
+        assert!(
+            matches!(done, Some(("Tower", Migration::Moved))),
+            "{done:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(new.join(REGISTRY_FILE)).unwrap(),
+            "Tower"
+        );
+        // The new folder is never overwritten by the older one.
+        let again = migrate_first_legacy_root(&new, &t.0, |_| false);
+        assert!(again.is_none(), "{again:?}");
+        assert!(t.0.join("Oxira").is_dir());
+    }
+
+    #[test]
+    fn the_oxira_folder_moves_when_there_is_no_tower_folder() {
+        let t = TestDir::new();
+        let new = t.0.join("Tower Browser");
+        fs::create_dir_all(t.0.join("Oxira")).unwrap();
+        let done = migrate_first_legacy_root(&new, &t.0, |_| false);
+        assert!(
+            matches!(done, Some(("Oxira", Migration::Moved))),
+            "{done:?}"
+        );
+        assert!(new.is_dir() && !t.0.join("Oxira").exists());
+    }
+
+    #[test]
+    fn a_running_tower_app_keeps_both_old_folders() {
+        let t = TestDir::new();
+        let new = t.0.join("Tower Browser");
+        fs::create_dir_all(t.0.join("Tower")).unwrap();
+        fs::create_dir_all(t.0.join("Oxira")).unwrap();
+        let done = migrate_first_legacy_root(&new, &t.0, |name| name == "Tower");
+        assert!(
+            matches!(done, Some(("Tower", Migration::OldAppRunning))),
+            "{done:?}"
+        );
+        assert!(!new.exists() && t.0.join("Tower").is_dir() && t.0.join("Oxira").is_dir());
     }
 }

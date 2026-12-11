@@ -1060,9 +1060,9 @@ mod tests {
 
     #[test]
     fn the_default_browser_status_follows_the_bundle_and_the_current_default() {
-        let own = Some("/Applications/Tower.app");
+        let own = Some("/Applications/Tower Browser.app");
         assert_eq!(
-            default_browser_status(own, Some("/Applications/Tower.app/")),
+            default_browser_status(own, Some("/Applications/Tower Browser.app/")),
             DefaultBrowser::Default
         );
         assert_eq!(
@@ -1083,11 +1083,11 @@ mod tests {
     fn the_default_browser_texts_and_button() {
         assert_eq!(
             DefaultBrowser::Default.text(),
-            "Tower is your default browser"
+            "Tower Browser is your default browser"
         );
         assert_eq!(
             DefaultBrowser::NotDefault.text(),
-            "Tower is not your default browser"
+            "Tower Browser is not your default browser"
         );
         assert_eq!(
             DefaultBrowser::Unbundled.note(),
@@ -1099,7 +1099,7 @@ mod tests {
         assert!(!DefaultBrowser::Unbundled.can_set());
         assert_eq!(
             DefaultBrowser::button_label(),
-            "Make Tower the default browser"
+            "Make Tower Browser the default browser"
         );
         assert_eq!(default_browser_result(&Ok(())), "");
         assert!(default_browser_result(&Err("no".into())).contains("no"));

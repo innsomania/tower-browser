@@ -2718,7 +2718,7 @@ mod default_browser {
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{NSBundle, NSError, NSString, NSURL};
 
-    /// The path of this app's bundle (`.../Tower.app`), or `None` when the program does not run
+    /// The path of this app's bundle (`.../Tower Browser.app`), or `None` when the program does not run
     /// from an app bundle (a development run).
     pub fn bundle_path() -> Option<String> {
         let path = NSBundle::mainBundle().bundlePath().to_string();

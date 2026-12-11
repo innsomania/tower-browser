@@ -1,6 +1,6 @@
 # Tower Browser
 
-Tower is a desktop web browser for macOS, written in Rust. Web content is rendered by Chromium through CEF (Chromium Embedded Framework), and the browser interface around it is built with Slint. An engine-independent core drives the engine, so the project can also run against a mock engine that loads no real pages.
+Tower Browser is a desktop web browser for macOS, written in Rust. Web content is rendered by Chromium through CEF (Chromium Embedded Framework), and the browser interface around it is built with Slint. An engine-independent core drives the engine, so the project can also run against a mock engine that loads no real pages.
 
 ## Features
 
@@ -38,7 +38,7 @@ cd crates/engine-cef
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-Build the browser with the CEF engine, bundle it as `target/cef-app/Tower.app` and launch it:
+Build the browser with the CEF engine, bundle it as `target/cef-app/Tower Browser.app` and launch it:
 
 ```sh
 scripts/run-cef.sh
@@ -97,7 +97,7 @@ The profile options `--profile <dir>`, `--profile-name <name>`, `--private` and 
 
 ## Data location
 
-Browser data is stored in `~/Library/Application Support/Tower`. Data from the former name "Oxira" is moved to Tower on first launch (data folder, profile database and password key; the old Keychain item is kept).
+Browser data is stored in `~/Library/Application Support/Tower Browser`. A data folder from a former name ("Tower", else "Oxira") is moved there on first launch; for "Oxira" data the profile database and password key move too (the old Keychain item is kept).
 
 ## License
 

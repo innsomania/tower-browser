@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds Tower with the real CEF engine, wraps it in the macOS app bundle CEF
-# needs (Tower.app with the framework and helper apps) and launches it.
+# Builds Tower Browser with the real CEF engine, wraps it in the macOS app bundle CEF
+# needs (Tower Browser.app with the framework and helper apps) and launches it.
 #
 #   scripts/run-cef.sh [--release] [--build-only] [ui-shell options, e.g. --private]
 #
@@ -9,7 +9,7 @@
 # Where CEF comes from: TOWER_CEF_DIR if set (a folder that directly contains
 # "Chromium Embedded Framework.framework"), else crates/engine-cef/cef-sdk
 # (downloaded by the first build). The bundle gets its own copy of the framework.
-# The result is target/cef-app/Tower.app. macOS only.
+# The result is target/cef-app/Tower Browser.app. macOS only.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,16 +33,16 @@ cargo build ${release_flag[@]+"${release_flag[@]}"} -p ui-shell --features cef -
 stage="$root/target/cef-app/stage"
 rm -rf "$stage"
 mkdir -p "$stage"
-cp target/$profile/ui-shell "$stage/Tower"
+cp target/$profile/ui-shell "$stage/Tower Browser"
 cp target/$profile/tower-helper "$stage/tower-helper"
 
-rm -rf "$root/target/cef-app/Tower.app"
+rm -rf "$root/target/cef-app/Tower Browser.app"
 target/$profile/tower-bundle "$stage" "$root/target/cef-app" >/dev/null
-app="$root/target/cef-app/Tower.app"
+app="$root/target/cef-app/Tower Browser.app"
 echo "bundle: $app"
 
 if [ "$build_only" = 1 ]; then
   exit 0
 fi
 # Run the program directly (not via `open`) so options and output reach the terminal.
-exec "$app/Contents/MacOS/Tower" "$@"
+exec "$app/Contents/MacOS/Tower Browser" "$@"

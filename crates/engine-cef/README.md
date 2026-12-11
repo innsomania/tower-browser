@@ -14,8 +14,8 @@ then `ViewClosed`. **Downloads:** page downloads and `StartDownload` (CEF `start
 - **Debug output:** set `TOWER_CEF_DEBUG=1` to print each report, freeze, discard, revive and blocked request, plus view creation and the `ViewCreated`, `LoadStarted`, `LoadFinished` and `TitleChanged` events, to stderr (a restored background tab creates no view until it is activated).
 
 - **Closing:** closing a tab closes only its browser (`do_close` detaches the view; the Tower window stays open).
-- **Run it:** `scripts/run-cef.sh` from the repo root builds `ui-shell --features cef`, bundles `target/cef-app/Tower.app`
-  (framework + helper apps; icon from `resources/mac/Tower.icns`) and launches it. Default builds never use CEF.
+- **Run it:** `scripts/run-cef.sh` from the repo root builds `ui-shell --features cef`, bundles `target/cef-app/Tower Browser.app`
+  (framework + helper apps; icon from `resources/mac/Tower Browser.icns`) and launches it. Default builds never use CEF.
 - **Message pump:** CEF asks for work through `on_schedule_message_pump_work` (`src/message_pump.rs`); the main queue runs `do_message_loop_work` after the delay (never re-entrant, never after shutdown starts). The 33 ms UI timer is only the fallback and runs queued commands.
 - **Optimized app:** `scripts/run-cef.sh --release` (optionally with `--build-only`) builds and bundles from `target/release`.
 - **Where CEF is found at run time:** one place, `src/location.rs`: `TOWER_CEF_DIR` if set, else the bundle's

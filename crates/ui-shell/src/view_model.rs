@@ -363,7 +363,7 @@ pub enum Command {
     /// ⌘,: like `ShowSettings(None)`, but closes the panel when it is open in this window
     /// ([`crate::panels::settings_step`]). Never sent to the core.
     ToggleSettings,
-    /// Quit the app (the dots menu's "Quit Tower"): the same way as closing the last window
+    /// Quit the app (the dots menu's "Quit Tower Browser"): the same way as closing the last window
     /// (`quit_app` in `main.rs`: the event loop stops, then the core saves the session and is
     /// joined). Handled by the application's window code, never sent to the core.
     Quit,

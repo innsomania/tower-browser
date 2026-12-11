@@ -219,7 +219,7 @@ mod tests {
     use super::*;
 
     fn all() -> Vec<Item> {
-        specs("Tower")
+        specs("Tower Browser")
             .into_iter()
             .flat_map(|s| s.rows)
             .flatten()
@@ -228,22 +228,25 @@ mod tests {
 
     #[test]
     fn three_menus_in_order() {
-        let titles: Vec<String> = specs("Tower").into_iter().map(|s| s.title).collect();
-        assert_eq!(titles, ["Tower", "Edit", "Window"]);
+        let titles: Vec<String> = specs("Tower Browser")
+            .into_iter()
+            .map(|s| s.title)
+            .collect();
+        assert_eq!(titles, ["Tower Browser", "Edit", "Window"]);
     }
 
     #[test]
     fn app_name_is_used_in_titles() {
         let items = all();
-        assert!(items.iter().any(|i| i.title == "Quit Tower"));
-        assert!(items.iter().any(|i| i.title == "Hide Tower"));
-        assert!(items.iter().any(|i| i.title == "About Tower"));
+        assert!(items.iter().any(|i| i.title == "Quit Tower Browser"));
+        assert!(items.iter().any(|i| i.title == "Hide Tower Browser"));
+        assert!(items.iter().any(|i| i.title == "About Tower Browser"));
     }
 
     #[test]
     fn standard_shortcuts_are_present() {
         let find = |title: &str| all().into_iter().find(|i| i.title == title).unwrap();
-        assert_eq!(find("Hide Tower").key, "h");
+        assert_eq!(find("Hide Tower Browser").key, "h");
         assert_eq!(find("Hide Others").extra, Extra::Option);
         assert_eq!(find("Redo").extra, Extra::Shift);
         assert_eq!(find("Minimize").selector, "performMiniaturize:");
