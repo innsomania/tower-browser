@@ -15,6 +15,7 @@ use crate::settings_logic::Section;
 use crate::suggest::{
     Choice, Local, Panel, Reply, Request, Row, RowKind, RowsMotion, SearchAction,
 };
+use crate::swipe::{PageScale, PageState, Pinch};
 use crate::theme::{ModeChoice, Palette, Rgba};
 use crate::update_notice::UpdateNotice;
 use crate::view_model::{
@@ -59,6 +60,8 @@ pub struct Shell {
     pop: Pop,
     /// The active tab as of the last update (a switch closes the panels).
     last_active: Cell<Option<TabId>>,
+    /// The estimated pinch zoom of the active page (the swipe gesture).
+    page_scale: RefCell<PageScale>,
     ctx: Ctx,
     /// Whether the active tab's page is in full screen, as last told to
     /// `fullscreen_host`.
@@ -2673,6 +2676,7 @@ impl Shell {
             suggest,
             pop,
             last_active: Cell::new(None),
+            page_scale: RefCell::default(),
             ctx,
             fullscreen: Cell::new(false),
             fullscreen_host: RefCell::new(None),
@@ -2902,6 +2906,29 @@ impl Shell {
         self.ctx.act(|m| if back { m.back() } else { m.forward() });
     }
 
+    /// Tells the zoom estimate which page is active now.
+    fn observe_page(&self) {
+        let vm = self.vm.borrow();
+        self.page_scale.borrow_mut().observe(PageState {
+            tab: vm.active_id(),
+            loading: vm.is_loading(),
+            progress: vm.load_progress(),
+        });
+    }
+
+    /// A pinch or smart zoom happened over the active page.
+    pub fn page_pinch(&self, pinch: Pinch) {
+        self.observe_page();
+        self.page_scale.borrow_mut().pinch(pinch);
+    }
+
+    /// Whether the active page is pinch-zoomed in (an estimate, see
+    /// [`PageScale`]).
+    pub fn page_zoomed(&self) -> bool {
+        self.observe_page();
+        self.page_scale.borrow().is_zoomed()
+    }
+
     /// A click outside the panel, on the page: the address field closes.
     pub fn panel_dismiss(&self) {
         self.ctx.act(|m| {
@@ -3045,6 +3072,8 @@ impl Shell {
             vm.apply(update);
             vm.take_pending()
         };
+        // Every update is seen, so no new load or tab switch is missed.
+        self.observe_page();
         // A tab switch or a navigation ended a search.
         for command in pending {
             (self.ctx.sink)(command);

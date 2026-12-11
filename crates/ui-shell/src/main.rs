@@ -1120,6 +1120,12 @@ fn start_swipe(window: WindowId, key: chrome_native::WindowKey) {
                 win.shell.go_history(dir == Dir::Back);
             }
         }),
+        pinch: Box::new(move |pinch| {
+            if let Some(win) = window_ui(window) {
+                win.shell.page_pinch(pinch);
+            }
+        }),
+        zoomed: Box::new(move || window_ui(window).is_some_and(|win| win.shell.page_zoomed())),
     };
     chrome_native::swipe_install(key, events);
 }

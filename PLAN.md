@@ -336,7 +336,7 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - [x] AN2. Panels, menus, popovers, Launchpad open/close scale+fade (check: 7 checks) — worker: focused
 - [x] AN3. Thin page-load progress bar fed by CEF loading progress (check: 7 checks) — worker: heavy
 - [x] AN4. Two-finger swipe back/forward with an arrow indicator (check: 7 checks) — worker: heavy
-- [ ] AN5. Pinch-to-zoom on the page, smooth scrolling check (check: 7 checks) — worker: focused
+- [x] AN5. Pinch-to-zoom on the page, smooth scrolling check (check: 7 checks) — worker: focused
 - [x] AN2b. Every button and clickable in the shell: hover, press (scale ~0.94 + darken), release spring, focus ring, disabled look, one shared component; audit list of every clickable and its state (user: "buton davranislari animayonalri , yani hersey") (check: 7 checks + audit list) — worker: focused
 - [ ] AN6. Real-use check with screenshots, one release build, install (check: screenshots; user tries gestures) — worker: ui
 
@@ -400,3 +400,5 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - 2026-12-10: AN3 done (heavy worker, 967 s): CEF on_loading_progress_change -> LoadProgress (whole percent, only on change) -> core-tabs progress map (memory only) -> TabInfo/TabView.progress -> 2 px Theme.accent bar in the band's last 2 px (y 56-58, inset 14 px), min 8 % at start, 200 ms ease-out, fills and fades 250 ms on finish, fades at once on stop/error, no bar on blank/full screen, instant on tab switch and with Reduce Motion. Planner ran all 7 checks: pass (engine-cef 105 incl. 2 new, workspace 866). Not seen in the running app (AN6). Next: AN4.
 - 2026-12-10: AN4 started on apec/animations; heavy worker, task .apec/tasks/an4.md.
 - 2026-12-11: AN4 done (user: "Evet"): swipe.rs state machine, one ScrollWheel monitor (events never swallowed), 36 pt glass circle above the page view; commit at 25 % of page width (min 120 pt) or a fast flick. Review found 3 defects (stale flick speed, Reduce Motion slide, animation clash), fixed by a focused worker (an4b). Planner ran all 7 checks: pass (engine-cef 106, workspace 880). Not seen in the running app (AN6). Next: AN5.
+- 2026-12-11: AN5 started on apec/animations; focused worker, .apec/tasks/an5.md (verify nothing blocks pinch/scroll; no swipe while pinch-zoomed).
+- 2026-12-11: AN5 done: nothing in our code blocks pinch or momentum scroll (engine-cef unchanged); new PageScale estimate keeps the back/forward swipe off while the page is pinch-zoomed, a pinch cancels a running swipe. Planner read the diff and ran all 7 checks: pass (engine-cef 106, workspace 885). Not seen in the running app (AN6). Next: AN6.

@@ -157,7 +157,8 @@ mod imp {
     use ui_shell::panels::{self, PopMode};
     use ui_shell::suggest::{layout, release_row};
     use ui_shell::swipe::{
-        Action as SwipeAction, Context as SwipeContext, Dir, Input as SwipeInput, Phase, Swipe,
+        Action as SwipeAction, Context as SwipeContext, Dir, Input as SwipeInput, Phase, Pinch,
+        Swipe,
     };
     use ui_shell::theme::{ModeChoice, Palette, Rgba, band_motion_on};
 
@@ -2364,6 +2365,10 @@ mod imp {
         pub history: Box<dyn Fn() -> (bool, bool)>,
         /// Goes back or forward in the active tab.
         pub go: Box<dyn Fn(Dir)>,
+        /// A pinch or smart zoom happened over the page.
+        pub pinch: Box<dyn Fn(Pinch)>,
+        /// Whether the page is pinch-zoomed in (an estimate).
+        pub zoomed: Box<dyn Fn() -> bool>,
     }
 
     struct SwipeHost {
@@ -2425,7 +2430,7 @@ mod imp {
     }
 
     /// Adds the swipe indicator above the page view of window `key` and starts
-    /// the (process-wide) scroll monitor on first use. Call after
+    /// the (process-wide) scroll and pinch monitor on first use. Call after
     /// [`add_page_view`] and [`install`]. Main thread only.
     pub fn swipe_install(key: WindowKey, events: SwipeEvents) -> bool {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -2465,14 +2470,22 @@ mod imp {
         if !SWIPE_MONITOR.with(|m| m.replace(true)) {
             let handler = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
                 // SAFETY: AppKit passes a live event that stays valid for this call.
-                swipe_event(unsafe { event.as_ref() });
-                // Never swallowed: the page scrolls as before.
+                let ev = unsafe { event.as_ref() };
+                let kind = ev.r#type();
+                if kind == NSEventType::Magnify {
+                    pinch_event(ev, Pinch::Magnify(ev.magnification()));
+                } else if kind == NSEventType::SmartMagnify {
+                    pinch_event(ev, Pinch::Smart);
+                } else {
+                    swipe_event(ev);
+                }
+                // Never swallowed: the page scrolls and zooms by itself.
                 event.as_ptr()
             });
             // SAFETY: the block returns the event it was given, as required.
             let token = unsafe {
                 NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-                    NSEventMask::ScrollWheel,
+                    NSEventMask::ScrollWheel | NSEventMask::Magnify | NSEventMask::SmartMagnify,
                     &handler,
                 )
             };
@@ -2506,6 +2519,46 @@ mod imp {
         }
     }
 
+    /// Whether the event's pointer is within `view`'s bounds.
+    fn over_view(event: &NSEvent, view: &NSView) -> bool {
+        let local = view.convertPoint_fromView(event.locationInWindow(), None);
+        let b = view.bounds();
+        local.x >= b.origin.x
+            && local.x <= b.origin.x + b.size.width
+            && local.y >= b.origin.y
+            && local.y <= b.origin.y + b.size.height
+    }
+
+    /// One pinch or smart zoom event: over a page it updates the zoom estimate
+    /// and cancels a running swipe.
+    fn pinch_event(event: &NSEvent, pinch: Pinch) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(window) = event.window(mtm) else {
+            return;
+        };
+        let key = window_key(&window);
+        let Some(events) = SWIPES.with(|s| s.borrow().get(&key).map(|h| h.events.clone())) else {
+            return;
+        };
+        let Some(view) = PAGES.with(|p| p.borrow().get(&key).map(|v| v.view.clone())) else {
+            return;
+        };
+        if view.isHidden() || !over_view(event, &view) {
+            return;
+        }
+        (events.pinch)(pinch);
+        let action = SWIPES.with(|s| {
+            s.borrow_mut()
+                .get_mut(&key)
+                .map_or(SwipeAction::Nothing, |h| h.swipe.abort())
+        });
+        if let SwipeAction::Release { dir, navigate } = action {
+            swipe_release(key, &view, dir, navigate);
+        }
+    }
+
     /// One trackpad scroll event anywhere in the app. The window is found
     /// from the event (an open panel or pop window is another window, so it
     /// never matches); the page area is the page view's bounds.
@@ -2533,12 +2586,7 @@ mod imp {
         }) else {
             return;
         };
-        let local = view.convertPoint_fromView(event.locationInWindow(), None);
-        let b = view.bounds();
-        let inside = local.x >= b.origin.x
-            && local.x <= b.origin.x + b.size.width
-            && local.y >= b.origin.y
-            && local.y <= b.origin.y + b.size.height;
+        let inside = over_view(event, &view);
         let (can_back, can_forward) = (events.history)();
         let ctx = SwipeContext {
             // Only read when the gesture begins.
@@ -2548,6 +2596,7 @@ mod imp {
                 && NSEvent::isSwipeTrackingFromScrollEventsEnabled(),
             can_back,
             can_forward,
+            zoomed: (events.zoomed)(),
             width: view.frame().size.width,
         };
         let input = SwipeInput {

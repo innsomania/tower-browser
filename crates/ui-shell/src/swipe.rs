@@ -9,6 +9,11 @@
 //! swallowed: the page scrolls as before, so a horizontally scrollable area in
 //! a page may also start the indicator. The commit point is high for that
 //! reason.
+//!
+//! A pinch-zoomed page pans on horizontal scrolling, so no swipe starts then
+//! ([`Context::zoomed`]), and a pinch cancels a running one ([`Swipe::abort`]).
+//! The browser process is not told the page's scale: [`PageScale`] estimates
+//! it from the pinch events.
 
 /// Which way the swipe goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +55,8 @@ pub struct Context {
     pub enabled: bool,
     pub can_back: bool,
     pub can_forward: bool,
+    /// The page is pinch-zoomed in (see [`PageScale`]): it pans instead.
+    pub zoomed: bool,
     /// Width of the page area in points.
     pub width: f64,
 }
@@ -69,6 +76,79 @@ pub enum Action {
         dir: Dir,
         navigate: bool,
     },
+}
+
+/// A trackpad gesture over the page that changes its visual zoom. The page
+/// handles it by itself; this only feeds [`PageScale`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pinch {
+    /// A pinch step: `NSEvent.magnification` (the scale grows by `1 + it`).
+    Magnify(f64),
+    /// A two-finger double tap (smart zoom).
+    Smart,
+}
+
+/// What shows that the page under the estimate is another one now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageState {
+    /// The active tab.
+    pub tab: Option<u64>,
+    /// It loads a document (true from the committed navigation on).
+    pub loading: bool,
+    /// Its load progress, 0..=100.
+    pub progress: u8,
+}
+
+/// Chromium's smallest and largest pinch scale on macOS
+/// (`WebPreferences::default_{minimum,maximum}_page_scale_factor`).
+pub const PAGE_SCALE_MIN: f64 = 1.0;
+pub const PAGE_SCALE_MAX: f64 = 3.0;
+/// A scale above this counts as zoomed in.
+pub const PAGE_SCALE_ZOOMED: f64 = 1.01;
+/// The scale assumed after a smart zoom (the real one depends on the page).
+pub const PAGE_SCALE_SMART: f64 = 2.0;
+
+/// The estimated pinch scale of one window's active page. It is an estimate:
+/// a smart zoom that did nothing on the page still counts as zoomed, until the
+/// next double tap, pinch out, navigation or tab switch.
+#[derive(Clone, Copy, Debug)]
+pub struct PageScale {
+    scale: f64,
+    page: PageState,
+}
+
+impl Default for PageScale {
+    fn default() -> Self {
+        Self {
+            scale: PAGE_SCALE_MIN,
+            page: PageState::default(),
+        }
+    }
+}
+
+impl PageScale {
+    pub fn is_zoomed(&self) -> bool {
+        self.scale > PAGE_SCALE_ZOOMED
+    }
+
+    pub fn pinch(&mut self, pinch: Pinch) {
+        self.scale = match pinch {
+            Pinch::Magnify(by) => (self.scale * (1.0 + by)).clamp(PAGE_SCALE_MIN, PAGE_SCALE_MAX),
+            Pinch::Smart if self.is_zoomed() => PAGE_SCALE_MIN,
+            Pinch::Smart => PAGE_SCALE_SMART,
+        };
+    }
+
+    /// Takes the page as it is now; the scale goes back to 1 when the active
+    /// tab changed or a new document began to load (a load that was not
+    /// running before, or whose progress started over).
+    pub fn observe(&mut self, now: PageState) {
+        let before = std::mem::replace(&mut self.page, now);
+        let new_load = now.loading && (!before.loading || now.progress < before.progress);
+        if now.tab != before.tab || new_load {
+            self.scale = PAGE_SCALE_MIN;
+        }
+    }
 }
 
 /// Movement that decides horizontal or not, in points.
@@ -149,7 +229,7 @@ impl Swipe {
                     navigate: false,
                 };
             }
-            self.state = if ctx.enabled {
+            self.state = if ctx.enabled && !ctx.zoomed {
                 State::Pending { dx: 0.0, dy: 0.0 }
             } else {
                 State::Idle
@@ -250,7 +330,7 @@ impl Swipe {
         }
     }
 
-    /// Forgets the gesture (the window lost the page, full screen began, ...):
+    /// Forgets the gesture (a pinch began, ...):
     /// the host slides the indicator back.
     pub fn abort(&mut self) -> Action {
         let was = std::mem::replace(&mut self.state, State::Idle);
@@ -283,6 +363,7 @@ mod tests {
         enabled: true,
         can_back: true,
         can_forward: true,
+        zoomed: false,
         width: 1000.0,
     };
 
@@ -534,6 +615,101 @@ mod tests {
             }
         );
         assert_eq!(s.abort(), Action::Nothing);
+    }
+
+    /// Whether a new horizontal gesture starts a swipe at this estimate.
+    fn swipes(scale: &PageScale) -> bool {
+        let ctx = Context {
+            zoomed: scale.is_zoomed(),
+            ..CTX
+        };
+        let mut s = Swipe::new();
+        s.feed(ev(Some(Phase::Began), 30.0, 0.0, 0.0), ctx);
+        s.is_active()
+    }
+
+    #[test]
+    fn pinch_in_blocks_swipe_and_pinch_out_enables_it_again() {
+        let mut scale = PageScale::default();
+        assert!(swipes(&scale));
+        scale.pinch(Pinch::Magnify(0.2));
+        scale.pinch(Pinch::Magnify(0.2));
+        assert!(!swipes(&scale));
+        scale.pinch(Pinch::Magnify(-0.2));
+        assert!(!swipes(&scale));
+        scale.pinch(Pinch::Magnify(-0.4));
+        assert!(swipes(&scale));
+    }
+
+    #[test]
+    fn pinch_scale_is_clamped() {
+        let mut scale = PageScale::default();
+        scale.pinch(Pinch::Magnify(-0.9));
+        assert_eq!(scale.scale, PAGE_SCALE_MIN);
+        for _ in 0..20 {
+            scale.pinch(Pinch::Magnify(0.5));
+        }
+        assert_eq!(scale.scale, PAGE_SCALE_MAX);
+        // So one full pinch out from the top reaches 1 again.
+        scale.pinch(Pinch::Magnify(-0.7));
+        assert!(!scale.is_zoomed());
+    }
+
+    #[test]
+    fn smart_magnify_toggles() {
+        let mut scale = PageScale::default();
+        scale.pinch(Pinch::Smart);
+        assert!(!swipes(&scale));
+        scale.pinch(Pinch::Smart);
+        assert!(swipes(&scale));
+        scale.pinch(Pinch::Magnify(0.5));
+        scale.pinch(Pinch::Smart);
+        assert!(!scale.is_zoomed());
+    }
+
+    #[test]
+    fn new_document_or_tab_resets_the_scale() {
+        let page = |tab, loading, progress| PageState {
+            tab: Some(tab),
+            loading,
+            progress,
+        };
+        let zoom_then = |before, after| {
+            let mut scale = PageScale::default();
+            scale.observe(before);
+            scale.pinch(Pinch::Smart);
+            scale.observe(after);
+            scale.is_zoomed()
+        };
+        let idle = page(1, false, 100);
+        // Same document: title, address or history flags changed, load ended.
+        assert!(zoom_then(idle, idle));
+        assert!(zoom_then(page(1, true, 40), page(1, true, 80)));
+        assert!(zoom_then(page(1, true, 80), idle));
+        // A committed navigation, also over a running load, or another tab.
+        assert!(!zoom_then(idle, page(1, true, 0)));
+        assert!(!zoom_then(page(1, true, 80), page(1, true, 0)));
+        assert!(!zoom_then(idle, page(2, false, 100)));
+    }
+
+    #[test]
+    fn pinch_during_a_swipe_cancels_it() {
+        let mut s = started();
+        s.feed(ev(Some(Phase::Changed), 400.0, 0.0, 0.01), CTX);
+        assert_eq!(
+            s.abort(),
+            Action::Release {
+                dir: Dir::Back,
+                navigate: false
+            }
+        );
+        // The rest of the scroll gesture does nothing.
+        for phase in [Phase::Changed, Phase::Ended] {
+            assert_eq!(
+                s.feed(ev(Some(phase), 400.0, 0.0, 0.02), CTX),
+                Action::Nothing
+            );
+        }
     }
 
     #[test]
