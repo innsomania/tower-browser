@@ -1106,6 +1106,24 @@ fn start_settings_host(ui: &Rc<SettingsUi>) {
     // The timer's closure keeps itself alive until it stops.
 }
 
+/// Two-finger swipe between pages in one window (see `ui_shell::swipe`).
+#[cfg(target_os = "macos")]
+fn start_swipe(window: WindowId, key: chrome_native::WindowKey) {
+    use ui_shell::swipe::Dir;
+
+    let events = chrome_native::SwipeEvents {
+        history: Box::new(move || {
+            window_ui(window).map_or((false, false), |win| win.shell.history_flags())
+        }),
+        go: Box::new(move |dir| {
+            if let Some(win) = window_ui(window) {
+                win.shell.go_history(dir == Dir::Back);
+            }
+        }),
+    };
+    chrome_native::swipe_install(key, events);
+}
+
 /// Shows the suggestion panel's window and, once it has a native handle, makes
 /// it the overlay host (see `chrome_native::panel_install`). Nothing is visible
 /// until the panel has rows.
@@ -1283,7 +1301,9 @@ fn remove_window(window: WindowId) {
         let _ = win.shell.pop_window.hide();
         let _ = win.shell.window.hide();
         #[cfg(target_os = "macos")]
-        win.native.set(None);
+        if let Some(key) = win.native.take() {
+            chrome_native::swipe_remove(key);
+        }
     }
 }
 
@@ -1459,6 +1479,7 @@ fn attach_macos(
             );
             if let Some(key) = installed {
                 win.native.set(Some(key));
+                start_swipe(window, key);
                 start_panel_host(
                     window,
                     &win.shell,

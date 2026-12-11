@@ -2891,6 +2891,17 @@ impl Shell {
         self.suggest.render();
     }
 
+    /// Whether the active tab can go back and forward (the swipe gesture).
+    pub fn history_flags(&self) -> (bool, bool) {
+        let vm = self.vm.borrow();
+        (vm.can_go_back(), vm.can_go_forward())
+    }
+
+    /// Goes back (`back`) or forward in the active tab, like the buttons.
+    pub fn go_history(&self, back: bool) {
+        self.ctx.act(|m| if back { m.back() } else { m.forward() });
+    }
+
     /// A click outside the panel, on the page: the address field closes.
     pub fn panel_dismiss(&self) {
         self.ctx.act(|m| {
