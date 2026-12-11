@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 engine-api = { path = "../engine-api" }
-cef = { version = "=156.2.0", features = ["build-util", "sandbox", "resources"] }
+cef = { version = "=156.7.0", features = ["build-util", "sandbox", "resources"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time"] }
 url = { version = "2.5", features = ["serde"] }
 thiserror = "2.0"
