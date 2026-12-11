@@ -41,6 +41,10 @@
 //!   when it hides. Its place and size come from `panels::layout`; a click on
 //!   the page outside it (below the band) is reported, so it can close.
 //!
+//! * The swipe indicator ([`swipe_install`]): a small glass circle with a chevron, added
+//!   above the page view; one process-wide scroll monitor (never swallowing events) feeds
+//!   `ui_shell::swipe` and finds the window and the page area from the event.
+//!
 //! Every window has its own set of views (and its own suggestion panel): the
 //! calls that act on one window take the [`WindowKey`] [`install`] returned
 //! for it. A private window's navigation pill starts further right, making
@@ -56,12 +60,13 @@ const BAND_HEIGHT: f64 = 58.0;
 
 #[cfg(target_os = "macos")]
 pub use imp::{
-    Look, PanelEvents, PopEvents, WindowKey, add_page_view, apply, begin_window_drag,
+    Look, PanelEvents, PopEvents, SwipeEvents, WindowKey, add_page_view, apply, begin_window_drag,
     disable_window_tabbing, install, nav_pill_x, on_window_exit_fullscreen, panel_fade,
     panel_install, panel_set, pick_csv_file, pick_folder, pop_fade, pop_install, pop_pointer,
     pop_set, reduce_motion, reduce_transparency, set_island, set_page_blank, set_page_fullscreen,
-    settings_attach, settings_detach, settings_install, settings_paint, system_is_dark,
-    toggle_window_fullscreen, utc_offset_ms, window_is_fullscreen, zoom_window,
+    settings_attach, settings_detach, settings_install, settings_paint, swipe_install,
+    swipe_remove, system_is_dark, toggle_window_fullscreen, utc_offset_ms, window_is_fullscreen,
+    zoom_window,
 };
 
 #[cfg(target_os = "macos")]
@@ -132,15 +137,15 @@ mod imp {
     use objc2_app_kit::{
         NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance, NSAppearanceCustomization,
         NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSAutoresizingMaskOptions,
-        NSBox, NSBoxType, NSColor, NSEvent, NSEventMask, NSEventType, NSGradient, NSImage,
-        NSImageScaling, NSImageView, NSModalResponseOK, NSOpenPanel, NSTitlePosition, NSView,
-        NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-        NSVisualEffectView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
-        NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification,
-        NSWindowDidEndLiveResizeNotification, NSWindowDidEnterFullScreenNotification,
-        NSWindowDidExitFullScreenNotification, NSWindowDidResizeNotification,
-        NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
-        NSWorkspace,
+        NSBox, NSBoxType, NSColor, NSEvent, NSEventMask, NSEventPhase, NSEventType, NSGradient,
+        NSImage, NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSModalResponseOK,
+        NSOpenPanel, NSTitlePosition, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+        NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
+        NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification,
+        NSWindowDidChangeOcclusionStateNotification, NSWindowDidEndLiveResizeNotification,
+        NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+        NSWindowDidResizeNotification, NSWindowOcclusionState, NSWindowOrderingMode,
+        NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
     };
     use objc2_foundation::{
         NSArray, NSNotification, NSNotificationCenter, NSNumber, NSObjectProtocol, NSPoint,
@@ -151,6 +156,10 @@ mod imp {
     use super::BAND_HEIGHT;
     use ui_shell::panels::{self, PopMode};
     use ui_shell::suggest::{layout, release_row};
+    use ui_shell::swipe::{
+        Action as SwipeAction, Context as SwipeContext, Dir, Input as SwipeInput, Phase, Pinch,
+        Swipe,
+    };
     use ui_shell::theme::{ModeChoice, Palette, Rgba, band_motion_on};
 
     // Core Animation is reached through the Objective-C runtime (`class!`); make sure the
@@ -2338,6 +2347,363 @@ mod imp {
         #[allow(clippy::cast_possible_truncation)]
         Some((child, size.width as i32, size.height as i32))
     }
+
+    // ---- Swipe between pages: the arrow indicator and the scroll monitor ----
+
+    /// Diameter of the indicator circle.
+    const SWIPE_SIZE: f64 = 36.0;
+    /// Gap between the circle and the page edge when it is fully in.
+    const SWIPE_EDGE: f64 = 12.0;
+    /// Slide back after a release before the commit point.
+    const SWIPE_SLIDE_S: f64 = 0.2;
+    /// Fade out after a navigating release.
+    const SWIPE_FADE_S: f64 = 0.18;
+
+    /// What the swipe needs from the window's shell.
+    pub struct SwipeEvents {
+        /// Whether the active tab can go back and forward.
+        pub history: Box<dyn Fn() -> (bool, bool)>,
+        /// Goes back or forward in the active tab.
+        pub go: Box<dyn Fn(Dir)>,
+        /// A pinch or smart zoom happened over the page.
+        pub pinch: Box<dyn Fn(Pinch)>,
+        /// Whether the page is pinch-zoomed in (an estimate).
+        pub zoomed: Box<dyn Fn() -> bool>,
+    }
+
+    struct SwipeHost {
+        events: Rc<SwipeEvents>,
+        swipe: Swipe,
+        glass: Glass,
+        arrow: Retained<NSImageView>,
+        /// The direction the indicator shows now (`None`: hidden or leaving).
+        shown: Option<Dir>,
+        armed: bool,
+        /// Raised by every show, so a late animation end cannot hide a new one.
+        generation: u64,
+    }
+
+    thread_local! {
+        static SWIPES: RefCell<HashMap<WindowKey, SwipeHost>> = RefCell::new(HashMap::new());
+        static SWIPE_MONITOR: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn swipe_arrow(dir: Dir, armed: bool) -> Option<Retained<NSImage>> {
+        let name = NSString::from_str(match dir {
+            Dir::Back => "chevron.left",
+            Dir::Forward => "chevron.right",
+        });
+        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, None)?;
+        // Medium weight; bold once the commit point is passed.
+        let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(
+            15.0,
+            if armed { 0.56 } else { 0.23 },
+        );
+        image.imageWithSymbolConfiguration(&config)
+    }
+
+    /// Fill, arrow weight and arrow color for the armed / not armed look.
+    fn swipe_paint(host: &SwipeHost, dir: Dir, armed: bool) {
+        host.glass.view.setMaterial(NSVisualEffectMaterial::Popover);
+        if armed {
+            host.glass.tint.setFillColor(&NSColor::controlAccentColor());
+            host.arrow.setContentTintColor(Some(&NSColor::whiteColor()));
+        } else {
+            host.glass
+                .tint
+                .setFillColor(&NSColor::controlBackgroundColor().colorWithAlphaComponent(0.6));
+            host.arrow.setContentTintColor(Some(&NSColor::labelColor()));
+        }
+        host.glass.tint.setBorderColor(&NSColor::separatorColor());
+        host.arrow.setImage(swipe_arrow(dir, armed).as_deref());
+    }
+
+    /// The circle's frame at `progress` (0 outside the page edge, 1 fully in).
+    fn swipe_frame(page: NSRect, dir: Dir, progress: f64) -> NSRect {
+        let travel = SWIPE_SIZE + SWIPE_EDGE;
+        let x = match dir {
+            Dir::Back => page.origin.x - SWIPE_SIZE + progress * travel,
+            Dir::Forward => page.origin.x + page.size.width - progress * travel,
+        };
+        let y = page.origin.y + (page.size.height - SWIPE_SIZE) / 2.0;
+        NSRect::new(NSPoint::new(x, y), NSSize::new(SWIPE_SIZE, SWIPE_SIZE))
+    }
+
+    /// Adds the swipe indicator above the page view of window `key` and starts
+    /// the (process-wide) scroll and pinch monitor on first use. Call after
+    /// [`add_page_view`] and [`install`]. Main thread only.
+    pub fn swipe_install(key: WindowKey, events: SwipeEvents) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        let Some((page, parent)) = PAGES.with(|p| {
+            p.borrow().get(&key).and_then(|v| {
+                // SAFETY: plain getter on a live view; main thread.
+                let parent = unsafe { v.view.superview() }?;
+                Some((v.view.clone(), parent))
+            })
+        }) else {
+            return false;
+        };
+        let size = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(SWIPE_SIZE, SWIPE_SIZE));
+        let glass = glass(mtm, size, SWIPE_SIZE / 2.0);
+        let arrow = NSImageView::initWithFrame(NSImageView::alloc(mtm), size);
+        arrow.setImageScaling(NSImageScaling::ScaleNone);
+        glass.view.addSubview(&arrow);
+        glass.view.setHidden(true);
+        // Above the page view (and so above the engine's views inside it).
+        parent.addSubview_positioned_relativeTo(
+            &glass.view,
+            NSWindowOrderingMode::Above,
+            Some(&page),
+        );
+        let host = SwipeHost {
+            events: Rc::new(events),
+            swipe: Swipe::new(),
+            glass,
+            arrow,
+            shown: None,
+            armed: false,
+            generation: 0,
+        };
+        SWIPES.with(|s| s.borrow_mut().insert(key, host));
+        if !SWIPE_MONITOR.with(|m| m.replace(true)) {
+            let handler = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+                // SAFETY: AppKit passes a live event that stays valid for this call.
+                let ev = unsafe { event.as_ref() };
+                let kind = ev.r#type();
+                if kind == NSEventType::Magnify {
+                    pinch_event(ev, Pinch::Magnify(ev.magnification()));
+                } else if kind == NSEventType::SmartMagnify {
+                    pinch_event(ev, Pinch::Smart);
+                } else {
+                    swipe_event(ev);
+                }
+                // Never swallowed: the page scrolls and zooms by itself.
+                event.as_ptr()
+            });
+            // SAFETY: the block returns the event it was given, as required.
+            let token = unsafe {
+                NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                    NSEventMask::ScrollWheel | NSEventMask::Magnify | NSEventMask::SmartMagnify,
+                    &handler,
+                )
+            };
+            // The monitor lives for the process lifetime.
+            std::mem::forget(token);
+        }
+        true
+    }
+
+    /// Forgets the swipe state of a closed window and removes its indicator.
+    pub fn swipe_remove(key: WindowKey) {
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        if let Some(host) = SWIPES.with(|s| s.borrow_mut().remove(&key)) {
+            host.glass.view.removeFromSuperview();
+        }
+    }
+
+    fn swipe_phase(phase: NSEventPhase) -> Option<Phase> {
+        if phase.contains(NSEventPhase::Began) {
+            Some(Phase::Began)
+        } else if phase.contains(NSEventPhase::Cancelled) {
+            Some(Phase::Cancelled)
+        } else if phase.contains(NSEventPhase::Ended) {
+            Some(Phase::Ended)
+        } else if phase.contains(NSEventPhase::Changed) {
+            Some(Phase::Changed)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the event's pointer is within `view`'s bounds.
+    fn over_view(event: &NSEvent, view: &NSView) -> bool {
+        let local = view.convertPoint_fromView(event.locationInWindow(), None);
+        let b = view.bounds();
+        local.x >= b.origin.x
+            && local.x <= b.origin.x + b.size.width
+            && local.y >= b.origin.y
+            && local.y <= b.origin.y + b.size.height
+    }
+
+    /// One pinch or smart zoom event: over a page it updates the zoom estimate
+    /// and cancels a running swipe.
+    fn pinch_event(event: &NSEvent, pinch: Pinch) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(window) = event.window(mtm) else {
+            return;
+        };
+        let key = window_key(&window);
+        let Some(events) = SWIPES.with(|s| s.borrow().get(&key).map(|h| h.events.clone())) else {
+            return;
+        };
+        let Some(view) = PAGES.with(|p| p.borrow().get(&key).map(|v| v.view.clone())) else {
+            return;
+        };
+        if view.isHidden() || !over_view(event, &view) {
+            return;
+        }
+        (events.pinch)(pinch);
+        let action = SWIPES.with(|s| {
+            s.borrow_mut()
+                .get_mut(&key)
+                .map_or(SwipeAction::Nothing, |h| h.swipe.abort())
+        });
+        if let SwipeAction::Release { dir, navigate } = action {
+            swipe_release(key, &view, dir, navigate);
+        }
+    }
+
+    /// One trackpad scroll event anywhere in the app. The window is found
+    /// from the event (an open panel or pop window is another window, so it
+    /// never matches); the page area is the page view's bounds.
+    fn swipe_event(event: &NSEvent) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        if !event.hasPreciseScrollingDeltas() {
+            return;
+        }
+        let Some(phase) = swipe_phase(event.phase()) else {
+            return;
+        };
+        let Some(window) = event.window(mtm) else {
+            return;
+        };
+        let key = window_key(&window);
+        let Some(events) = SWIPES.with(|s| s.borrow().get(&key).map(|h| h.events.clone())) else {
+            return;
+        };
+        let Some((view, fullscreen)) = PAGES.with(|p| {
+            p.borrow()
+                .get(&key)
+                .map(|v| (v.view.clone(), v.hidden.is_some()))
+        }) else {
+            return;
+        };
+        let inside = over_view(event, &view);
+        let (can_back, can_forward) = (events.history)();
+        let ctx = SwipeContext {
+            // Only read when the gesture begins.
+            enabled: inside
+                && !fullscreen
+                && !view.isHidden()
+                && NSEvent::isSwipeTrackingFromScrollEventsEnabled(),
+            can_back,
+            can_forward,
+            zoomed: (events.zoomed)(),
+            width: view.frame().size.width,
+        };
+        let input = SwipeInput {
+            phase: Some(phase),
+            dx: event.scrollingDeltaX(),
+            dy: event.scrollingDeltaY(),
+            natural: event.isDirectionInvertedFromDevice(),
+            time: event.timestamp(),
+        };
+        let action = SWIPES.with(|s| {
+            s.borrow_mut()
+                .get_mut(&key)
+                .map_or(SwipeAction::Nothing, |h| h.swipe.feed(input, ctx))
+        });
+        match action {
+            SwipeAction::Nothing => {}
+            SwipeAction::Show { dir, progress } => swipe_show(key, &view, dir, progress),
+            SwipeAction::Release { dir, navigate } => {
+                swipe_release(key, &view, dir, navigate);
+                if navigate {
+                    (events.go)(dir);
+                }
+            }
+        }
+    }
+
+    /// Moves the indicator with the fingers.
+    fn swipe_show(key: WindowKey, page: &NSView, dir: Dir, progress: f64) {
+        let armed = progress >= 1.0;
+        // With reduced motion the circle does not slide: it is fully in.
+        let slide = if reduce_motion() { 1.0 } else { progress };
+        let frame = swipe_frame(page.frame(), dir, slide);
+        let fresh = SWIPES.with(|s| {
+            let mut s = s.borrow_mut();
+            let h = s.get_mut(&key)?;
+            let fresh = h.shown != Some(dir);
+            if fresh || h.armed != armed {
+                swipe_paint(h, dir, armed);
+            }
+            h.shown = Some(dir);
+            h.armed = armed;
+            h.generation += 1;
+            Some((fresh, h.glass.view.clone()))
+        });
+        let Some((fresh, view)) = fresh else {
+            return;
+        };
+        if fresh {
+            // Ends a leaving animation that may still run.
+            let anim_view = view.clone();
+            let changes = RcBlock::new(move |context: NonNull<NSAnimationContext>| {
+                // SAFETY: AppKit passes the live current context for this call.
+                unsafe { context.as_ref() }.setDuration(0.0);
+                let animator = anim_view.animator();
+                animator.setAlphaValue(1.0);
+                animator.setFrame(frame);
+            });
+            NSAnimationContext::runAnimationGroup_completionHandler(&changes, None);
+        }
+        view.setAlphaValue(1.0);
+        view.setFrame(frame);
+        view.setHidden(false);
+    }
+
+    /// The gesture ended: fade out (navigated) or slide back (not).
+    fn swipe_release(key: WindowKey, page: &NSView, dir: Dir, navigate: bool) {
+        let Some((view, generation)) = SWIPES.with(|s| {
+            let mut s = s.borrow_mut();
+            let h = s.get_mut(&key)?;
+            h.shown = None;
+            h.armed = false;
+            h.generation += 1;
+            Some((h.glass.view.clone(), h.generation))
+        }) else {
+            return;
+        };
+        let done = move || {
+            SWIPES.with(|s| {
+                if let Some(h) = s.borrow().get(&key)
+                    && h.generation == generation
+                {
+                    h.glass.view.setHidden(true);
+                    h.glass.view.setAlphaValue(1.0);
+                }
+            });
+        };
+        if reduce_motion() {
+            done();
+            return;
+        }
+        let target = swipe_frame(page.frame(), dir, 0.0);
+        let anim_view = view.clone();
+        let changes = RcBlock::new(move |context: NonNull<NSAnimationContext>| {
+            // SAFETY: AppKit passes the live current context for this call.
+            let context = unsafe { context.as_ref() };
+            let animator = anim_view.animator();
+            if navigate {
+                context.setDuration(SWIPE_FADE_S);
+                animator.setAlphaValue(0.0);
+            } else {
+                context.setDuration(SWIPE_SLIDE_S);
+                animator.setFrame(target);
+            }
+        });
+        let done = RcBlock::new(done);
+        NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
+    }
 }
 
 /// The default browser (macOS): which app opens `https` links, which app this is, and the call that
@@ -2352,7 +2718,7 @@ mod default_browser {
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{NSBundle, NSError, NSString, NSURL};
 
-    /// The path of this app's bundle (`.../Tower.app`), or `None` when the program does not run
+    /// The path of this app's bundle (`.../Tower Browser.app`), or `None` when the program does not run
     /// from an app bundle (a development run).
     pub fn bundle_path() -> Option<String> {
         let path = NSBundle::mainBundle().bundlePath().to_string();

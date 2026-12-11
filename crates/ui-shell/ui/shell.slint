@@ -2652,6 +2652,23 @@ export component ShellWindow inherits Window {
     in property <bool> can-back: false;
     in property <bool> can-forward: false;
     in property <bool> loading: false;
+    // Page-load bar: a thin line at the bottom edge of the band, right above the page view
+    // (the native page view starts at y = 58 px and covers everything below, so the bar sits in
+    // the last 2 px of the band, inset by the page's corner radius). `load-bar-on`: the active
+    // tab has a page (not blank, not full screen); `load-progress`: 0..1 of the active tab.
+    in property <bool> load-bar-on: false;
+    in property <float> load-progress: 0;
+    // The active tab the bar shows (set by the Rust side); a change makes the bar jump to that
+    // tab's state without animating (`load-snap`, cleared by the timer below).
+    in-out property <int> load-tab: -1;
+    in-out property <bool> load-snap: false;
+    // The load ended normally: the bar fills up and then fades. A stop or an error fades at once.
+    property <bool> load-finished: root.load-bar-on && !root.loading && root.load-progress >= 1.0;
+    Timer {
+        interval: 120ms;
+        running: root.load-snap;
+        triggered => { root.load-snap = false; }
+    }
     // A private window: a violet "Private" marker sits in the left area, between
     // the window buttons and the navigation pill (the Rust side then moves
     // `nav-x` right by `marker-w` + `marker-gap`, so everything after follows).
@@ -2914,6 +2931,34 @@ export component ShellWindow inherits Window {
             height: max(0px, root.height - 58px);
             visible: root.blank-visible;
             background: Theme.page;
+        }
+
+        // Page-load bar (see `load-bar-on`): inert, 2 px, inset by the page corner radius (14 px).
+        Rectangle {
+            x: 14px;
+            y: 56px;
+            width: max(0px, root.width - 28px);
+            height: 2px;
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                height: 2px;
+                width: parent.width * (root.load-bar-on
+                    ? (root.loading ? max(root.load-progress, 0.08) : root.load-progress)
+                    : 0.0);
+                background: Theme.accent;
+                opacity: root.load-bar-on && root.loading ? 1.0 : 0.0;
+                animate width {
+                    // A new load restarts from its small minimum at once (no shrink from the
+                    // previous load's full bar); a tab switch never animates.
+                    duration: root.load-snap || (root.loading && root.load-progress <= 0.1) ? 0ms : Theme.load-ms;
+                    easing: ease-out;
+                }
+                animate opacity {
+                    duration: root.load-snap || (root.load-bar-on && root.loading) ? 0ms : Theme.load-fade-ms;
+                    delay: root.load-finished && !root.load-snap ? Theme.load-ms : 0ms;
+                }
+            }
         }
 
         // The empty band drags the window; everything on top of it handles its own clicks.

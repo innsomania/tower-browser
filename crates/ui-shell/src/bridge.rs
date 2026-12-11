@@ -65,6 +65,7 @@ fn tab_view(info: &TabInfo) -> TabView {
         title,
         url,
         loading: info.loading,
+        progress: info.progress,
         can_go_back: info.can_go_back,
         can_go_forward: info.can_go_forward,
         favicon: info.favicon.clone(),

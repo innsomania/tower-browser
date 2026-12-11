@@ -277,18 +277,22 @@ mod tests {
 
     #[test]
     fn running_bundle_rules() {
-        let exe = Path::new("/Applications/Tower.app/Contents/MacOS/tower");
+        let exe = Path::new("/Applications/Tower Browser.app/Contents/MacOS/Tower Browser");
         assert_eq!(
             running_bundle(exe),
-            Some(PathBuf::from("/Applications/Tower.app"))
+            Some(PathBuf::from("/Applications/Tower Browser.app"))
         );
         assert_eq!(running_bundle(Path::new("/x/target/debug/ui-shell")), None);
         assert_eq!(
-            running_bundle(Path::new("/Applications/Other.app/Contents/MacOS/tower")),
+            running_bundle(Path::new(
+                "/Applications/Other.app/Contents/MacOS/Tower Browser"
+            )),
             None
         );
         assert_eq!(
-            running_bundle(Path::new("/Applications/Tower.app/Contents/Helpers/tower")),
+            running_bundle(Path::new(
+                "/Applications/Tower Browser.app/Contents/Helpers/Tower Browser"
+            )),
             None
         );
         assert_eq!(running_bundle(Path::new("tower")), None);
@@ -408,7 +412,7 @@ mod tests {
         assert_eq!(prepared.version, Version::new(2, 0, 0));
     }
 
-    /// A fake installed bundle `<dir>/Tower.app` and a prepared update for it.
+    /// A fake installed bundle `<dir>/Tower Browser.app` and a prepared update for it.
     async fn installed_and_prepared(t: &TempDir) -> (PathBuf, PreparedUpdate) {
         let dest = t.path().join("apps");
         let bundle = dest.join(APP_BUNDLE_NAME);
@@ -487,7 +491,7 @@ mod tests {
         let p = PreparedUpdate::new(
             Version::new(3, 0, 0),
             PathBuf::from("/nope"),
-            PathBuf::from("/nope/Tower.app"),
+            PathBuf::from("/nope/Tower Browser.app"),
         );
         set_pending(p);
         assert_eq!(pending_version(), Some(Version::new(3, 0, 0)));

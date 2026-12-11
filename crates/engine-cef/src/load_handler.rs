@@ -112,6 +112,7 @@ wrap_load_handler! {
                     pages.remove(&self.view);
                 }
                 drop(pages);
+                lock(&self.inner.load_percents).remove(&self.view);
                 self.inject_cosmetic(frame, &url, false);
                 self.inner.emit(EngineEvent::LoadStarted { view: self.view, url });
             }

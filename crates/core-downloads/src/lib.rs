@@ -280,7 +280,7 @@ pub fn unique_paths(dir: &Path, name: &str) -> Result<(PathBuf, PathBuf), Downlo
 /// final path is returned.
 ///
 /// On macOS the quarantine attribute `com.apple.quarantine` is then set to
-/// `0081;<unix seconds in lowercase hex>;Tower;` (no UUID). Nothing else is
+/// `0081;<unix seconds in lowercase hex>;Tower Browser;` (no UUID). Nothing else is
 /// written: in particular no `kMDItemWhereFroms`. `source_url` is accepted for
 /// future use only and is never stored in file metadata. If setting the flag
 /// fails, [`DownloadError::Quarantine`] is returned and the file stays at the
@@ -568,8 +568,8 @@ mod tests {
         let v = xattr::get(&out, "com.apple.quarantine").unwrap().unwrap();
         let v = String::from_utf8(v).unwrap();
         assert!(v.starts_with("0081;"), "{v}");
-        assert!(v.contains(";Tower;"), "{v}");
-        assert_eq!(v, "0081;6553f100;Tower;");
+        assert!(v.contains(";Tower Browser;"), "{v}");
+        assert_eq!(v, "0081;6553f100;Tower Browser;");
         assert!(
             xattr::get(&out, "com.apple.metadata:kMDItemWhereFroms")
                 .unwrap()

@@ -229,12 +229,15 @@ mod tests {
 
     #[test]
     fn sandbox_lib_is_in_the_framework_next_to_the_helper_bundle() {
-        let exe = Path::new("/A/Tower.app/Contents/Frameworks/Tower Helper.app/Contents/MacOS/h");
+        let exe = Path::new(
+            "/A/Tower Browser.app/Contents/Frameworks/Tower Browser Helper.app/Contents/MacOS/h",
+        );
         assert_eq!(
             sandbox_lib_path(exe),
-            Path::new("/A/Tower.app/Contents/Frameworks/Tower Helper.app/Contents/MacOS").join(
-                "../../../Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
+            Path::new(
+                "/A/Tower Browser.app/Contents/Frameworks/Tower Browser Helper.app/Contents/MacOS"
             )
+            .join("../../../Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib")
         );
     }
 }

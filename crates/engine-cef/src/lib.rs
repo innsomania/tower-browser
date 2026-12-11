@@ -161,6 +161,9 @@ pub(crate) struct Inner {
     /// Nonce of the cosmetic collector script in each view's current page
     /// (see `cosmetic`); a view without an entry has no collector.
     pub(crate) cosmetic_nonces: Mutex<HashMap<ViewId, String>>,
+    /// Last whole-number load percent sent for each view (see
+    /// `display_handler::next_percent`); cleared when a load starts.
+    pub(crate) load_percents: Mutex<HashMap<ViewId, u8>>,
     downloads: Mutex<download_handler::Downloads>,
     pub(crate) slots: Mutex<resource::Slots>,
     pub(crate) policy: Mutex<Option<Arc<dyn RequestPolicy>>>,
@@ -201,6 +204,7 @@ impl Inner {
             lock(&self.error_pages).remove(view);
             lock(&self.login_nonces).remove(view);
             lock(&self.cosmetic_nonces).remove(view);
+            lock(&self.load_percents).remove(view);
             lock(&self.gate).forget(*view);
             lock(&self.slots).remove(*view);
         }
@@ -235,6 +239,7 @@ impl CefShared {
             permissions: Mutex::new(permissions::Requests::default()),
             login_nonces: Mutex::new(HashMap::new()),
             cosmetic_nonces: Mutex::new(HashMap::new()),
+            load_percents: Mutex::new(HashMap::new()),
             downloads: Mutex::new(download_handler::Downloads::default()),
             slots: Mutex::new(resource::Slots::default()),
             policy: Mutex::new(None),

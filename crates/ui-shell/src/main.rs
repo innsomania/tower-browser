@@ -86,7 +86,7 @@
 //! Downloads, Appearance, Import, Default browser; the component's sidebar needs 640 px); smallest browser window:
 //! 480 x 360. It always works on the normal
 //! profile, also when opened from a private or protected window, stores every change at once, and reads and
-//! writes only on the core thread. "Make Tower the default browser" asks macOS (its own dialog); an unbundled
+//! writes only on the core thread. "Make Tower Browser the default browser" asks macOS (its own dialog); an unbundled
 //! development run shows the button disabled.
 //!
 //! The right pill's dots button opens the menu in the same overlay window (`PopMode::Menu`), with the actions the app
@@ -94,7 +94,7 @@
 //! History, Downloads, Bookmarks, Privacy and blocking (the shield popover) | Find…, Print… | All settings…, "Import from
 //! <Browser>" for each browser found on this Mac (Chrome, Edge, Brave, Arc, Vivaldi, Safari, Firefox: bookmarks and
 //! history), "Import passwords from CSV file…" (a native `NSOpenPanel`, `chrome_native::pick_csv_file`) and Developer
-//! tools | Quit Tower (the same way as closing the last window: the session is saved and the core joined, see
+//! tools | Quit Tower Browser (the same way as closing the last window: the session is saved and the core joined, see
 //! `quit_app`). A pick closes the menu first, then runs the action (a panel replaces the menu: one panel at a time).
 //! Rows the window or tab cannot do are dimmed and inert, by the rule their shortcut has (`panels::menu_rows`: Find,
 //! Print, Privacy and Developer tools need a tab, Developer tools not in a protected window, the imports not in a
@@ -152,7 +152,7 @@
 //! thread looks hourly whether the `update.auto_check` setting is on and a daily check is due; the check runs
 //! on its own thread (`updater::spawn_check`), downloads a newer signed version into
 //! `<profile>/update-cache`, and then every window shows the "Restart to update" notice (a window opened
-//! later shows it too). "Restart" installs it on a worker thread over the running `Tower.app` (rollback on
+//! later shows it too). "Restart" installs it on a worker thread over the running `Tower Browser.app` (rollback on
 //! failure), then quits the normal way (session saved); after the core and the engine have stopped, `main`
 //! starts the new app with `/usr/bin/open -n`. An unbundled development run only logs and hides the notice.
 //! The server address and the trusted keys are still placeholders, so a real check fails (logged, never
@@ -1106,6 +1106,30 @@ fn start_settings_host(ui: &Rc<SettingsUi>) {
     // The timer's closure keeps itself alive until it stops.
 }
 
+/// Two-finger swipe between pages in one window (see `ui_shell::swipe`).
+#[cfg(target_os = "macos")]
+fn start_swipe(window: WindowId, key: chrome_native::WindowKey) {
+    use ui_shell::swipe::Dir;
+
+    let events = chrome_native::SwipeEvents {
+        history: Box::new(move || {
+            window_ui(window).map_or((false, false), |win| win.shell.history_flags())
+        }),
+        go: Box::new(move |dir| {
+            if let Some(win) = window_ui(window) {
+                win.shell.go_history(dir == Dir::Back);
+            }
+        }),
+        pinch: Box::new(move |pinch| {
+            if let Some(win) = window_ui(window) {
+                win.shell.page_pinch(pinch);
+            }
+        }),
+        zoomed: Box::new(move || window_ui(window).is_some_and(|win| win.shell.page_zoomed())),
+    };
+    chrome_native::swipe_install(key, events);
+}
+
 /// Shows the suggestion panel's window and, once it has a native handle, makes
 /// it the overlay host (see `chrome_native::panel_install`). Nothing is visible
 /// until the panel has rows.
@@ -1283,7 +1307,9 @@ fn remove_window(window: WindowId) {
         let _ = win.shell.pop_window.hide();
         let _ = win.shell.window.hide();
         #[cfg(target_os = "macos")]
-        win.native.set(None);
+        if let Some(key) = win.native.take() {
+            chrome_native::swipe_remove(key);
+        }
     }
 }
 
@@ -1459,6 +1485,7 @@ fn attach_macos(
             );
             if let Some(key) = installed {
                 win.native.set(Some(key));
+                start_swipe(window, key);
                 start_panel_host(
                     window,
                     &win.shell,
@@ -1563,7 +1590,7 @@ fn wire_fullscreen(shell: &Rc<Shell>, key: chrome_native::WindowKey) {
     );
 }
 
-/// "Quit Tower" in the dots menu: ends the app the way closing the last window does. Every window
+/// "Quit Tower Browser" in the dots menu: ends the app the way closing the last window does. Every window
 /// is marked as closing and hidden (with its panels, the settings panel included), then the event loop
 /// stops; `run_with_core` then quits and joins the core, which saves the session, exactly as after
 /// the last window's red button. No `CloseWindow` goes to the core, so no window leaves the saved

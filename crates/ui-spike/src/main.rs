@@ -9,7 +9,7 @@ use slint::{ComponentHandle, Timer, TimerMode};
 
 slint::slint! {
     export component SpikeWindow inherits Window {
-        title: "Tower spike";
+        title: "Tower Browser spike";
         preferred-width: 900px;
         preferred-height: 600px;
         background: #202124;
@@ -18,7 +18,7 @@ slint::slint! {
             y: 0px;
             height: 48px;
             background: #35363a;
-            Text { text: "Tower spike - top bar"; color: white; }
+            Text { text: "Tower Browser spike - top bar"; color: white; }
         }
     }
 }

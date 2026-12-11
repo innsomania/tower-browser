@@ -1,14 +1,14 @@
-//! Builds the macOS app bundle CEF needs: `Tower.app` with the framework in
+//! Builds the macOS app bundle CEF needs: `Tower Browser.app` with the framework in
 //! `Contents/Frameworks` and the helper apps next to it (CEF's own
 //! `build_util`). The framework is copied from the folder named by
 //! [`location::CEF_DIR_ENV`](crate::location::CEF_DIR_ENV) when set, else from `CEF_PATH`.
-//! The app icon comes from `resources/mac/Tower.icns`.
+//! The app icon comes from `resources/mac/Tower Browser.icns`.
 //!
 //! The main app's `Info.plist` also gets the location usage texts (CEF's
 //! bundler sets the camera and microphone ones only); without them macOS
 //! refuses location to the app, so a site's location permission could never work.
 //! It also gets `CFBundleURLTypes` for the `http` and `https` schemes (one entry, role
-//! Viewer): without it macOS does not list Tower as a browser, so it could neither be made the
+//! Viewer): without it macOS does not list Tower Browser as a browser, so it could neither be made the
 //! default browser nor open links clicked in other apps. The step is idempotent.
 //! `CFBundleDocumentTypes` (HTML files) is not added.
 
@@ -23,7 +23,7 @@ pub const APP_NAME: &str = brand::PRODUCT_NAME;
 /// File name of the helper program inside `stage`.
 pub const HELPER_FILE: &str = "tower-helper";
 
-/// Creates `<out>/Tower.app`. `stage` must hold the main program as `Tower`
+/// Creates `<out>/Tower Browser.app`. `stage` must hold the main program as `Tower Browser`
 /// and the helper program as `tower-helper`.
 ///
 /// # Errors
@@ -86,7 +86,7 @@ pub fn add_location_usage(path: &Path) -> Result<(), String> {
 /// The `CFBundleURLName` of the entry [`add_url_types`] writes.
 const URL_NAME: &str = "Web site URL";
 
-/// The schemes Tower opens as a browser.
+/// The schemes Tower Browser opens as a browser.
 const URL_SCHEMES: [&str; 2] = ["http", "https"];
 
 /// Adds `CFBundleURLTypes` with one entry (`CFBundleURLName` "Web site URL",
@@ -160,7 +160,10 @@ mod tests {
     fn the_location_keys_are_added_and_the_others_kept() {
         let path = temp_plist("add");
         let mut dict = plist::Dictionary::new();
-        dict.insert("CFBundleName".into(), plist::Value::String("Tower".into()));
+        dict.insert(
+            "CFBundleName".into(),
+            plist::Value::String("Tower Browser".into()),
+        );
         dict.insert(
             "NSCameraUsageDescription".into(),
             plist::Value::String("camera text".into()),
@@ -181,7 +184,7 @@ mod tests {
         }
         assert_eq!(
             dict.get("CFBundleName").and_then(|v| v.as_string()),
-            Some("Tower")
+            Some("Tower Browser")
         );
         assert_eq!(
             dict.get("NSCameraUsageDescription")
@@ -222,7 +225,10 @@ mod tests {
     fn the_url_types_list_http_and_https_and_keep_the_other_keys() {
         let path = temp_plist("urltypes");
         let mut dict = plist::Dictionary::new();
-        dict.insert("CFBundleName".into(), plist::Value::String("Tower".into()));
+        dict.insert(
+            "CFBundleName".into(),
+            plist::Value::String("Tower Browser".into()),
+        );
         plist::Value::Dictionary(dict).to_file_xml(&path).unwrap();
         add_location_usage(&path).unwrap();
         add_url_types(&path).unwrap();
@@ -251,7 +257,7 @@ mod tests {
         assert_eq!(schemes, ["http", "https"]);
         assert_eq!(
             dict.get("CFBundleName").and_then(|v| v.as_string()),
-            Some("Tower")
+            Some("Tower Browser")
         );
         assert!(dict.contains_key("NSLocationUsageDescription"));
         std::fs::remove_dir_all(path.parent().unwrap()).ok();

@@ -55,7 +55,7 @@ use crate::{
     TRUSTED_KEYS, UPDATE_BASE_URL, UpdateError, check_sha256, verify_manifest,
 };
 
-const USER_AGENT: &str = concat!(engine_api::product_name!(), "-Updater");
+const USER_AGENT: &str = "Tower-Updater";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest silence while reading a body (not a limit on the whole download).
 const READ_TIMEOUT: Duration = Duration::from_secs(60);

@@ -12,7 +12,7 @@ use zeroize::Zeroize;
 #[macro_export]
 macro_rules! product_name {
     () => {
-        "Tower"
+        "Tower Browser"
     };
 }
 
@@ -20,8 +20,6 @@ macro_rules! product_name {
 pub mod brand {
     /// Visible app name; also the name of the main program.
     pub const PRODUCT_NAME: &str = crate::product_name!();
-    /// Full product name.
-    pub const FULL_NAME: &str = concat!(crate::product_name!(), " Browser");
     /// Lower-case id.
     pub const ID: &str = "tower";
     /// macOS bundle identifier.

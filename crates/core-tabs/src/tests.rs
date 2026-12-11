@@ -747,6 +747,63 @@ fn apply_event_ignores_unknown_closed_and_other() {
 }
 
 #[test]
+fn load_progress_follows_the_load_of_its_own_tab() {
+    let mut m = TabManager::new();
+    let (a, _) = m.open(u("a"), true);
+    let (b, _) = m.open(u("b"), false);
+    assert_eq!(m.progress(a), 0);
+    m.apply_event(&EngineEvent::LoadStarted {
+        view: a.view(),
+        url: u("a"),
+    });
+    assert!(m.tabs()[0].loading);
+    assert_eq!(m.progress(a), 0);
+    m.apply_event(&EngineEvent::LoadProgress {
+        view: a.view(),
+        percent: 40,
+    });
+    assert_eq!(m.progress(a), 40);
+    // Another view's progress does not touch this tab.
+    m.apply_event(&EngineEvent::LoadStarted {
+        view: b.view(),
+        url: u("b"),
+    });
+    m.apply_event(&EngineEvent::LoadProgress {
+        view: b.view(),
+        percent: 70,
+    });
+    assert_eq!((m.progress(a), m.progress(b)), (40, 70));
+    // Finished: not loading, full bar.
+    m.apply_event(&EngineEvent::LoadFinished {
+        view: a.view(),
+        url: u("a"),
+    });
+    assert!(!m.tabs()[0].loading);
+    assert_eq!(m.progress(a), 100);
+    // A late progress event after the end changes nothing; a new load restarts at 0.
+    m.apply_event(&EngineEvent::LoadProgress {
+        view: a.view(),
+        percent: 30,
+    });
+    assert_eq!(m.progress(a), 100);
+    m.apply_event(&EngineEvent::LoadStarted {
+        view: a.view(),
+        url: u("a"),
+    });
+    assert_eq!(m.progress(a), 0);
+    // Stop ends the load and keeps the value; closing drops it.
+    m.apply_event(&EngineEvent::LoadProgress {
+        view: a.view(),
+        percent: 55,
+    });
+    m.stop(a).unwrap();
+    assert!(!m.tabs()[0].loading);
+    assert_eq!(m.progress(a), 55);
+    m.close(a).unwrap();
+    assert_eq!(m.progress(a), 0);
+}
+
+#[test]
 fn snapshot_round_trip_and_lazy_restore() {
     let mut m = TabManager::new();
     let (_a, _) = m.open(u("a"), true);

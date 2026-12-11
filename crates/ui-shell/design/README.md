@@ -1,4 +1,4 @@
-# Tower tasarım özeti (M7 · D2)
+# Tower Browser tasarım özeti (M7 · D2)
 
 Bu klasör M7 tasarım aşamasının çıktısıdır: onaylı D1 yerleşimi, 3 tema × açık/koyu belirteçleri ve statik mockup'lar. Mockup'lar tek dosyalık HTML'dir (ağ isteği yok); tarayıcıda açın, üstteki düğmelerle 6 tema varyantını ve "Hareketi azalt"ı deneyin.
 
@@ -12,7 +12,7 @@ Bu klasör M7 tasarım aşamasının çıktısıdır: onaylı D1 yerleşimi, 3 t
 1. **Güvenli alan bandı** sayfanın ÜSTÜNDE; sayfa bandın altında başlar. Bandın arka planı animasyonlu görsel olabilir; animasyon pencere görünmezken, düşük pilde ve Hareketi Azalt açıkken durur; kullanıcı seçer veya kapatır.
 2. **Yüzen cam haplar** bandın içinde (Chrome tarzı düz şerit yok). Desteklenen macOS sürümlerinde gerçek Liquid Glass, diğerlerinde kendi cam görünümümüz. Tam premium, Apple tarzı.
 3. **Sol hap:** yalnızca macOS pencere düğmeleri.
-4. **Orta "ada"** (Dynamic Island tarzı), PENCEREYE göre ortalı, genişliği içeriğine göre (boş alan yok), üst sınırı var. İçerik: otomatik site grupları (grup ikonu = site ikonu + sekme sayısı rozeti; tek sekme de gruptur; gruplama yerelde, siteye göre). Aktif sekmenin yalnızca BAŞLIĞI kendi grup ikonunun yanında, diğer grup ikonları arkasında; grup sırası sabit, geçiş yumuşak animasyonlu. Adada Tower logosu yok.
+4. **Orta "ada"** (Dynamic Island tarzı), PENCEREYE göre ortalı, genişliği içeriğine göre (boş alan yok), üst sınırı var. İçerik: otomatik site grupları (grup ikonu = site ikonu + sekme sayısı rozeti; tek sekme de gruptur; gruplama yerelde, siteye göre). Aktif sekmenin yalnızca BAŞLIĞI kendi grup ikonunun yanında, diğer grup ikonları arkasında; grup sırası sabit, geçiş yumuşak animasyonlu. Adada Tower Browser logosu yok.
 5. **Adres gizli**, ada tıklanana kadar. Üzerine gelince başlık yerine kısa alan adı (örn. youtube.com). Tıklayınca başlık, seçili tam adres alanına döner, ada büyür; Esc / dışarı tıklama geri döner.
 6. **Arama hapı:** yuvarlak, adanın SOLUNDA, 15 px büyüteç. Basınca (veya ⌘K) sayfa kararır, ortada Spotlight tarzı panel: açık sekmeler, geçmiş, yer imleri ve "web'de ara" satırı (kullanıcının arama motoru) tek listede; ↑↓ seç, ↩ aç, Esc kapat.
 7. **Yeni sekme hapı:** yuvarlak "+", adanın SAĞINDA, 6 px boşluk.

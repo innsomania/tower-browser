@@ -18,7 +18,7 @@ options (before the command; at most one of the first three):\n  \
 --profile <dir>        use this data directory directly (no profile registry)\n  \
 --profile-name <name>  use the profile with this name (default: the default profile)\n  \
 --private              use a throw-away profile that writes nothing to the profiles folder\n  \
---profiles-root <dir>  profile registry folder (default: ~/Library/Application Support/Tower)\n\
+--profiles-root <dir>  profile registry folder (default: ~/Library/Application Support/Tower Browser)\n\
 commands:\n  demo              open three sites, print the tabs\n  \
 tabs              print the restored tabs\n  \
 open <input>      open a URL, domain or search words\n  \
