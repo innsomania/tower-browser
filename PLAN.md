@@ -338,7 +338,7 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - [x] AN4. Two-finger swipe back/forward with an arrow indicator (check: 7 checks) — worker: heavy
 - [x] AN5. Pinch-to-zoom on the page, smooth scrolling check (check: 7 checks) — worker: focused
 - [x] AN2b. Every button and clickable in the shell: hover, press (scale ~0.94 + darken), release spring, focus ring, disabled look, one shared component; audit list of every clickable and its state (user: "buton davranislari animayonalri , yani hersey") (check: 7 checks + audit list) — worker: focused
-- [ ] AN6. Real-use check with screenshots, one release build, install (check: screenshots; user tries gestures) — worker: ui
+- [x] AN6. Real-use check with screenshots, one release build, install (check: screenshots; user tries gestures) — worker: ui
 
 ## TW: Rename to Tower Browser (opened 2026-12-04, user: "Projenin ismini degistirmek istiyorum adi Tower Browser olacak"; picked: visible name "Tower", full name "Tower Browser", id app.tower.browser, CLI tower-cli, old data migrates automatically without loss, GitHub repo renamed to tower-browser, project folder "Oxira Browser" stays; user 2026-12-04: "islemlere devam et ... githubdaki reposnun ismini degistir ve readme dosyasi da ekle"; branch apec/tower-rename; runs before AN3-AN6)
 - [x] TW1. Rename the GitHub repo to tower-browser and update the git remote (check: `gh repo view` shows tower-browser, `git remote -v`) — planner
@@ -406,3 +406,6 @@ Done when: the window, tab strip, address bar and the planned settings and downl
 - 2026-12-11: User: "Tower Browser dedim Tower demedim": the visible name becomes "Tower Browser" everywhere (AN6N, .apec/tasks/an6n.md), then the AN6 build and check, then install to /Applications/Tower Browser.app. The first AN6 worker run was cut off by a session end after the build.
 - 2026-12-12 AN6N rename checked by planner: diff read (bundle id, Keychain, brand::ID unchanged; migration Tower then Oxira), 7 checks PASS (994 tests, 0 failed), release build OK, bundle/menu name "Tower Browser" seen; installed to /Applications/Tower Browser.app.
 - 2026-12-12 AN6b real-use worker cut off by a session end (no .apec/tasks/an6b-result.json, no report.md); AN6 real-use check still open.
+- 2026-12-12 AN6b real-use worker done (.apec/tasks/an6b-result.json, .apec/tasks/an6/report.md): wiki, panels, Launchpad, logs, idle CPU, menu name work; YouTube play, Cmd+T/W, swipe, light/dark unproven (focus stolen). AN6 stays open.
+- 2026-12-12 User: "film sitesinde video oynatmiyor, YouTube disinda her yer". Planner probe in the built app: H.264, AAC, HEVC and HLS not supported (canPlayType empty, MSE false), VP9 yes, Widevine NotSupportedError. Cause: the CEF build has no proprietary codecs and no Widevine.
+- 2026-12-12 AN6 closed (user approved "evet"): apec-reviewer APEC-REVIEW: PASS on apec/animations. Open for the user to try: YouTube play, Cmd+T/W, swipe, pinch, light/dark, progress bar colour (looked white). Next: merge into main, then the video plan (H.264/AAC, then Widevine; user: "Tumunu sirayla yap").
