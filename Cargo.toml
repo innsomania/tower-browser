@@ -6,7 +6,7 @@ exclude = ["crates/engine-cef"]
 [workspace.package]
 edition = "2024"
 rust-version = "1.99"
-license = "UNLICENSED"
+license = "MIT"
 publish = false
 
 [workspace.lints.rust]
