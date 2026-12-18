@@ -40,7 +40,8 @@ pub fn build(stage: &Path, out: &Path) -> Result<PathBuf, String> {
         unsafe { std::env::set_var("CEF_PATH", dir) };
     }
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let version = semver::Version::new(0, 1, 0);
+    // One source for the version: the package version. The updater reads it back from Info.plist.
+    let version = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
     let info = BundleInfo::new(APP_NAME, brand::BUNDLE_ID, APP_NAME, "English", version);
     let resources = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"));
     let app =

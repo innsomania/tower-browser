@@ -18,18 +18,18 @@ Tower Browser is a desktop web browser for macOS, written in Rust. Web content i
 
 ## Download
 
-Get the latest build from the [Releases page](https://github.com/innsomania/tower-browser/releases/latest). It is a zip file for Intel Macs (macOS, x86_64). On Apple Silicon it needs Rosetta. That is untested.
+Get the latest build from the [Releases page](https://github.com/innsomania/tower-browser/releases/latest). It is a DMG setup file for Intel Macs (macOS 11 or later, x86_64). On Apple Silicon it needs Rosetta. That is untested.
 
-The app is not notarized, because there is no Apple Developer ID. The first start needs these steps:
+1. Download the `.dmg` file and open it.
+2. Drag Tower Browser to Applications.
+3. Open Tower Browser from Applications.
 
-1. Unzip the file and move `Tower Browser.app` to Applications.
-2. Open the app once. macOS blocks it.
-3. Open System Settings > Privacy & Security, scroll down and click "Open Anyway" for Tower Browser.
+The app is signed with an Apple Developer ID and notarized by Apple. macOS asks once whether you want to open an app from the internet. A zip file with the same app is still available as an alternative.
 
 To check the download, run this in the folder with both files. It must print `OK`:
 
 ```sh
-shasum -a 256 -c Tower-Browser-<version>-macos-x86_64.zip.sha256
+shasum -a 256 -c Tower-Browser-<version>-macos-x86_64.dmg.sha256
 ```
 
 Some video services demand a browser that Apple or Google has verified. Netflix, Disney+ and Prime Video do not work in Tower Browser.
@@ -82,7 +82,13 @@ Package the built app for download. This does not build. Build first with `scrip
 scripts/package-release.sh
 ```
 
-It copies the app, adds the license files, signs it ad hoc and writes a zip and a `.sha256` file to `target/release-package/`.
+It copies the app, adds the license files, signs it and writes a zip and a DMG, each with a `.sha256` file, to `target/release-package/`. By default the signature is ad hoc and nothing is notarized. For a signed and notarized package, set `TOWER_SIGN_IDENTITY` (a Developer ID certificate name) and `TOWER_NOTARY_PROFILE` (a `notarytool` keychain profile name):
+
+```sh
+TOWER_SIGN_IDENTITY="Developer ID Application: <name> (<team id>)" \
+TOWER_NOTARY_PROFILE="<profile name>" \
+scripts/package-release.sh
+```
 
 CEF is taken from `TOWER_CEF_DIR` if set (a folder that directly contains `Chromium Embedded Framework.framework`).
 

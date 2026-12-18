@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "engine-cef"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cef",
  "core-passwords",
@@ -6294,7 +6294,7 @@ dependencies = [
 
 [[package]]
 name = "ui-shell"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "app-core",
  "block2 0.6.2",
