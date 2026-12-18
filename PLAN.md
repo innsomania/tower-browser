@@ -465,3 +465,11 @@ Limits: releases 0.1.0 and 0.1.1 keep the old paths; the signature always shows 
 ## Log (plan C)
 - 2026-12-18: Cause found (read-only), plan written. Next: user approval.
 - 2026-12-18: Plan approved ("evet"). C1 done: the worker was cut off by a Claude Code shutdown after its edits; diff read and checks run by the manager: both scripts parse, package-release.sh rejects the 0.1.1 build and keeps the old packages, cargo metadata --locked passes. The remap itself is proven by the C2 build. Next: C2.
+
+## Plan L: license holder name (branch `apec/license-name`; shown 2026-12-18, waiting for approval)
+Request: user "bu aradi lisansi guncelle", then chose "only the name changes" (MIT stays).
+- [x] L1. `LICENSE` line 3: `Copyright (c) 2026 AIS | Aras Interactive Studios` -> `Copyright (c) 2026 Can Aras` (check: the diff has only this line; GitHub still detects MIT) — worker: light
+
+## Log (plan L)
+- 2026-12-18: Plan approved ("Evet"); LICENSE added to .apec/scope.json with the user's yes. L1 done (light worker): one-line diff, pushed to main as 37ef6c5, GitHub detects MIT with the new name. The remote branch apec/license-name is left (a safety hook blocks remote deletes). Next: plan C; merge main into `apec/clean-paths` before the C2 build so 0.1.2 ships the new LICENSE.
+- 2026-12-18: CI for 37ef6c5 green. The user removed LICENSE from .apec/scope.json again. User: "maine pushla": main merged into `apec/clean-paths` and C1 pushed to main before C2/C3; the 0.1.2 build, review and release are still open.
