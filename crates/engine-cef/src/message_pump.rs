@@ -119,6 +119,10 @@ wrap_browser_process_handler! {
     struct TowerBrowserProcessHandler;
 
     impl BrowserProcessHandler {
+        fn on_context_initialized(&self) {
+            crate::widevine::request_widevine();
+        }
+
         fn on_schedule_message_pump_work(&self, delay_ms: i64) {
             let delay = Duration::from_millis(u64::try_from(delay_ms).unwrap_or(0));
             schedule(delay);

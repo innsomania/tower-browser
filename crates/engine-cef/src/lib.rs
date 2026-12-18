@@ -103,6 +103,7 @@ mod request_handler;
 mod resource;
 mod view_map;
 mod warning_page;
+mod widevine;
 mod windows;
 
 #[cfg(target_os = "macos")]
