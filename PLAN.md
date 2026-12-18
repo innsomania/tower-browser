@@ -445,3 +445,5 @@ Found: Xcode 26.3 and notarytool 1.1.0 are here; 0 signing identities in the key
 - [ ] S5. README steps, review, merge to main, CI green, GitHub Release v0.1.1 with the DMG, download it again and open it with the quarantine flag, install to /Applications (check: no block warning) — worker: focused
 Limits: Intel only; Netflix/Disney+/Prime stay refused.
 - 2026-12-18: Plan S approved by the user. S1 started: the user creates the Developer ID Application certificate.
+- 2026-12-18: S1: signing request created by the user and verified (private key in the login keychain); next: the user uploads it on the Apple site and downloads the certificate.
+- 2026-12-18: Open issue, do not forget (user: "bu sertifika hatasini cozmemiz lazim unutmayalim"): Xcode refuses "Developer ID Application" with "This operation can only be performed by the Account Holder" although App Store Connect lists the same account as Account Holder; cause unknown. The website route avoids it; look at it again after S5.
