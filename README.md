@@ -101,4 +101,8 @@ Browser data is stored in `~/Library/Application Support/Tower Browser`. A data 
 
 ## License
 
-Proprietary. All rights reserved.
+Tower Browser's own source code is released under the [MIT License](LICENSE).
+
+Third-party components keep their own licenses, including Slint (used under the Slint Royalty-free License 2.0) and CEF/Chromium.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
