@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Camera for getUserMedia and video calls (Info.plist has NSCameraUsageDescription) -->
+	<key>com.apple.security.device.camera</key>
+	<true/>
+	<!-- Microphone for getUserMedia and calls (Info.plist has NSMicrophoneUsageDescription) -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<!-- Location for the geolocation API (Info.plist has NSLocationWhenInUseUsageDescription) -->
+	<key>com.apple.security.personal-information.location</key>
+	<true/>
+</dict>
+</plist>
