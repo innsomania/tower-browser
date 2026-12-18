@@ -4,6 +4,8 @@
 .codex/
 .claude/settings.local.json
 Icon?
+# "Icon?" also matches the "icons" folder on case-insensitive disks; keep it tracked.
+!icons/
 /crates/engine-cef/target
 
 # Apex task files, throwaway test profiles and screenshots (never commit)
