@@ -16,6 +16,28 @@ Tower Browser is a desktop web browser for macOS, written in Rust. Web content i
 - Find in page, per-site zoom, printing and developer tools
 - Signed in-app updates and a small installer. The update server address and trusted keys are still placeholders, so an update check does not succeed yet.
 
+## Download
+
+Get the latest build from the [Releases page](https://github.com/innsomania/tower-browser/releases/latest). It is a zip file for Intel Macs (macOS, x86_64). On Apple Silicon it needs Rosetta. That is untested.
+
+The app is not notarized, because there is no Apple Developer ID. The first start needs these steps:
+
+1. Unzip the file and move `Tower Browser.app` to Applications.
+2. Open the app once. macOS blocks it.
+3. Open System Settings > Privacy & Security, scroll down and click "Open Anyway" for Tower Browser.
+
+To check the download, run this in the folder with both files. It must print `OK`:
+
+```sh
+shasum -a 256 -c Tower-Browser-<version>-macos-x86_64.zip.sha256
+```
+
+Some video services demand a browser that Apple or Google has verified. Netflix, Disney+ and Prime Video do not work in Tower Browser.
+
+The release is built with a community CEF build that includes H.264 and AAC ([bottreas-cef](https://github.com/qinuoyun/bottreas-cef), CEF 156.0.31). A fresh clone downloads the official CEF instead. It has no H.264 or AAC, so an app you build yourself does not play those formats.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
+
 ## Requirements
 
 - macOS (the CEF engine supports macOS only)
@@ -53,6 +75,14 @@ scripts/run-cef.sh --private       # other options are passed to the app
 ```
 
 When combining them, put `--release` and `--build-only` before the app options.
+
+Package the built app for download. This does not build. Build first with `scripts/run-cef.sh --release --build-only`:
+
+```sh
+scripts/package-release.sh
+```
+
+It copies the app, adds the license files, signs it ad hoc and writes a zip and a `.sha256` file to `target/release-package/`.
 
 CEF is taken from `TOWER_CEF_DIR` if set (a folder that directly contains `Chromium Embedded Framework.framework`).
 
