@@ -13,6 +13,10 @@
 #         read-only compressed image (UDZO, HFS+), made with hdiutil only. The work folder
 #         and any attached volume are removed on every exit, also on failure.
 #
+# It refuses a source bundle in which any file contains the builder's home folder
+# ("$HOME/", binary files included): rebuild with scripts/run-cef.sh --release --build-only,
+# which remaps the personal folder paths out of the binaries.
+#
 # Added to Contents/Resources/Licenses/: LICENSE (Tower Browser), CEF-LICENSE.txt,
 # CHROMIUM-CREDITS.html and THIRD-PARTY-RUST.txt (the Rust crates the ui-shell "cef"
 # build links on macOS x86_64: normal dependencies, from Cargo.lock, offline).
@@ -91,6 +95,18 @@ done
 [ -n "$cef_dir" ] || die "no CREDITS.html for CEF $cef_version (looked in TOWER_CEF_DIR and $sdk_root/$cef_version/cef_macos_x86_64)"
 cef_header="$cef_dir/include/cef_version.h"
 [ -f "$cef_header" ] || die "missing $cef_header (holds the CEF license text)"
+
+# No personal folder path may ship: fixed-string search of every file (binary included).
+# grep exit 1 = no match (good), 0 = match (stop), above 1 = grep error (stop too).
+[ -n "${HOME:-}" ] && [ "${HOME%/}" != "" ] || die "HOME is empty, cannot check the bundle for personal paths"
+hit_rc=0
+home_hits="$(grep -rlF -- "${HOME%/}/" "$src_app")" || hit_rc=$?
+[ "$hit_rc" -le 1 ] || die "could not search $src_app for personal paths (grep exit $hit_rc)"
+if [ "$hit_rc" = 0 ]; then
+  echo "package-release: these files contain the builder's home path (${HOME%/}/):" >&2
+  printf '%s\n' "$home_hits" | sed -n '1,5p' | sed 's/^/  /' >&2
+  die "rebuild with scripts/run-cef.sh --release --build-only, then package again"
+fi
 
 rm -rf "$out"
 mkdir -p "$out"

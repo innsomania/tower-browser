@@ -5,6 +5,8 @@
 #   scripts/run-cef.sh [--release] [--build-only] [ui-shell options, e.g. --private]
 #
 # --release builds optimized binaries (target/release); without it the build is debug.
+# A release build also remaps the home, cargo home and project folders to /home, /cargo and
+# /tower in the binaries (--remap-path-prefix), so no personal folder path ships in the app.
 #
 # Where CEF comes from: TOWER_CEF_DIR if set (a folder that directly contains
 # "Chromium Embedded Framework.framework"), else crates/engine-cef/cef-sdk
@@ -27,6 +29,26 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
+
+if [ "$profile" = release ]; then
+  # Existing flags stay in front: CARGO_ENCODED_RUSTFLAGS (0x1f separated), else RUSTFLAGS
+  # (space separated; cargo ignores it once the encoded variable is set). rustc uses the
+  # last matching prefix, so the order goes from general (home) to specific (project).
+  sep=$'\x1f'
+  flags="${CARGO_ENCODED_RUSTFLAGS:-}"
+  if [ -z "$flags" ] && [ -n "${RUSTFLAGS:-}" ]; then
+    set -f
+    for w in $RUSTFLAGS; do flags="${flags:+$flags$sep}$w"; done
+    set +f
+  fi
+  home_dir="${HOME:-}"
+  cargo_home="${CARGO_HOME:-$home_dir/.cargo}"
+  for pair in "${home_dir%/}=/home" "${cargo_home%/}=/cargo" "$root=/tower"; do
+    case "$pair" in =*) continue ;; esac
+    flags="${flags:+$flags$sep}--remap-path-prefix=$pair"
+  done
+  export CARGO_ENCODED_RUSTFLAGS="$flags"
+fi
 
 cargo build ${release_flag[@]+"${release_flag[@]}"} -p ui-shell --features cef --bins
 
