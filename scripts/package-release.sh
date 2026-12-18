@@ -6,8 +6,12 @@
 #
 # Input:  target/cef-app/Tower Browser.app (made by scripts/run-cef.sh --release --build-only).
 #         The source bundle is never changed; the script works on a copy made with ditto.
-# Output: target/release-package/Tower-Browser-<version>-macos-x86_64.zip
-#         target/release-package/Tower-Browser-<version>-macos-x86_64.zip.sha256
+# Output: target/release-package/Tower-Browser-<version>-macos-x86_64.zip   (+ .sha256)
+#         target/release-package/Tower-Browser-<version>-macos-x86_64.dmg   (+ .sha256)
+#         The dmg is the setup file: it holds Tower Browser.app and an Applications link
+#         (open it, drag the app onto Applications). Volume name "Tower Browser",
+#         read-only compressed image (UDZO, HFS+), made with hdiutil only. The work folder
+#         and any attached volume are removed on every exit, also on failure.
 #
 # Added to Contents/Resources/Licenses/: LICENSE (Tower Browser), CEF-LICENSE.txt,
 # CHROMIUM-CREDITS.html and THIRD-PARTY-RUST.txt (the Rust crates the ui-shell "cef"
@@ -17,13 +21,16 @@
 # (libraries, then the framework, then the helper apps, then the main app); never --deep.
 #   Default (no variables): ad hoc signature, no hardened runtime, not notarized. Works
 #     without any certificate; macOS shows its block warning for a downloaded copy.
+#     The dmg is made too, unsigned and not notarized.
 #   TOWER_SIGN_IDENTITY="<codesign identity>": Developer ID signature with the hardened
 #     runtime and a secure timestamp, plus the per-process entitlements in
 #     crates/ui-shell/macos/. Use the certificate's full name or its SHA-1 hash.
 #   TOWER_NOTARY_PROFILE="<notarytool keychain profile>" (needs TOWER_SIGN_IDENTITY, set
 #     up once with `xcrun notarytool store-credentials`): submits the signed app to
 #     Apple, waits, fails unless the status is Accepted, staples the ticket and only
-#     then writes the final zip. The script never reads or prints any credential.
+#     then writes the final zip. The dmg is signed with the identity (--timestamp), then
+#     notarized the same way, stapled and validated; its sha256 is written after that.
+#     The script never reads or prints any credential.
 # Entitlements (Developer ID mode only), the smallest set per process:
 #   app.entitlements.plist       main app: camera, microphone, location
 #   renderer.entitlements.plist  Helper (Renderer): allow-jit (V8)
@@ -70,6 +77,7 @@ fi
 version="$(plutil -extract CFBundleShortVersionString raw "$src_app/Contents/Info.plist")"
 [ -n "$version" ] || die "no CFBundleShortVersionString in Info.plist"
 name="Tower-Browser-$version-macos-x86_64.zip"
+dmg_name="Tower-Browser-$version-macos-x86_64.dmg"
 
 # The CEF version the bundle really contains, e.g. 156.0.31.0 -> 156.0.31.
 fw_plist="$src_app/Contents/Frameworks/Chromium Embedded Framework.framework/Resources/Info.plist"
@@ -88,6 +96,28 @@ rm -rf "$out"
 mkdir -p "$out"
 work="$out/work"
 mkdir -p "$work"
+
+# On any exit (also a failure or Ctrl-C): detach a volume of our dmg if one is still
+# attached, then remove the work folder. Only paths under $out are touched; the exit
+# code of the script is kept.
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  set +e
+  if command -v hdiutil >/dev/null; then
+    hdiutil info 2>/dev/null | awk -v w="$work/" '
+      /^================================================/ { dev=""; hit=0 }
+      /^image-path/ { p=$0; sub(/^image-path *: */, "", p); hit = (index(p, w) == 1) }
+      /^\/dev\/disk/ && hit { print $1 }' | sort -u | while read -r d; do
+        hdiutil detach "$d" -force >/dev/null 2>&1
+      done
+  fi
+  [ -d "$work" ] && rm -rf "$work"
+  exit $rc
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 app="$work/Tower Browser.app"
 licenses="$app/Contents/Resources/Licenses"
 
@@ -255,23 +285,30 @@ else
   codesign --verify --deep --strict "$app"
 fi
 
-if [ -n "$notary_profile" ]; then
-  echo "Notarizing (this waits for Apple)"
-  ditto -c -k --sequesterRsrc --keepParent "$app" "$work/notarize.zip"
+# Submits one file (a zip of the app, or the dmg) to Apple, waits, and fails unless the
+# status is Accepted. Needs TOWER_NOTARY_PROFILE.
+notarize() {
+  local file="$1" label="$2" nid nstatus
+  echo "Notarizing $label (this waits for Apple)"
   notary_out="$work/notary.json"
-  xcrun notarytool submit "$work/notarize.zip" --wait --keychain-profile "$notary_profile" \
+  xcrun notarytool submit "$file" --wait --keychain-profile "$notary_profile" \
     --output-format json > "$notary_out" || true
-  notary_id="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id",""))' "$notary_out" 2>/dev/null || true)"
-  notary_status="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$notary_out" 2>/dev/null || true)"
-  echo "Notary submission ${notary_id:-?}: ${notary_status:-no status}"
-  if [ "$notary_status" != "Accepted" ]; then
-    if [ -n "$notary_id" ]; then
-      xcrun notarytool log "$notary_id" --keychain-profile "$notary_profile" >&2 || true
+  nid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("id",""))' "$notary_out" 2>/dev/null || true)"
+  nstatus="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$notary_out" 2>/dev/null || true)"
+  echo "Notary submission ${nid:-?} ($label): ${nstatus:-no status}"
+  if [ "$nstatus" != "Accepted" ]; then
+    if [ -n "$nid" ]; then
+      xcrun notarytool log "$nid" --keychain-profile "$notary_profile" >&2 || true
     else
       cat "$notary_out" >&2
     fi
-    die "notarization was not accepted"
+    die "notarization of $label was not accepted"
   fi
+}
+
+if [ -n "$notary_profile" ]; then
+  ditto -c -k --sequesterRsrc --keepParent "$app" "$work/notarize.zip"
+  notarize "$work/notarize.zip" "the app"
   xcrun stapler staple "$app"
   xcrun stapler validate "$app"
 fi
@@ -281,6 +318,31 @@ ditto -c -k --sequesterRsrc --keepParent "Tower Browser.app" "$out/$name"
 cd "$out"
 shasum -a 256 "$name" > "$name.sha256"
 shasum -a 256 -c "$name.sha256"
-rm -rf "$work"
+
+# The setup image: the app (ditto keeps the signatures and the ticket) and a link to
+# /Applications to drag it onto. Read-only, compressed (UDZO, HFS+: opens on macOS 11).
+# Built in the work folder and moved to the output folder only when it is complete.
+command -v hdiutil >/dev/null || die "needed tool not found: hdiutil"
+dmg_root="$work/dmg-root"
+mkdir -p "$dmg_root"
+ditto "$app" "$dmg_root/Tower Browser.app"
+ln -s /Applications "$dmg_root/Applications"
+dmg="$work/$dmg_name"
+hdiutil create -quiet -volname "Tower Browser" -srcfolder "$dmg_root" -fs HFS+ -format UDZO -ov "$dmg"
+hdiutil verify -quiet "$dmg"
+if [ -n "$sign_identity" ]; then
+  codesign --force --sign "$sign_identity" --timestamp "$dmg"
+  codesign --verify --verbose=2 "$dmg"
+  if [ -n "$notary_profile" ]; then
+    notarize "$dmg" "the dmg"
+    xcrun stapler staple "$dmg"
+    xcrun stapler validate "$dmg"
+  fi
+fi
+mv "$dmg" "$out/$dmg_name"
+cd "$out"
+shasum -a 256 "$dmg_name" > "$dmg_name.sha256"
+shasum -a 256 -c "$dmg_name.sha256"
 
 echo "Done: $out/$name ($(du -h "$name" | cut -f1))"
+echo "Done: $out/$dmg_name ($(du -h "$dmg_name" | cut -f1))"
