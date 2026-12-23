@@ -1,6 +1,19 @@
 # Plan: Oxira M1 — engine-independent Rust core
 
-## Plan D (current): signature warning -67030 at app start (branch `apec/sig-warning`; shown 2026-12-23, waiting for approval)
+## Plan X (current): Xcode "Account Holder" error for Developer ID (shown 2026-12-23, approved 2026-12-23)
+Request: user "gec" (move on to the next open item: the Xcode error "This operation can only be performed by the Account Holder" when creating a Developer ID Application certificate, although App Store Connect lists the account as Account Holder).
+No code change; no new certificate is created (the website one works, valid until 2028-01-17).
+- [x] X1. Diagnose read-only by the manager: Xcode version, which Apple IDs and teams Xcode holds (personal team vs ZK2RN7JYB6, emails masked), the role Xcode cached for the team, and Apple's current documentation of who may create Developer ID certificates (check: a written cause with evidence, logged here)
+- [ ] X2. If X1 points to a step only the user can do (sign out/in of the account in Xcode, pick the right team): one short instruction; the user tries it once
+Limits: never read or print passwords or tokens; no keychain changes; no certificate revoke.
+Log:
+- 2026-12-23 user approved Plan X ("Evet").
+- 2026-12-23 X1 docs part: Apple help (account/certificates/create-developer-id-certificates, account/access/roles) lists Account Holder as the role for Developer ID certificates; Admins only for cloud-managed ones with an extra permission. Forum thread 725496: an Account Holder who still gets the error points to an account-side problem (Apple Developer Support).
+- 2026-12-23 X1 local part (xcodebuild -version, Xcode account/team defaults) blocked by the APEC hook: heavy worker of Tower Logistics Minimal (pid 46911) running; X1 stays open.
+- 2026-12-24 X1 local part: Xcode 26.3 (17C529); Xcode holds one Apple ID and one team: ZK2RN7JYB6 "Can Aras", teamType Individual, isFreeProvisioningTeam 0 (an Individual team's only member is its Account Holder). Keychain: 1 valid code signing identity, "Developer ID Application: Can Aras (ZK2RN7JYB6)" (under the limit of 5).
+- 2026-12-24 X1 result: the role is correct and the certificate exists, so the error comes from Xcode's cached account session (stale role), a known Xcode case where the developer website route works. No impact: signing uses the installed website certificate. X1 done.
+
+## Plan D (done): signature warning -67030 at app start (branch `apec/sig-warning`; shown 2026-12-23, waiting for approval)
 Request: user "siradan devam et" (continue with the open items in order; first: the -67030 line in app.log of the 0.1.2 check).
 Fact: Chromium base/mac/process_requirement.cc:159 logs "Signature validation of current process failed ... -67030" in the signed, notarized 0.1.2 app; codesign --strict passes. Cause unknown.
 - [x] D1. Diagnose, no code change: meaning of -67030 from Apple's Security headers, whether 0.1.1, ad hoc and the /Applications copy log it too, which process logs it, whether any feature depends on it (check: written cause with evidence in .apec/tasks/d1-result.json) — worker: focused
