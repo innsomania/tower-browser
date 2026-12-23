@@ -459,7 +459,7 @@ Cause (checked in the 0.1.1 build): rustc writes source paths into the binary. M
 Done when: a release build has 0 occurrences of the builder's home path in every file of the app, and it still browses and plays video.
 - [x] C1. `scripts/run-cef.sh`: for `--release`, pass `--remap-path-prefix` for the home, cargo and project folders through `CARGO_ENCODED_RUSTFLAGS` (path has a space), keeping flags already set; `scripts/package-release.sh`: stop with a clear message if any file of the app contains the builder's home path (check: `bash -n`, diff read, the new check rejects the current 0.1.1 build) — worker: focused
 - [x] C2. Version 0.1.2 + release notes; one release build + signed package (check: 0 home paths in the app copied from the DMG, strict codesign, stapler, MP4 + HLS + Widevine advance) — worker: focused
-- [ ] C3. Review, merge to main, CI green, GitHub Release v0.1.2, install on the user's Mac — reviewer: apec-reviewer
+- [x] C3. Review, merge to main, CI green, GitHub Release v0.1.2, install on the user's Mac — reviewer: apec-reviewer
 Limits: releases 0.1.0 and 0.1.1 keep the old paths; the signature always shows the certificate name "Can Aras".
 
 ## Log (plan C)
@@ -476,3 +476,4 @@ Request: user "bu aradi lisansi guncelle", then chose "only the name changes" (M
 - 2026-12-23: User "Basla": C2 started (release build + signed package + checks), worker focused, task .apec/tasks/c2.md.
 - 2026-12-23: C2 done (worker focused, result .apec/tasks/c2-result.json). Release build 8 min; app and DMG notarized (Accepted). Manager checks on the app copied from the DMG: 0 files with "$HOME/" or "/Users/canaras", codesign strict OK, stapler OK on app and DMG, version 0.1.2, both sha256 OK. Worker: MP4, HLS 1080p and Widevine DASH advance (results.log), only while the window is in front. Open: app.log has a Chromium "process_requirement -67030" signature-category error line (codesign passes; cause unknown); worker's screen capture caught the user's Mail window, files deleted. Next: C3.
 - 2026-12-23: User "Evet" to C3. apec-reviewer: APEC-REVIEW: PASS (no deviations). Merging to main.
+- 2026-12-23: C3: merged to main (7c08d0f). CI run 51331367179 first failed with no hosted runner acquired (GitHub macOS capacity), rerun once: success. GitHub Release v0.1.2 published (DMG + zip + sha256). Published DMG downloaded again: sha256 OK, stapler OK. /Applications had no Tower Browser; the downloaded DMG was opened in Finder for the user to drag the app (avoids App Translocation). Plan C done except the user's drag.
