@@ -12,6 +12,7 @@
 # "Chromium Embedded Framework.framework"), else crates/engine-cef/cef-sdk
 # (downloaded by the first build). The bundle gets its own copy of the framework.
 # The result is target/cef-app/Tower Browser.app. macOS only.
+# The app's Info.plist is rewritten in Apple's canonical XML form (plutil).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -61,6 +62,8 @@ cp target/$profile/tower-helper "$stage/tower-helper"
 rm -rf "$root/target/cef-app/Tower Browser.app"
 target/$profile/tower-bundle "$stage" "$root/target/cef-app" >/dev/null
 app="$root/target/cef-app/Tower Browser.app"
+# Chromium compares the signed Info.plist with its canonical form; other bytes give -67030.
+plutil -convert xml1 "$app/Contents/Info.plist"
 echo "bundle: $app"
 
 if [ "$build_only" = 1 ]; then
