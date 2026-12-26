@@ -10,3 +10,5 @@ Icon?
 
 # Apex task files, throwaway test profiles and screenshots (never commit)
 /.apex/tasks/
+/.apec/tasks/
+/.apec/icon/

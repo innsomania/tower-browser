@@ -1,5 +1,29 @@
 # Plan: Oxira M1 — engine-independent Rust core
 
+## Plan T (current): tidy the project, Git and disk (branch `apec/cleanup`; shown 2026-12-26, waiting for approval)
+Request: "Projeyi toparlamaya baslayalim", then the user picked "Git temizligi" and "Disk temizligi".
+No code change. Manager runs the commands itself (no worker needed).
+- [ ] T1. Git: commit the deleted `.apex/*.json`, the new `.apec/*.json` control files and `.gitignore` lines `/.apec/tasks/`, `/.apec/icon/`; leave `Creative Assets/` untracked (check: `git status --short` shows only `Creative Assets/`)
+- [ ] T2. Delete the 60 local branches merged into main (keep `main`, `apec/app-icon` for open Plan I) and the 44 remote branches merged into origin/main (check: `git branch --merged main` lists only kept ones; `git branch -r` shows origin/main plus unmerged only)
+- [ ] T3. Disk: delete `target/debug` (28 GB, rebuilt on next debug build) and the big subfolders inside `.apec/tasks/` (test profiles, screenshots), keeping its task and result files; keep `target/release`, `target/cef-app`, `target/release-package` (check: `du -sh target .apec`)
+Limits: no history rewrite, no unmerged branch deleted, `Creative Assets/` and `.apec/icon/` untouched.
+Log:
+- 2026-12-26 Plan T shown.
+
+## Plan I (current): new Tower Browser app icon (branch `apec/app-icon`; shown 2026-12-24, approved 2026-12-24)
+Request (verbatim): "Tower Browser icin bana icon yaparmisin , premium minimalist ama gercek premium . Internetten kutuphane kullanmak istersen. kullan"
+Fact: today's icon (`crates/engine-cef/resources/mac/Tower Browser.icns`) is the Oxira bull, byte-identical to `Creative Assets/Logo/ICN/macOSicons.icns`.
+Palette (user, 2026-12-24): anthracite base, warm gray, one small orange accent.
+Tools: hand-written SVG (macOS squircle grid, 1024 px), rendered with @resvg/resvg-js 2.6.2 (npm, current), packed with `/usr/bin/iconutil`. Work files in the scratchpad until the user picks.
+- [x] I1. Draw 3 concepts (e.g. "T" tower monogram, abstract tower/light beam, tower + window/tab), each at 1024/128/32 px, shown side by side in a preview; the user picks one (check: preview shown, small sizes readable) — worker: focused
+- [ ] I1b. Round 2 after "bunlar cok basit knka" and "Senden istedigim , Luxery , premium(gercek premium) , minimalist": 3 new concepts in `.apec/icon/round2/`, luxury minimalism (Leica / Bang & Olufsen / Porsche Design restraint): few elements, rich material (matte anthracite, brushed warm-gray metal, fine bevels, specular edges, soft light from top left), orange only as one small precise accent. 1) monolith tower in brushed metal with an orange tip; 2) chamfered metal "T" monogram; 3) tower cut as negative space into a metal plate, orange light inside. Worker self-checks each at 1024 and 32 px over two passes (check: 3 SVGs + 12 PNGs, 1024 RGBA, preview shown) — worker: heavy
+- [ ] I2. Finalize the pick into the new folder `/Users/canaras/Desktop/Creative Assets           Data Base/Company & Products/Tower Browser/` (user, 2026-12-24: "bu dizinde Tower Browser adinda bir klasor acmani istiyorum logoyu ve diger Creative assetleri burayaa aktar"): `tower-icon.svg`, PNGs 16-1024, `Tower Browser.icns`; only the new files (user: "Evet sadece yeni dosyalar"), the old Oxira assets stay where they are (check: `iconutil -c iconset` round-trip lists all 10 sizes; folder listing) — worker: focused
+- [ ] I3. Replace `crates/engine-cef/resources/mac/Tower Browser.icns` with the new one (check: `cmp` with the I2 file; no app build now, per "build only at end") — worker: focused
+Limits: `Creative Assets/Logo/` old files untouched; no code change; no release.
+Log:
+- 2026-12-24 user approved Plan I ("Evet sadece yeni dosyalar", then "Evet").
+- 2026-12-24 I1 done (focused worker, .apec/tasks/taskI1-result.json): 3 concepts in .apec/icon/ (A T monogram, B lighthouse beam, C rook + orange door), 1024 RGBA checked, preview shown; waiting for the user's pick.
+
 ## Plan X (current): Xcode "Account Holder" error for Developer ID (shown 2026-12-23, approved 2026-12-23)
 Request: user "gec" (move on to the next open item: the Xcode error "This operation can only be performed by the Account Holder" when creating a Developer ID Application certificate, although App Store Connect lists the account as Account Holder).
 No code change; no new certificate is created (the website one works, valid until 2028-01-17).
@@ -501,3 +525,4 @@ Request: user "bu aradi lisansi guncelle", then chose "only the name changes" (M
 - 2026-12-23: D1 done (worker focused, .apec/tasks/d1-result.json). -67030 = errSecCSInfoPlistFailed (checked with `security error`). Only the main process logs it, in Chromium's GatherMetrics (histograms only). Same in 0.1.1. Cause: our Info.plist is not in Apple's canonical XML form (1992 vs 1993 bytes, key order; checked). Ad hoc copy with canonical plist: 0 lines (the one '67030' match in that log is a stack address). D2 plan shown.
 - 2026-12-23: D2 approved ("evet"). Started, worker focused, task .apec/tasks/d2.md.
 - 2026-12-23: D2 done (worker focused, .apec/tasks/d2-result.json): run-cef.sh rewrites Info.plist with plutil -convert xml1. Manager checks: bash -n OK, diff only run-cef.sh (+3), debug bundle plist canonical (cmp), ad hoc signed launch log has 0 -67030 lines, no process left. Not checked: Developer ID signed release build (comes with the next release). Plan D done; merged to main.
+- 2026-12-26 user added .apec/icon/ to .apec/scope.json and said "Devam". I1b task file now writes to .apec/icon/round2/; heavy worker restarted (first run: .apec/tasks/taskI1b-result.json, blocked by scope, no files).

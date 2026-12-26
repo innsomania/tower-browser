@@ -3,11 +3,14 @@
     "crates/",
     ".github/",
     "scripts/run-cef.sh",
-    ".apex/tasks/",
+    "scripts/package-release.sh",
+    ".apec/tasks/",
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",
     ".gitignore",
-    "PLAN.md"
+    "PLAN.md",
+    "README.md",
+    ".apec/icon/"
   ]
 }
