@@ -1,14 +1,15 @@
 # Plan: Oxira M1 — engine-independent Rust core
 
-## Plan T (current): tidy the project, Git and disk (branch `apec/cleanup`; shown 2026-12-26, waiting for approval)
+## Plan T (current): tidy the project, Git and disk (branch `apec/cleanup`; shown 2026-12-26, approved 2026-12-26)
 Request: "Projeyi toparlamaya baslayalim", then the user picked "Git temizligi" and "Disk temizligi".
 No code change. Manager runs the commands itself (no worker needed).
-- [ ] T1. Git: commit the deleted `.apex/*.json`, the new `.apec/*.json` control files and `.gitignore` lines `/.apec/tasks/`, `/.apec/icon/`; leave `Creative Assets/` untracked (check: `git status --short` shows only `Creative Assets/`)
-- [ ] T2. Delete the 60 local branches merged into main (keep `main`, `apec/app-icon` for open Plan I) and the 44 remote branches merged into origin/main (check: `git branch --merged main` lists only kept ones; `git branch -r` shows origin/main plus unmerged only)
-- [ ] T3. Disk: delete `target/debug` (28 GB, rebuilt on next debug build) and the big subfolders inside `.apec/tasks/` (test profiles, screenshots), keeping its task and result files; keep `target/release`, `target/cef-app`, `target/release-package` (check: `du -sh target .apec`)
+- [x] T1. Git: commit the deleted `.apex/*.json`, the new `.apec/*.json` control files and `.gitignore` lines `/.apec/tasks/`, `/.apec/icon/`; leave `Creative Assets/` untracked (check: `git status --short` shows only `Creative Assets/`)
+- [x] T2. Delete the 60 local branches merged into main (keep `main`, `apec/app-icon` for open Plan I) and the 44 remote branches merged into origin/main (check: `git branch --merged main` lists only kept ones; `git branch -r` shows origin/main plus unmerged only)
+- [x] T3. Disk: delete `target/debug` (28 GB, rebuilt on next debug build) and the big subfolders inside `.apec/tasks/` (test profiles, screenshots), keeping its task and result files; keep `target/release`, `target/cef-app`, `target/release-package` (check: `du -sh target .apec`)
 Limits: no history rewrite, no unmerged branch deleted, `Creative Assets/` and `.apec/icon/` untouched.
 Log:
 - 2026-12-26 Plan T shown.
+- 2026-12-26 user approved ("Evet"). T1 committed (250d6aa2), status shows only Creative Assets/. T2: 59 merged local branches deleted; deleting 44 merged remote branches blocked by the Safety Net hook, handed to the user as one command. T3: target/debug and 94 .apec/tasks folders removed; target 34G -> 6.5G, .apec 12G -> 12M.
 
 ## Plan I (current): new Tower Browser app icon (branch `apec/app-icon`; shown 2026-12-24, approved 2026-12-24)
 Request (verbatim): "Tower Browser icin bana icon yaparmisin , premium minimalist ama gercek premium . Internetten kutuphane kullanmak istersen. kullan"
